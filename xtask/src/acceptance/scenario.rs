@@ -414,18 +414,32 @@ fn done(steps: &[StepRecord], slice: &str, kind: StepKind) -> bool {
         .any(|s| s.slice.as_deref() == Some(slice) && s.kind == kind && s.state == StepState::Done)
 }
 
-/// A slice (or the project's plan steps) whose last [`STUCK_AFTER`] steps of one kind all failed, with the last
-/// error: the engine leaves it, and the run stops rather than wait for the deadline.
+/// The steps of the engine's current run, as the engine counts an action's attempts (`plan`'s `run_started`): every
+/// step but those that started before the run's start, which the engine records in its lock (`engine status`'s
+/// `started_at` while it runs). None while no engine runs: its next start counts from zero, so an action an earlier
+/// run left to the owner (a resume's) is the engine's to try again, not a reason to stop.
+fn this_run(status: &EngineStatus) -> Vec<&StepRecord> {
+    if !status.live {
+        return Vec::new();
+    }
+    let before_run = |s: &StepRecord| {
+        status
+            .started_at
+            .is_some_and(|run| s.started_at.is_some_and(|at| at < run))
+    };
+    status.steps.iter().filter(|s| !before_run(s)).collect()
+}
+
+/// A slice (or the project's plan steps) whose last [`STUCK_AFTER`] steps of one kind in the engine's current run
+/// ([`this_run`]) all failed, with the last error: the engine leaves it to the owner, and the run stops rather than
+/// wait for the deadline.
 fn stuck(status: &EngineStatus) -> Option<String> {
     let mut by: BTreeMap<(String, &str, String), Vec<&StepRecord>> = BTreeMap::new();
-    // The engine counts the failures of its own run: a slice it left in an earlier run gets its tries again.
-    let since = status.started_at.filter(|_| status.live);
     // A protected refusal is a card, which the table answers or which stops the run as needs-human.
-    for s in status.steps.iter().filter(|s| {
+    for s in this_run(status).into_iter().filter(|s| {
         !s.error
             .as_deref()
             .is_some_and(|e| e.starts_with("PROTECTED_PATH_TOUCHED"))
-            && since.is_none_or(|t| s.started_at.is_some_and(|at| at >= t))
     }) {
         let key = (
             s.slice.clone().unwrap_or_default(),
@@ -445,8 +459,15 @@ fn stuck(status: &EngineStatus) -> Option<String> {
             } else {
                 "the project".into()
             };
+            // The count's scope, named: the steps of the engine run that started then.
+            let run = status.started_at.map_or_else(String::new, |t| {
+                format!(
+                    " since the engine started at {}",
+                    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                )
+            });
             return Some(format!(
-                "{kind} of {what} failed {STUCK_AFTER} times in a row; the last: {}",
+                "{kind} of {what} failed {STUCK_AFTER} times in a row{run}; the last: {}",
                 tail[0].error.clone().unwrap_or_default()
             ));
         }
@@ -454,9 +475,10 @@ fn stuck(status: &EngineStatus) -> Option<String> {
     None
 }
 
-/// A request the harness opened whose intake ended done with no outcome while it is not cancelled: the engine leaves
-/// it to the owner. Intake records its outcome before its step ends, so this is never a race.
-fn left_open(steps: &[StepRecord], lines: &[LedgerLine]) -> Option<String> {
+/// A request the harness opened whose intake ended done with no outcome while it is not cancelled, among `steps`
+/// (the engine's current run, [`this_run`], whose next start takes such a request in again): the engine leaves it to
+/// the owner. Intake records its outcome before its step ends, so this is never a race.
+fn left_open(steps: &[&StepRecord], lines: &[LedgerLine]) -> Option<String> {
     let cancelled: BTreeSet<String> = acts_of(lines, ActKind::Cancel)
         .into_iter()
         .filter_map(|(_, a)| a.request.clone())
@@ -479,8 +501,9 @@ struct Seen {
     lines: Vec<LedgerLine>,
 }
 
-/// Polls (answering the cards from the table) until `cond` holds on the poll and the ledger; a stuck slice or the
-/// stage's timeout fails the stage, and the invocation's caps stop it.
+/// Polls (answering the cards from the table) until `cond` holds on the poll and the ledger; a slice stuck in the
+/// engine's current run ([`stuck`]) or the stage's timeout fails the stage, and the invocation's caps stop it. A
+/// resume starts the engine again, so what an earlier run left to the owner gets its tries again before it counts.
 fn wait_for(h: &mut Harness, what: &str, mut cond: impl FnMut(&Seen) -> bool) -> Result<Seen, Halt> {
     let timeout = if h.scripted() { WAIT_SCRIPTED } else { WAIT_REAL };
     let start = Instant::now();
@@ -491,7 +514,7 @@ fn wait_for(h: &mut Harness, what: &str, mut cond: impl FnMut(&Seen) -> bool) ->
         if let Some(why) = stuck(&poll.status) {
             return Err(Halt::failed(format!("{what}: {why}")));
         }
-        if let Some(r) = left_open(&poll.status.steps, &lines) {
+        if let Some(r) = left_open(&this_run(&poll.status), &lines) {
             return Err(Halt::new(
                 StopReason::NeedsHuman,
                 format!("{what}: intake of {r} ended done and left it open: the engine leaves it to the owner"),
@@ -2020,6 +2043,101 @@ mod tests {
         assert_eq!(front_of("HQ0-S1"), Some("head"));
         assert_eq!(front_of("F1-S1"), Some("head"));
         assert_eq!(front_of("ZZ1-S1"), None);
+    }
+
+    /// A time of the tests: `m` minutes after 10:00 UTC.
+    fn at(m: i64) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-12-05T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
+            + chrono::Duration::minutes(m)
+    }
+
+    /// Step `n` of kind `kind`, for `slice` or (with none) for the intake of R1, started at minute `m`.
+    fn step_at(n: u32, kind: StepKind, slice: Option<&str>, m: i64, state: StepState) -> StepRecord {
+        let mut s = StepRecord::default();
+        s.step = format!("S{n:03}");
+        s.kind = kind;
+        s.slice = slice.map(str::to_string);
+        s.request = slice.is_none().then(|| "R1".to_string());
+        s.started_at = Some(at(m));
+        s.state = state;
+        if state == StepState::Failed {
+            s.error = Some(format!("EXECUTOR_FAILED: try {n}"));
+        }
+        s
+    }
+
+    /// `engine status` of an engine whose run started at minute `m`, live or not, newest step first.
+    fn engine_at(live: bool, m: i64, mut steps: Vec<StepRecord>) -> EngineStatus {
+        steps.reverse();
+        let mut st = EngineStatus::default();
+        st.live = live;
+        st.started_at = Some(at(m));
+        st.steps = steps;
+        st
+    }
+
+    #[test]
+    fn acceptance_a_resume_waits_for_new_steps_after_two_failures_of_a_kind() {
+        let review = |n, m, state| step_at(n, StepKind::Review, Some("F1-S1"), m, state);
+        let earlier = vec![
+            step_at(1, StepKind::Build, Some("F1-S1"), 1, StepState::Done),
+            review(2, 2, StepState::Failed),
+            review(3, 3, StepState::Failed),
+        ];
+        // In the run they failed in, two failures of one kind stop the stage.
+        let why = stuck(&engine_at(true, 0, earlier.clone())).unwrap_or_default();
+        assert!(
+            why.starts_with("review of F1-S1 failed 2 times in a row since the engine started at 2026-12-05T10:00:00Z"),
+            "{why}"
+        );
+        // A resume finds that engine stopped: nothing counts before the invocation starts its own.
+        assert_eq!(stuck(&engine_at(false, 0, earlier.clone())), None);
+        // The engine started again counts only its own run: the earlier failures, then one new one, are no streak.
+        assert_eq!(stuck(&engine_at(true, 10, earlier.clone())), None);
+        // A live engine with no recorded start counts every step, as the engine does, and says no start.
+        let mut unknown = engine_at(true, 10, earlier.clone());
+        unknown.started_at = None;
+        assert_eq!(
+            stuck(&unknown).as_deref(),
+            Some("review of F1-S1 failed 2 times in a row; the last: EXECUTOR_FAILED: try 3")
+        );
+        let mut steps = earlier;
+        steps.push(review(4, 11, StepState::Failed));
+        assert_eq!(stuck(&engine_at(true, 10, steps.clone())), None);
+        // A done step between two new failures is no streak either.
+        let mut reset = steps.clone();
+        reset.push(review(6, 11, StepState::Done));
+        reset.push(review(7, 12, StepState::Failed));
+        assert_eq!(stuck(&engine_at(true, 10, reset)), None);
+        // Two new failures still fail the stage, naming the run they count in and the last error.
+        steps.push(review(5, 12, StepState::Failed));
+        let why = stuck(&engine_at(true, 10, steps)).unwrap_or_default();
+        assert_eq!(
+            why,
+            "review of F1-S1 failed 2 times in a row since the engine started at 2026-12-05T10:10:00Z; the last: \
+             EXECUTOR_FAILED: try 5"
+        );
+    }
+
+    #[test]
+    fn acceptance_an_intake_left_open_counts_only_in_its_engine_run() {
+        let mut request = OwnerAct::default();
+        request.act = ActKind::Request;
+        request.request = Some("R1".into());
+        let mut line = LedgerLine::default();
+        line.ts = at(0);
+        line.event = Event::OwnerAct(request);
+        let lines = vec![line];
+        let intake = vec![step_at(1, StepKind::Plan, None, 1, StepState::Done)];
+        // Done with no outcome in the engine's run: left to the owner.
+        let same = engine_at(true, 0, intake.clone());
+        assert_eq!(left_open(&this_run(&same), &lines).as_deref(), Some("R1"));
+        // After a resume, the engine started again takes it in again; while none runs, nothing is judged.
+        for st in [engine_at(true, 5, intake.clone()), engine_at(false, 0, intake)] {
+            assert_eq!(left_open(&this_run(&st), &lines), None, "live {}", st.live);
+        }
     }
 
     #[test]

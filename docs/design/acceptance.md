@@ -34,7 +34,10 @@ with a user config in the run (`CASTER_CONFIG`, `[ops] root` inside it); the plu
 the owner's user-level Claude Code settings, as in any real project.
 
 The agent starts `run` with its shell tool's background mode (never `claude --bg`) after looking at its usage, and
-reads `progress.log`. The harness polls `next` and `engine status` every 10 s and answers the cards. The app is not
+reads `progress.log`. The harness polls `next` and `engine status` every 10 s and answers the cards. A wait fails its
+stage when a slice's steps of one kind failed twice in a row, which the engine then leaves to the owner; it counts as
+the engine does, only the steps of the engine's current run (from the start its lock records), so a `--resume`, which
+starts the engine again (stopping one an earlier invocation left running), retries them (A8). The app is not
 driven: its acts call the same ops with the app's provenance, which caster-app's tests cover; the report lists its
 screens as not checked.
 

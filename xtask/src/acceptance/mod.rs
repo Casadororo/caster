@@ -1434,6 +1434,32 @@ impl Harness {
         Ok(())
     }
 
+    /// Stops an engine that runs as the invocation starts, which an earlier invocation left (its end and the
+    /// watchdog stop it, so this is rare), so that the stages' [`Self::ensure_engine`] starts this invocation's own.
+    /// The engine counts an action's failures from its own start, so only a new start retries what an earlier run
+    /// left to the owner, as the owner's `engine start` does; the stages' waits count from that start too.
+    fn stop_earlier_engine(&mut self) -> Result<(), Halt> {
+        if !self.adopted() {
+            return Ok(());
+        }
+        let status: EngineStatus = self.read("engine.status", json!({"limit": 1}))?;
+        if !status.live {
+            return Ok(());
+        }
+        self.progress(&format!(
+            "the engine an earlier invocation left running (pid {}) stops: this invocation starts its own",
+            status.pid.unwrap_or_default()
+        ));
+        self.act("resume", "engine.stop", json!({"wait": 30}))?;
+        if self.read::<EngineStatus>("engine.status", json!({"limit": 1}))?.live {
+            return Err(Halt::failed(format!(
+                "the engine an earlier invocation left running did not stop: stop it with `xtask acceptance stop {}`",
+                self.rec.stamp
+            )));
+        }
+        Ok(())
+    }
+
     fn steps(&self) -> Result<Vec<StepRecord>, Halt> {
         Ok(self
             .read::<EngineStatus>("engine.status", json!({"limit": STEP_LIMIT}))?
@@ -1690,6 +1716,8 @@ impl Harness {
             self.make_project()?;
         }
         self.canary("start")?;
+        // Before the hold goes: an engine left running would otherwise start work before this invocation's own.
+        self.stop_earlier_engine()?;
         let stop_file = self.dir.join(record::STOP_FILE);
         if self.rec.held_by_harness || stop_file.exists() {
             let _ = std::fs::remove_file(&stop_file);
