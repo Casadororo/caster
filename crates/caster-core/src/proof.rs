@@ -31,7 +31,9 @@
 use crate::config::{PathScope, path_inside, paths_overlap, protected_paths};
 use crate::ids::IdGrammar;
 use caster_contracts::config::{ProjectConfig, SpecialistSection};
-use caster_contracts::proof::{Exam, ExamItem, ExamLease, ExamThreshold, ThresholdDirection};
+use caster_contracts::proof::{
+    Exam, ExamItem, ExamLease, ExamThreshold, ItemResult, Receipt, ReceiptItem, ReceiptLabel, ThresholdDirection,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The instrument extensions the runner starts, and how: `.py` with `python -I`, `.ps1` with PowerShell, `.sh` with
@@ -867,16 +869,169 @@ fn brief_runs(
 
 /// Whether the diff's `paths` touch one of `globs` ([`select`]'s matching).
 fn touches(globs: &[String], paths: &[String]) -> bool {
-    if paths.is_empty() {
-        return false;
-    }
-    globs.iter().map(|g| g.trim()).filter(|g| !g.is_empty()).any(|g| {
+    touched(globs, paths).is_some()
+}
+
+/// The first of `paths` one of `globs` holds, as [`select`] matches them: a glob ending in `/` reads as `/**`, and one
+/// that does not compile holds every path.
+fn touched<'a>(globs: &[String], paths: &'a [String]) -> Option<&'a str> {
+    let first = paths.first()?;
+    globs.iter().map(|g| g.trim()).filter(|g| !g.is_empty()).find_map(|g| {
         let glob = match g.strip_suffix('/') {
             Some(dir) => format!("{dir}/**"),
             None => g.to_string(),
         };
-        PathScope::new(&[glob]).map_or(true, |scope| paths.iter().any(|p| scope.holds(p)))
+        match PathScope::new(&[glob]) {
+            Ok(scope) => paths.iter().find(|p| scope.holds(p)).map(String::as_str),
+            Err(_) => Some(first.as_str()),
+        }
     })
+}
+
+// ───────────────────────────── the merge's check of a receipt (R-SPEC-03)
+
+/// One run as a refusal names it: its item, then each value it took (`<item> scene=<value>`).
+pub fn run_text(item: &str, args: &BTreeMap<String, String>) -> String {
+    let mut s = item.trim().to_string();
+    for (k, v) in args {
+        s.push_str(&format!(" {k}={v}"));
+    }
+    s
+}
+
+/// What the receipt `r` lacks to pass `selection` (docs/design/specialists.md §7.1, §7.5, R-SPEC-03), each in words;
+/// empty when it passes. A passing receipt holds every selected run (its item and arguments) ended `pass`, and no run
+/// of its own ended otherwise: the selection is the merge's own, never the receipt's list, so a receipt that ran
+/// fewer runs does not pass. Its label is `passed`, or `claimed` only when no run is selected for a class's paths or
+/// an item's `affected_by` (the planner's class and the brief's lines alone: no exam covers the touched paths), as the
+/// engine labels it; `claimed` never stands in where an exam covers the touched paths, and `failed` never passes. A
+/// brief's `proof:` line no exam accepts ([`Selection::refused`]) never passes: the brief is fixed, not the proof.
+pub fn shortfall(selection: &Selection, r: &Receipt) -> Vec<String> {
+    let mut out = Vec::new();
+    let refused = |item: &str| selection.refused.iter().any(|l| l.line.item.trim() == item);
+    for l in &selection.refused {
+        out.push(format!(
+            "the brief's line `proof: {}` cannot run ({}); the brief is fixed on the integration branch",
+            run_text(&l.line.item, &l.line.values),
+            l.why
+        ));
+    }
+    let same = |run: &ReceiptItem, s: &SelectedRun| run.item.trim() == s.item && run.args == s.args;
+    for s in &selection.runs {
+        let text = run_text(&s.item, &s.args);
+        let mine: Vec<&ReceiptItem> = r.items.iter().filter(|run| same(run, s)).collect();
+        match mine.iter().find(|run| run.result != ItemResult::Pass) {
+            _ if mine.is_empty() => out.push(format!("{text} did not run")),
+            Some(run) => out.push(format!("{text} ended {}", run.result.as_str())),
+            None => {}
+        }
+    }
+    for run in r.items.iter().filter(|run| run.result != ItemResult::Pass) {
+        let item = run.item.trim();
+        if refused(item) || selection.runs.iter().any(|s| same(run, s)) {
+            continue;
+        }
+        out.push(format!("{} ended {}", run_text(item, &run.args), run.result.as_str()));
+    }
+    let covered = selection.runs.iter().any(|s| {
+        s.reasons
+            .iter()
+            .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
+    });
+    match r.label {
+        ReceiptLabel::Passed => {}
+        ReceiptLabel::Claimed if !covered => {}
+        ReceiptLabel::Claimed => out.insert(
+            0,
+            "the receipt is labelled claimed, but an exam covers the touched paths".to_string(),
+        ),
+        _ if out.is_empty() => out.push(format!("the receipt is labelled {}", r.label.as_str())),
+        _ => {}
+    }
+    out
+}
+
+/// The paths and globs an item's measurement depends on at the integration head, under `cfg` and `exams`: its
+/// `affected_by` (undeclared: its specialist's `owns` and the Head's, any path for an exam of no configured
+/// specialist, as [`select`] reads it), its own exam file, its `instrument`, `uses`, `inputs` and `threshold_from`
+/// file, and `caster.toml`. `None` when no exam at the integration head defines it.
+fn depends(cfg: &ProjectConfig, exams: &BTreeMap<String, Exam>, name: &str) -> Option<Vec<String>> {
+    let (specialist, _) = name.split_once('.')?;
+    let item = exams.get(specialist)?.items.get(name)?;
+    let mut out: Vec<String> = item
+        .affected_by
+        .iter()
+        .filter(|g| !g.trim().is_empty())
+        .cloned()
+        .collect();
+    if out.is_empty() {
+        match cfg.specialists.get(specialist) {
+            Some(s) => {
+                out.extend(s.owns.iter().cloned());
+                out.extend(
+                    cfg.specialists
+                        .get(crate::owner::HEAD)
+                        .map_or(&[][..], |h| &h.owns)
+                        .iter()
+                        .cloned(),
+                );
+            }
+            None => out.push("**".into()),
+        }
+    }
+    out.push(format!("specialists/{specialist}/proof/exam.toml"));
+    out.push(item.instrument.clone());
+    out.extend(item.uses.iter().cloned());
+    out.extend(item.inputs.iter().cloned());
+    out.extend(item.threshold_from.iter().map(|f| f.path.clone()));
+    out.push(crate::config::PROJECT_FILE.to_string());
+    Some(out)
+}
+
+/// Why the receipt `r`, measured on an older integration head, no longer stands for `selection` at the current one
+/// (docs/design/specialists.md §7.5, `PROOF_STALE`), each in words; empty when it still stands. `moved` are the paths
+/// the integration branch changed since the receipt's head. It is stale when a change since touches what one of its
+/// runs depends on ([`depends`]: the cut's `affected_by`, and the exam, instrument, hand-off files and config the run
+/// was read with), when an item it ran is in no exam at the current head, and when the selection now holds a run it
+/// did not run (the brief or the plan changed since). A run a refused `proof:` line asked for is
+/// [`shortfall`]'s. Only a proof job re-runs then: no lane commit, no new review.
+pub fn stale(
+    r: &Receipt,
+    selection: &Selection,
+    cfg: &ProjectConfig,
+    exams: &BTreeMap<String, Exam>,
+    moved: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let refused = |item: &str| selection.refused.iter().any(|l| l.line.item.trim() == item);
+    for run in &r.items {
+        let item = run.item.trim();
+        if refused(item) || !seen.insert(item) {
+            continue;
+        }
+        match depends(cfg, exams, item) {
+            None => out.push(format!("{item} is in no exam at the integration head")),
+            Some(globs) => {
+                if let Some(p) = touched(&globs, moved) {
+                    out.push(format!("{item} depends on {p}, which the integration branch changed"));
+                }
+            }
+        }
+    }
+    for s in &selection.runs {
+        if !r
+            .items
+            .iter()
+            .any(|run| run.item.trim() == s.item && run.args == s.args)
+        {
+            out.push(format!(
+                "{} is selected now and did not run",
+                run_text(&s.item, &s.args)
+            ));
+        }
+    }
+    out
 }
 
 // ───────────────────────────── the engine's judgement
@@ -1848,5 +2003,117 @@ args       = "--out {out}"
         assert!(threshold_value("a.json", r#"{"palette": {"de": "2"}}"#, "palette.de").is_err());
         assert!(threshold_value("a.yaml", "de: 2", "de").is_err());
         assert!(threshold_value("a.toml", "x = 1", "palette.de").is_err());
+    }
+
+    // ───────────────────────────── the merge's check of a receipt
+
+    /// A receipt holding every run of `s`, each ended `result`, labelled `passed`.
+    fn receipt_of(s: &Selection, result: ItemResult) -> Receipt {
+        let mut r = Receipt::default();
+        r.label = ReceiptLabel::Passed;
+        for run in &s.runs {
+            let mut item = ReceiptItem::default();
+            item.item = run.item.clone();
+            item.args = run.args.clone();
+            item.result = result;
+            r.items.push(item);
+        }
+        r
+    }
+
+    #[test]
+    fn merge_shortfall_names_what_keeps_a_receipt_from_passing() {
+        let s = sel(&["src/core/stats/a.rs"], "");
+        let mut r = receipt_of(&s, ItemResult::Pass);
+        assert!(shortfall(&s, &r).is_empty(), "{:?}", shortfall(&s, &r));
+        r.label = ReceiptLabel::Claimed;
+        assert_eq!(
+            shortfall(&s, &r),
+            ["the receipt is labelled claimed, but an exam covers the touched paths"]
+        );
+        // No exam covers the touched paths: the planner's class alone selects, and `claimed` is the engine's label.
+        let planned = sel(&["docs/readme.md"], "core");
+        assert!(!planned.runs.is_empty());
+        let mut claimed = receipt_of(&planned, ItemResult::Pass);
+        claimed.label = ReceiptLabel::Claimed;
+        assert!(shortfall(&planned, &claimed).is_empty());
+        claimed.items[0].result = ItemResult::Crash;
+        assert_eq!(
+            shortfall(&planned, &claimed).len(),
+            1,
+            "{:?}",
+            shortfall(&planned, &claimed)
+        );
+        r.label = ReceiptLabel::Failed;
+        assert_eq!(shortfall(&s, &r), ["the receipt is labelled failed"]);
+        r.label = ReceiptLabel::Passed;
+        // The selection is the merge's: a run the receipt lacks, one that failed, and one of its own that did not pass.
+        let mut fewer = r.clone();
+        fewer.items.retain(|i| i.item != "alpha.stats");
+        assert_eq!(shortfall(&s, &fewer), ["alpha.stats did not run"]);
+        let mut failed = r.clone();
+        failed
+            .items
+            .iter_mut()
+            .find(|i| i.item == "alpha.stats")
+            .unwrap()
+            .result = ItemResult::Fail;
+        assert_eq!(shortfall(&s, &failed), ["alpha.stats ended fail"]);
+        let mut extra = r.clone();
+        let mut other = ReceiptItem::default();
+        other.item = "alpha.bench".into();
+        other.result = ItemResult::NotArmed;
+        extra.items.push(other);
+        assert_eq!(shortfall(&s, &extra), ["alpha.bench ended not_armed"]);
+        // A brief's line no exam accepts never passes, whatever the receipt holds for it.
+        let lines = [line("alpha.soak", &[])];
+        let with_line = select(&cfg(), &exams(), &["src/core/stats/a.rs".to_string()], "", &lines);
+        let mut missing = ReceiptItem::default();
+        missing.item = "alpha.soak".into();
+        let mut r2 = r.clone();
+        r2.items.push(missing);
+        let why = shortfall(&with_line, &r2);
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].contains("`proof: alpha.soak` cannot run"), "{why:?}");
+    }
+
+    #[test]
+    fn merge_stale_reads_what_each_run_depends_on() {
+        let s = sel(&["src/core/stats/a.rs"], "");
+        let r = receipt_of(&s, ItemResult::Pass);
+        let stale_by = |moved: &[&str]| {
+            let moved: Vec<String> = moved.iter().map(|p| p.to_string()).collect();
+            stale(&r, &s, &cfg(), &exams(), &moved)
+        };
+        assert!(stale_by(&[]).is_empty());
+        assert!(stale_by(&["docs/readme.md", "notes/a.md"]).is_empty());
+        for (moved, item) in [
+            ("src/core/stats/b.rs", "alpha.stats"),
+            ("specialists/alpha/proof/exam.toml", "alpha.stats"),
+            ("tools/proof/stats.py", "alpha.stats"),
+            ("tools/proof/capture.py", "alpha.capture"),
+            ("src/alpha/lib.rs", "alpha.measure"),
+            ("src/core/x.rs", "head.check"),
+            ("caster.toml", "head.check"),
+        ] {
+            let why = stale_by(&["docs/readme.md", moved]);
+            let want = format!("{item} depends on {moved}");
+            assert!(why.iter().any(|w| w.contains(&want)), "{want}: {why:?}");
+        }
+        // An item no longer in an exam, and a run the selection holds now that the receipt did not run.
+        let mut gone = exams();
+        gone.get_mut("alpha").unwrap().items.remove("alpha.stats");
+        let why = stale(&r, &s, &cfg(), &gone, &[]);
+        assert!(
+            why.iter()
+                .any(|w| w == "alpha.stats is in no exam at the integration head"),
+            "{why:?}"
+        );
+        let more = sel(&["src/core/stats/a.rs", "src/alpha/core/x.rs"], "");
+        let why = stale(&r, &more, &cfg(), &exams(), &[]);
+        assert!(
+            why.iter().any(|w| w.ends_with("is selected now and did not run")),
+            "{why:?}"
+        );
     }
 }

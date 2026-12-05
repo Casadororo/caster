@@ -1419,6 +1419,8 @@ fn error_codes_map_to_their_exit_codes() {
         ("GATE_MISSING", "gate", 5),
         ("GATE_RUNNING", "gate", 5),
         ("REGEN_DIRTY", "gate", 5),
+        ("PROOF_MISSING", "gate", 5),
+        ("PROOF_STALE", "gate", 5),
         ("REVIEW_MISSING", "review", 5),
         ("REVIEW_UNDECIDED", "review", 5),
         ("REVIEW_INVALID", "review", 10),

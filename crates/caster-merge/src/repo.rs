@@ -20,6 +20,7 @@ use caster_io::gitx::{Git, GitEnv, scrub_urls};
 use caster_io::ledger::{Filter, Ledger};
 use caster_io::opsfs::OpsLock;
 use caster_io::proc::{self, EnvPolicy, Output, RunOpts};
+use caster_io::receipts::Receipts;
 use caster_io::text::one_line;
 use caster_op::{ConfigSource, Ctx, ProjectHandle};
 use std::path::{Path, PathBuf};
@@ -441,21 +442,15 @@ impl<'a> Repo<'a> {
         self.events(&f)
     }
 
-    /// The proof receipts of the ledger (`proof.ran`, `caster.receipt/1`) the engine wrote (`src.engine`), in ledger
-    /// order: what the ratchet reads for a noise floor's citation. A line another writer appended counts for
-    /// nothing, as a request record does (specialists §7.9: lane code can still append one).
-    pub fn receipts(&self) -> Result<Vec<caster_contracts::proof::Receipt>, CasterError> {
+    /// The proof receipts that count (`proof.ran`, `caster.receipt/1`): each backed by a done proof step record of
+    /// the same slice and pair that holds its digest ([`Receipts::index`], the one reading `next` and the engine use
+    /// too). A line lane code appended counts for nothing (specialists §7.9). What `PROOF_MISSING`, `PROOF_STALE` and
+    /// the ratchet's noise floors read.
+    pub fn receipts(&self) -> Result<Receipts, CasterError> {
         let mut f = Filter::default();
         f.kinds = vec!["proof.ran".into()];
-        Ok(self
-            .events(&f)?
-            .into_iter()
-            .filter(|l| l.src.engine == Some(true))
-            .filter_map(|l| match l.event {
-                Event::ProofRan(r) => Some(r),
-                _ => None,
-            })
-            .collect())
+        let lines = self.events(&f)?;
+        Ok(Receipts::index(&lines, &caster_io::opsfs::read_steps(self.ops_dir())))
     }
 
     /// The last report a lane of `id` recorded, if any.

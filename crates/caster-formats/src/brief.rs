@@ -385,6 +385,26 @@ pub fn proof_line(text: &str) -> Result<ProofLine, String> {
     Ok(line)
 }
 
+/// The `proof:` lines of a brief's text, in order: each line of its acceptance block of kind `proof` ([`acceptance`])
+/// read with [`proof_line`]. A line that does not read so is kept whole as its item, with no values, so the proof's
+/// item selection refuses it (`caster_core::proof::select`) rather than drop it. A brief that does not parse has
+/// none. The engine's proof step and the merge's `PROOF_MISSING` read a brief's lines through it.
+pub fn proof_lines(text: &str) -> Vec<ProofLine> {
+    let Ok(brief) = parse(text) else {
+        return Vec::new();
+    };
+    acceptance(&brief)
+        .iter()
+        .filter(|c| c.kind == AcceptanceKind::Proof)
+        .map(|c| {
+            proof_line(&c.text).unwrap_or_else(|_| ProofLine {
+                item: c.text.trim().to_string(),
+                values: BTreeMap::new(),
+            })
+        })
+        .collect()
+}
+
 /// What BR011 finds on one `proof:` line, each in words: its grammar ([`proof_line`]), each value outside
 /// [`exam::arg_value_ok`], and, with the exams' items, an item none of them defines or a value
 /// [`exam::value_problem`] refuses (a key that is no placeholder of the item a value may set, a scene not among the

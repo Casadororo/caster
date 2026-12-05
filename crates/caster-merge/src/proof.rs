@@ -17,12 +17,27 @@
 //! shows the file the lint read. An exam the slice deletes is not linted: what its removal weakens is the
 //! ratchet's. An exam that an owner change of `caster.toml` makes invalid
 //! is the integration head's exam, checked where it is read.
+//!
+//! **The proof gate, `PROOF_MISSING` and `PROOF_STALE`** (§7.5, R-SPEC-03): the merge selects the runs again from the
+//! integration head itself ([`judge`], `caster_core::proof::select` over the exams and config at the integration
+//! head, the slice's diff `Git::slice_paths`, the brief's `proof:` lines committed there and the plan entry's class),
+//! never from the receipt's own list, and needs a passing receipt the engine wrote for the lane head
+//! (`caster_io::receipts`, the reading `next` and the engine use). A receipt of an older integration head still
+//! stands while nothing the integration branch changed since touches what its runs depend on; otherwise it is
+//! `PROOF_STALE`, and only a proof job runs again. Zero selected runs need no receipt. The checks come after
+//! `RATCHET`; no Allow lifts them.
 
 use crate::repo::Repo;
 use caster_contracts::config::ProjectConfig;
+use caster_contracts::proof::Exam;
 use caster_contracts::{CasterError, ErrorCode};
-use caster_core::config::CharterScope;
+use caster_core::config::{CharterScope, is_specialist_id};
+use caster_core::proof::{ProofLine, Selection, select, shortfall, stale};
+use caster_formats::exam::{EXAM_MAX_BYTES, exam_path as exam_file};
+use caster_io::gitx::Git;
+use caster_io::receipts::{Receipts, Standing};
 use caster_io::text::one_line;
+use std::collections::BTreeMap;
 
 /// The exam's file name in a specialist's `proof/`.
 pub(crate) const EXAM_FILE: &str = "exam.toml";
@@ -227,4 +242,240 @@ pub(crate) fn refusal(id: &str, bad: &[BadExam]) -> CasterError {
             summary(bad)
         ),
     )
+}
+
+// ───────────────────────────── the proof gate (R-SPEC-03)
+
+/// The directory of every specialist at the root of a project.
+const SPECIALISTS: &str = "specialists";
+
+/// The usable exams at `rev`, by specialist ID, with the rules of `caster_state::proof::exams_at` (the engine's and
+/// `next`'s reader, which this tier-3 crate cannot call): a regular file at exactly
+/// `specialists/<id>/proof/exam.toml` under a directory whose name is a specialist ID, of at most
+/// [`EXAM_MAX_BYTES`], that parses strictly. Anything else is no exam (`EXAM_INVALID` refuses a slice changing one).
+/// caster-engine's tests hold every reader to one answer.
+pub fn exams_at(git: &Git, rev: &str) -> Result<BTreeMap<String, Exam>, CasterError> {
+    let mut out = BTreeMap::new();
+    for dir in git.children(rev, SPECIALISTS)? {
+        let Some(id) = dir.path.strip_prefix("specialists/").filter(|id| is_specialist_id(id)) else {
+            continue;
+        };
+        if dir.mode != "040000" {
+            continue;
+        }
+        let path = exam_file(id);
+        let usable = git
+            .children(rev, &format!("{SPECIALISTS}/{id}/proof"))?
+            .into_iter()
+            .any(|e| {
+                e.path == path
+                    && matches!(e.mode.as_str(), "100644" | "100755")
+                    && e.size.is_some_and(|n| n <= EXAM_MAX_BYTES)
+            });
+        if usable
+            && let Some(text) = git.show_file(rev, &path)?
+            && let Ok(exam) = caster_formats::exam::parse(&text)
+        {
+            out.insert(id.to_string(), exam);
+        }
+    }
+    Ok(out)
+}
+
+/// What the receipts say for a slice's selection ([`judge`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Proven {
+    /// A passing receipt stands for the pair, or nothing is selected.
+    Passed,
+    /// No passing receipt: none counts for the lane head, or the one that stands lacks something, each in words.
+    Missing(Vec<String>),
+    /// The receipt was measured on an older integration head and no longer stands, each reason in words.
+    Stale(Vec<String>),
+}
+
+/// The proof of a slice judged at the integration head: what the receipts say, the exams whose items it selects
+/// (what a `merge.refused` line records), and the older integration head a receipt that no longer stands was measured
+/// on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Judged {
+    pub proven: Proven,
+    pub exams: Vec<String>,
+    pub measured_on: String,
+}
+
+/// The plan entry's class of slice `id`, read as the engine's evidence reads it (`caster_state::evidence`): the
+/// configured plan file (`@ops/<rest>` in the ops dir, else the integration worktree's), else the copy committed at
+/// `rev`; `""` when there is no entry. The plan is a protected path (R-LANE-04), so a lane cannot steer the class.
+fn class_of(repo: &Repo, rev: &str, id: &str) -> Result<String, CasterError> {
+    let rel = repo.cfg.paths.plan.trim();
+    let (base, rest) = match rel.strip_prefix("@ops/") {
+        Some(rest) => (repo.ops_dir(), rest),
+        None => (repo.dir.as_path(), rel),
+    };
+    let file = rest
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .fold(base.to_path_buf(), |p, s| p.join(s));
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(_) if rel.starts_with("@ops/") => return Ok(String::new()),
+        Err(_) => match repo.git.show_file(rev, rel)? {
+            Some(t) => t,
+            None => return Ok(String::new()),
+        },
+    };
+    Ok(caster_formats::plan::parse(&text)
+        .ok()
+        .and_then(|p| p.slice.into_iter().find(|s| s.id.trim() == id))
+        .map(|s| s.class)
+        .unwrap_or_default())
+}
+
+/// The selection of slice `id`'s lane head `lane` at the integration head `head`, under `cfg` (its config) and
+/// `exams` (its exams): the inputs the engine's proof step selects from (`caster_state::proof::selection_of`).
+fn selection(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    exams: &BTreeMap<String, Exam>,
+    id: &str,
+    head: &str,
+    lane: &str,
+) -> Result<Selection, CasterError> {
+    let paths = repo.git.slice_paths(head, lane)?;
+    let class = class_of(repo, head, id)?;
+    let brief = format!("{}/{id}.md", cfg.paths.briefs.trim_end_matches('/'));
+    let lines: Vec<ProofLine> = repo
+        .git
+        .show_file(head, &brief)?
+        .map(|t| caster_formats::brief::proof_lines(&t))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|l| ProofLine {
+            item: l.item,
+            values: l.values,
+        })
+        .collect();
+    Ok(select(cfg, exams, &paths, &class, &lines))
+}
+
+/// Judges the proof of slice `id` at its lane head `lane` against the integration head `head` (full SHAs), under
+/// `cfg`, the config committed there, with `receipts`, the receipts that count (§7.5, R-SPEC-03):
+///
+/// - no exam at the integration head, or an empty selection: passed, no receipt needed;
+/// - the receipt for the pair, when one counts: it must pass the selection (`caster_core::proof::shortfall`), or
+///   `PROOF_MISSING`;
+/// - else the newest one for the lane head on an older integration head: `PROOF_STALE` when the integration head no
+///   longer holds that head, or what changed since touches what its runs depend on, or the selection runs something
+///   it did not (`caster_core::proof::stale`); otherwise it stands and must pass, as above;
+/// - no receipt at all: `PROOF_MISSING`.
+pub(crate) fn judge(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    receipts: &Receipts,
+    id: &str,
+    head: &str,
+    lane: &str,
+) -> Result<Judged, CasterError> {
+    let mut out = Judged {
+        proven: Proven::Passed,
+        exams: Vec::new(),
+        measured_on: String::new(),
+    };
+    let exams = exams_at(&repo.git, head)?;
+    if exams.is_empty() {
+        return Ok(out);
+    }
+    let sel = selection(repo, cfg, &exams, id, head, lane)?;
+    if sel.is_empty() {
+        return Ok(out);
+    }
+    out.exams = sel
+        .runs
+        .iter()
+        .map(|r| exam_file(&r.specialist))
+        .chain(
+            sel.refused
+                .iter()
+                .filter_map(|l| l.line.item.trim().split_once('.'))
+                .filter(|(s, _)| exams.contains_key(*s))
+                .map(|(s, _)| exam_file(s)),
+        )
+        .collect();
+    out.exams.sort();
+    out.exams.dedup();
+    let receipt = match receipts.standing(&repo.git, id, lane, head)? {
+        Standing::Current(r) => r,
+        Standing::Older { receipt, moved } => {
+            out.measured_on = receipt.integration.trim().to_string();
+            let why = match &moved {
+                None => vec![format!(
+                    "the integration branch no longer holds {}, the head it was measured on",
+                    sha8(&receipt.integration)
+                )],
+                Some(moved) => stale(receipt, &sel, cfg, &exams, moved),
+            };
+            if !why.is_empty() {
+                out.proven = Proven::Stale(why);
+                return Ok(out);
+            }
+            receipt
+        }
+        _ => {
+            let n = sel.runs.len() + sel.refused.len();
+            out.proven = Proven::Missing(vec![format!(
+                "no proof.ran receipt the engine recorded counts for this lane head ({n} selected run{})",
+                if n == 1 { "" } else { "s" }
+            )]);
+            return Ok(out);
+        }
+    };
+    let short = shortfall(&sel, receipt);
+    if !short.is_empty() {
+        out.proven = Proven::Missing(short);
+    }
+    Ok(out)
+}
+
+fn sha8(sha: &str) -> String {
+    sha.trim().chars().take(8).collect()
+}
+
+/// The reasons of a proof refusal, the first [`SHOWN`] in full, apart by `; `.
+pub(crate) fn reasons(why: &[String]) -> String {
+    let mut s = why.iter().take(SHOWN).map(|w| shown(w)).collect::<Vec<_>>().join("; ");
+    if why.len() > SHOWN {
+        s.push_str(&format!("; and {} more", why.len() - SHOWN));
+    }
+    s
+}
+
+/// The `PROOF_MISSING` or `PROOF_STALE` refusal of slice `id` at its lane head `lane` on the integration head `head`;
+/// none when its proof passed. No Allow lifts either: only the engine's proof step records a receipt.
+pub(crate) fn proof_refusal(id: &str, head: &str, lane: &str, j: &Judged) -> Option<CasterError> {
+    match &j.proven {
+        Proven::Missing(why) => Some(CasterError::new(
+            ErrorCode::ProofMissing,
+            format!(
+                "{id} has no passing proof receipt for its lane head {} on the integration head {} (R-SPEC-03): {}. \
+                 Only the engine runs a proof step (caster engine start); a run that fails is fixed in {id}'s lane, \
+                 and no allow-protected act lifts this",
+                sha8(lane),
+                sha8(head),
+                reasons(why)
+            ),
+        )),
+        Proven::Stale(why) => Some(CasterError::new(
+            ErrorCode::ProofStale,
+            format!(
+                "{id}'s proof receipt for its lane head {} was measured on the integration head {} and no longer \
+                 stands on {} (R-SPEC-03): {}. Only a proof job runs again, which the engine starts (caster engine \
+                 start): no lane commit and no new review",
+                sha8(lane),
+                sha8(&j.measured_on),
+                sha8(head),
+                reasons(why)
+            ),
+        )),
+        Proven::Passed => None,
+    }
 }

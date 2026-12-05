@@ -553,6 +553,25 @@ tests = [
 ]
 
 [[rule]]
+id = "R-SPEC-03"
+tags = ["specialists", "protected"]
+text = "A slice merges only with a passing receipt for its would-be merge result: every required and affected item, run by the engine from the integration head."
+why = "A specialist's work is proven by the runs its exam selects, not by what a lane says it ran. Merge selects the runs again from the integration head and accepts only a receipt the engine recorded for the lane head, backed by its done proof step and passing every run; a receipt measured on an older integration head stands only while nothing changed since touches what its runs depend on."
+strength = "hard"
+applies_to = ["lane", "fixer", "planner", "orchestrator", "subagent"]
+audience = "claude"
+enforced_by = ["cli:merge.stage", "cli:brief.lint"]
+tests = [
+  "merge_refuses_without_passing_receipt",
+  "receipt_missing_an_affected_item_is_proof_missing",
+  "untouched_affected_by_keeps_an_older_receipt",
+  "stale_receipt_is_refused_until_proved_again",
+  "receipt_without_its_step_record_does_not_count",
+  "stale_receipt_reruns_proof_only",
+  "brief_lint_br010_refuses_missing_required_item",
+]
+
+[[rule]]
 id = "R-SPEC-04"
 tags = ["specialists", "prompts"]
 text = "Engine-authored contract and prompt text carries no display name."

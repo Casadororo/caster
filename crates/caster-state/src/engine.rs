@@ -101,14 +101,13 @@ pub fn pause_line(p: &PausedSpecialist) -> String {
     )
 }
 
-/// The engine's directory in the ops dir.
-pub const ENGINE_DIR: &str = "engine";
+/// The engine's directory in the ops dir, its step records' directory, their order and their reader: in caster-io,
+/// which the merge reads them through too (the proof receipts that count, `caster_io::receipts`).
+pub use caster_io::opsfs::{ENGINE_DIR, STEPS_DIR, read_steps, step_order, steps_dir};
 /// The lock file in the engine's directory.
 pub const LOCK_FILE: &str = "engine.lock";
 /// The state file.
 pub const STATE_FILE: &str = "state.json";
-/// The step records' directory.
-pub const STEPS_DIR: &str = "steps";
 /// The stop request `engine stop` writes and the engine consumes.
 pub const STOP_FILE: &str = "stop.json";
 /// The one-time token `engine start` writes and the engine it starts consumes.
@@ -143,10 +142,6 @@ pub fn lock_path(ops: &Path) -> PathBuf {
 
 pub fn state_path(ops: &Path) -> PathBuf {
     dir(ops).join(STATE_FILE)
-}
-
-pub fn steps_dir(ops: &Path) -> PathBuf {
-    dir(ops).join(STEPS_DIR)
 }
 
 /// `steps/<step>.json`.
@@ -229,29 +224,6 @@ pub fn read_state(ops: &Path) -> Option<EngineState> {
 
 pub fn read_step(ops: &Path, step: &str) -> Option<StepRecord> {
     opsfs::read_json(&step_path(ops, step))
-}
-
-/// The order of step IDs: `<date>-<seq>-…` by date, then by the sequence number as a number.
-pub fn step_order(step: &str) -> (String, u64, String) {
-    let mut parts = step.splitn(3, '-');
-    let date = parts.next().unwrap_or_default().to_string();
-    let seq = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    (date, seq, step.to_string())
-}
-
-/// Every readable step record, oldest first.
-pub fn read_steps(ops: &Path) -> Vec<StepRecord> {
-    let Ok(rd) = std::fs::read_dir(steps_dir(ops)) else {
-        return Vec::new();
-    };
-    let mut steps: Vec<StepRecord> = rd
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| opsfs::read_json::<StepRecord>(&e.path()))
-        .filter(|s| !s.step.is_empty())
-        .collect();
-    steps.sort_by_key(|s| step_order(&s.step));
-    steps
 }
 
 /// `engine status`: the state word (`stopped` unless a live engine holds the lock), the steps that wait on the owner

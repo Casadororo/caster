@@ -3235,6 +3235,8 @@ fn proof_exam_readers_agree_on_every_exam_shape() {
             .collect();
     assert_eq!(state.keys().collect::<Vec<_>>(), ["alpha", "zeta"]);
     assert_eq!(state, flow);
+    // The merge's reader, which judges the receipts against the same exams (R-SPEC-03).
+    assert_eq!(caster_merge::exams_at(&git, &head).unwrap(), state);
 }
 
 /// The scripted fake's brief step (the acceptance's scripted pass): it asks its question through `ask add`, then its

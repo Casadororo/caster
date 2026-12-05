@@ -39,6 +39,7 @@ const RULES: &[(&str, Strength)] = &[
     ("R-SCOPE-01", Strength::Hard),
     ("R-SPEC-01", Strength::Hard),
     ("R-SPEC-02", Strength::Soft),
+    ("R-SPEC-03", Strength::Hard),
     ("R-SPEC-04", Strength::Soft),
     ("R-SPEC-05", Strength::Soft),
     ("R-PROOF-01", Strength::Hard),

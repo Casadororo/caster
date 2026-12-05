@@ -7,26 +7,25 @@
 //!   both sides of a rename, the merge's own reading), the plan entry's class and the brief's `proof:` lines, as
 //!   committed on the integration branch. A project with no exam at its integration head reads nothing more and has
 //!   no proof step.
-//! - **Due.** A slice built or reviewed (not merged, rejected or cut) whose lane head has no receipt for the pair
-//!   (lane head, integration head), and whose selection ([`caster_core::proof::select`]) is not empty. A fix commit
-//!   moves the lane head, and a merge into the integration branch moves the integration head: either makes the
-//!   proof due again.
+//! - **Due.** A slice built or reviewed (not merged, rejected or cut) whose selection ([`caster_core::proof::select`])
+//!   is not empty and whose lane head has no receipt that stands: none for the pair (lane head, integration head),
+//!   and none of an older integration head that still stands (`caster_core::proof::stale`, the merge's
+//!   `PROOF_STALE` rule: nothing the integration branch changed since touches what its runs depend on, and the
+//!   selection runs nothing it did not). A fix commit moves the lane head, and a merge into the integration branch
+//!   that touches what the proof depends on makes it due again; then only the proof runs (no lane commit, no review).
 //! - **Receipts.** A `proof.ran` line counts only when its `step` names a done proof step record of the same slice
 //!   that measured the same lane head and integration head and holds the line's digest ([`Receipts::index`],
-//!   [`receipt_digest`]): lane code can append a line to the ledger (§7.9), not write the engine's step records
-//!   through any op, so a line it appends under a real step's name with other content does not count.
+//!   [`receipt_digest`], in `caster_io::receipts`, which the merge reads too): lane code can append a line to the
+//!   ledger (§7.9), so a line it appends under a real step's name with other content does not count.
 //! - **Fails closed.** A slice whose selection cannot be read (git fails) is due with the reason ([`Due::error`]): its
-//!   proof step fails with it, and its review and merge wait. Nothing at the merge refuses a slice for want of a
-//!   receipt yet (`PROOF_MISSING`, SP14.a): `next` and the engine are the only gate.
+//!   proof step fails with it, and its review and merge wait. The merge judges the same receipts again and refuses
+//!   without a passing one (`PROOF_MISSING`, `PROOF_STALE`, `caster-merge`'s `proof`).
 
 use crate::Evidence;
 use crate::paths::{git_env, integration_dir};
 use crate::{SliceState, derive::sha7};
 use caster_contracts::config::{ProjectConfig, ProofSection};
-use caster_contracts::engine::{StepKind, StepRecord, StepState};
-use caster_contracts::flow::AcceptanceKind;
-use caster_contracts::ledger::{Event, LedgerLine};
-use caster_contracts::proof::{Exam, Receipt};
+use caster_contracts::proof::Exam;
 use caster_contracts::state::{Flag, Stage};
 use caster_core::config::{Project, is_specialist_id};
 use caster_formats::exam::{EXAM_MAX_BYTES, exam_path};
@@ -39,63 +38,9 @@ pub use caster_core::proof::{ProofLine, Reason, RefusedLine, SelectedRun, Select
 /// The directory of every specialist at the root of a project.
 const SPECIALISTS: &str = "specialists";
 
-/// The digest a proof step record keeps of the receipt it recorded (`StepProof::receipt`): the SHA-256 of the
-/// receipt's JSON as the ledger holds it, so the engine's line and a reader's parse of it give the same digest.
-pub fn receipt_digest(r: &Receipt) -> String {
-    caster_io::fsx::sha256_hex(&serde_json::to_vec(r).unwrap_or_default())
-}
-
-/// The receipts that count ([`Receipts::index`]), by slice and lane head, oldest first.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Receipts(BTreeMap<(String, String), Vec<Receipt>>);
-
-impl Receipts {
-    /// Indexes the `proof.ran` lines of `ledger` that count: each whose `step` names a done proof step of `steps`
-    /// with the same slice, lane head and integration head, whose record holds the line's [`receipt_digest`]. Read
-    /// once per evidence read.
-    pub fn index(ledger: &[LedgerLine], steps: &[StepRecord]) -> Self {
-        let done: BTreeMap<&str, &StepRecord> = steps
-            .iter()
-            .filter(|s| s.kind == StepKind::Proof && s.state == StepState::Done)
-            .map(|s| (s.step.as_str(), s))
-            .collect();
-        let mut out: BTreeMap<(String, String), Vec<Receipt>> = BTreeMap::new();
-        for line in ledger {
-            let Event::ProofRan(r) = &line.event else {
-                continue;
-            };
-            let backed = done.get(r.step.as_str()).is_some_and(|s| {
-                s.slice.as_deref() == Some(r.id.as_str())
-                    && s.proof.as_ref().is_some_and(|p| {
-                        p.lane_head == r.lane_head
-                            && p.integration == r.integration
-                            && !p.receipt.is_empty()
-                            && p.receipt == receipt_digest(r)
-                    })
-            });
-            if backed && !r.lane_head.is_empty() {
-                out.entry((r.id.clone(), r.lane_head.clone()))
-                    .or_default()
-                    .push(r.clone());
-            }
-        }
-        Self(out)
-    }
-
-    /// The newest receipt of `slice` at `lane_head` measured on `integration`.
-    pub fn for_pair(&self, slice: &str, lane_head: &str, integration: &str) -> Option<&Receipt> {
-        self.0
-            .get(&(slice.to_string(), lane_head.to_string()))
-            .and_then(|v| v.iter().rev().find(|r| r.integration == integration))
-    }
-
-    /// The newest receipt of `slice` at `lane_head`, on any integration head.
-    pub fn latest(&self, slice: &str, lane_head: &str) -> Option<&Receipt> {
-        self.0
-            .get(&(slice.to_string(), lane_head.to_string()))
-            .and_then(|v| v.last())
-    }
-}
+/// The receipts that count and the digest a proof step record keeps of its receipt: one reading for `next`, the
+/// engine and the merge (`caster_io::receipts`).
+pub use caster_io::receipts::{Receipts, Standing, receipt_digest};
 
 /// A slice whose proof step is due.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -176,26 +121,15 @@ pub fn exams_at(git: &Git, rev: &str) -> Result<BTreeMap<String, Exam>, caster_c
     Ok(out)
 }
 
-/// The `proof:` lines of a brief's acceptance block (`caster_formats::brief::parse`, `AcceptanceKind::Proof`), each
-/// read with `caster_formats::brief::proof_line`, the brief lint's own reading (BR010). A line that does not read so
-/// is kept whole as its item, so the selection refuses it and the engine records it `missing`, never drops it. A
-/// brief that does not parse has no lines.
+/// The `proof:` lines of a brief's acceptance block, as the brief lint reads them (BR010): a line that does not read
+/// is kept whole as its item, so the selection refuses it and the engine records it `missing`, never drops it
+/// (`caster_formats::brief::proof_lines`, which the merge reads too). A brief that does not parse has no lines.
 pub fn brief_lines(text: &str) -> Vec<ProofLine> {
-    let Ok(brief) = caster_formats::brief::parse(text) else {
-        return Vec::new();
-    };
-    caster_formats::brief::acceptance(&brief)
-        .iter()
-        .filter(|c| c.kind == AcceptanceKind::Proof)
-        .map(|c| match caster_formats::brief::proof_line(&c.text) {
-            Ok(l) => ProofLine {
-                item: l.item,
-                values: l.values,
-            },
-            Err(_) => ProofLine {
-                item: c.text.trim().to_string(),
-                values: BTreeMap::new(),
-            },
+    caster_formats::brief::proof_lines(text)
+        .into_iter()
+        .map(|l| ProofLine {
+            item: l.item,
+            values: l.values,
         })
         .collect()
 }
@@ -218,6 +152,29 @@ pub fn selection_of(
         .map(|t| brief_lines(&t))
         .unwrap_or_default();
     Ok(select(cfg, exams, &paths, class, &lines))
+}
+
+/// Whether a receipt of `slice`'s lane head `lane` measured on an older integration head still stands at `head` for
+/// `sel` (`caster_core::proof::stale`, the rule of the merge's `PROOF_STALE`): then no proof is due. One the
+/// integration head no longer holds never stands.
+#[allow(clippy::too_many_arguments)]
+fn older_stands(
+    git: &Git,
+    cfg: &ProjectConfig,
+    exams: &BTreeMap<String, Exam>,
+    receipts: &Receipts,
+    slice: &str,
+    lane: &str,
+    head: &str,
+    sel: &Selection,
+) -> Result<bool, caster_contracts::CasterError> {
+    Ok(match receipts.standing(git, slice, lane, head)? {
+        Standing::Older {
+            receipt,
+            moved: Some(moved),
+        } => caster_core::proof::stale(receipt, sel, cfg, exams, &moved).is_empty(),
+        _ => false,
+    })
 }
 
 /// Whether a slice may need a proof: built, or reviewed, and neither rejected nor cut, with a lane head.
@@ -260,14 +217,18 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
             continue;
         }
         let read = match &exams {
-            Ok(x) => {
-                selection_of(&git, &cfg, x, &head, &lane, s).map_err(|e| format!("{}: {}", e.code.as_str(), e.message))
-            }
+            Ok(x) => selection_of(&git, &cfg, x, &head, &lane, s)
+                .and_then(|sel| {
+                    let stands =
+                        !sel.is_empty() && older_stands(&git, &cfg, x, receipts, &s.id.raw, &lane, &head, &sel)?;
+                    Ok((sel, stands))
+                })
+                .map_err(|e| format!("{}: {}", e.code.as_str(), e.message)),
             Err(e) => Err(e.clone()),
         };
         let due = match read {
-            Ok(selection) if selection.is_empty() => continue,
-            Ok(selection) => Due {
+            Ok((selection, stands)) if selection.is_empty() || stands => continue,
+            Ok((selection, _)) => Due {
                 lane_head: lane,
                 selection,
                 error: String::new(),

@@ -27,7 +27,8 @@
 //!   `args`, or its `budget_min` moving other than up (a budget given where none was, or none where one was, is a
 //!   change too);
 //! - a field of the exam this caster does not know, changed;
-//! - a noise floor that cites no `proof.ran` receipt in the ledger, or one whose measured variation is zero: at least
+//! - a noise floor that cites no `proof.ran` receipt that counts (`caster_io::receipts`: backed by its done proof step
+//!   record, as `PROOF_MISSING` reads receipts), or one whose measured variation is zero: at least
 //!   two runs of the citing item with the same arguments must give different values (a deterministic run is not a
 //!   noise model). Only a citation new to the item's metric is checked.
 //!
@@ -693,7 +694,7 @@ pub(crate) fn weakenings(
         }
         let cited = citations(&old, &new);
         if !cited.is_empty() && receipts.is_none() {
-            receipts = Some(repo.receipts()?);
+            receipts = Some(repo.receipts()?.all().cloned().collect());
         }
         for (item, metric, c) in cited {
             if let Some(problem) = noise_problem(&c, &item, receipts.as_deref().unwrap_or_default()) {

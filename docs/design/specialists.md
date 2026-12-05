@@ -872,6 +872,25 @@ reads as it (the charter scope's reading, case ignored, and a `~` name with the 
 link, a submodule or a directory replacing it, is refused. A deleted exam is not linted (the ratchet's).
 The integration head's own exam made invalid by an owner change of `caster.toml` is SP14.c's.
 
+As built (SP14.a, `crates/caster-merge/src/proof.rs` `judge`, `PROOF_MISSING` and `PROOF_STALE`, gate, exit 5): after
+`RATCHET`, at stage, plan and finish (the staged pair again). The merge selects with `caster_core::proof::select` from
+the exams usable at the integration head (`caster_merge::exams_at`, the rules of `caster_state::proof::exams_at`), the
+config and the brief's `proof:` lines committed there (`caster_formats::brief::proof_lines`), the plan entry's class
+read as the engine's evidence reads the plan, and `Git::slice_paths`; zero selected runs need no receipt. Receipts are
+read through `caster_io::receipts::Receipts::index` (moved there from caster-state so the merge, `next` and the engine
+share it): a line counts with its done proof step record of the same slice and pair holding its digest. A receipt passes
+(`caster_core::proof::shortfall`) when labelled `passed` (or `claimed` when no selected run has a class-path or
+`affected_by` reason: the engine's label of a selection only the plan class or the brief made), every selected run (item
+and arguments) and every run it holds ended `pass`, and no brief line was refused. The receipt for the pair is judged;
+without one, the newest one of the lane head on an older integration head stands unless the integration head no longer
+holds that head, or `caster_core::proof::stale` finds a run whose `affected_by`, exam file, instrument, `uses`,
+`inputs`, `threshold_from` file or `caster.toml` the change since touches (the exam's declared dependencies are trusted:
+an undeclared file a run reads does not make it stale), an item no longer in an exam, or a selected run the receipt
+lacks: then `PROOF_STALE`. `next` reads the same rule (`caster_state::proof::view`): a receipt that still stands makes
+no proof due, a stale one ranks only the proof job. Each refusal is recorded as `merge.refused` at the lane head, with
+the exams whose items it selects. Not measured: a conflict resolution or `merge.regen` output written after the stage
+(the gate and the review cover it).
+
 `require_base` (`merge.rs:203-218`) still aborts a stage whose base moved. Engine commits are batched per tick.
 Acceptance is unchanged (R-ACC-01).
 

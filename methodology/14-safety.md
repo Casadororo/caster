@@ -51,6 +51,7 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-SCOPE-01 | hard | Project process facts live in caster.toml and machine facts in the user config. A key in the wrong file fails with CONFIG_SCOPE. |
 | R-SPEC-01 | hard | A specialist's canon and exam, and the instrument paths, change only in that owner's charter S slice opened by an owner act, and merge only with the owner's Allow for those paths at that commit. |
 | R-SPEC-02 | soft | In the hooks, only the lane and fixer registered for a charter S step write their own specialist's canon and exam. |
+| R-SPEC-03 | hard | A slice merges only with a passing receipt for its would-be merge result: every required and affected item, run by the engine from the integration head. |
 | R-SPEC-04 | soft | Engine-authored contract and prompt text carries no display name. |
 | R-SPEC-05 | soft | A paused or held specialist starts nothing. |
 | R-PROOF-01 | hard | An exam change never weakens the exam; loosening needs an Allow naming the item, the field and the value. |

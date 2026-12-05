@@ -158,6 +158,29 @@ impl World {
             .unwrap();
     }
 
+    /// What the engine's proof step leaves for `receipt`: its `proof.ran` line, then its done step record (named by
+    /// the receipt's `step`) holding the pair and the line's digest, so the receipt counts
+    /// (`caster_io::receipts::Receipts::index`).
+    pub fn proof_step(&self, receipt: caster_contracts::proof::Receipt) {
+        use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+        let mut pair = StepProof::default();
+        pair.lane_head = receipt.lane_head.clone();
+        pair.integration = receipt.integration.clone();
+        pair.subject = receipt.subject.clone();
+        pair.receipt = caster_io::receipts::receipt_digest(&receipt);
+        let mut rec = StepRecord::default();
+        rec.v = 1;
+        rec.step = receipt.step.clone();
+        rec.kind = StepKind::Proof;
+        rec.slice = Some(receipt.id.clone());
+        rec.state = StepState::Done;
+        rec.proof = Some(pair);
+        self.proof_ran(receipt);
+        let path = caster_io::opsfs::steps_dir(&self.ops).join(format!("{}.json", rec.step));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        caster_io::opsfs::write_json(&path, &rec).unwrap();
+    }
+
     /// The commit the latest `merge.refused` of `id` records, empty when there is none.
     pub fn refused_sha(&self, id: &str) -> String {
         self.ledger()

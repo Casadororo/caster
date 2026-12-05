@@ -452,3 +452,87 @@ fn slice_without_items_needs_no_proof() {
     assert!(view.proof.due.is_empty(), "{:#?}", view.proof);
     assert_eq!(view.proof.exams.len(), 1, "the exam is read at the integration head");
 }
+
+/// What the engine's proof step leaves for a passing receipt of [`ID`] at `lane` on `integration`: its done step
+/// record holding the pair and the line's digest, and the `proof.ran` line.
+fn proved(w: &World, step: &str, lane: &str, integration: &str) {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::proof::{ItemResult, Receipt, ReceiptItem, ReceiptLabel};
+    let mut receipt = Receipt::default();
+    receipt.id = ID.into();
+    receipt.step = step.into();
+    receipt.lane_head = lane.into();
+    receipt.integration = integration.into();
+    let mut run = ReceiptItem::default();
+    run.item = "alpha.check".into();
+    run.value = Some(0.5);
+    run.result = ItemResult::Pass;
+    receipt.items.push(run);
+    receipt.label = ReceiptLabel::Passed;
+    let mut pair = StepProof::default();
+    pair.lane_head = lane.into();
+    pair.integration = integration.into();
+    pair.receipt = caster_state::proof::receipt_digest(&receipt);
+    let mut rec = StepRecord::default();
+    rec.step = step.into();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some(ID.into());
+    rec.state = StepState::Done;
+    rec.proof = Some(pair);
+    let path = caster_state::engine::step_path(&w.ops, step);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
+    w.event(1, Event::ProofRan(receipt));
+}
+
+/// An owner's commit on the integration branch writing `path`; the new integration head.
+fn move_integration(w: &World, path: &str) -> String {
+    w.repo.write(
+        path, "moved
+",
+    );
+    w.repo.git(&["add", "--", path]);
+    w.repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-02: move
+
+Caster-Stage: owner",
+    ]);
+    w.repo.head()
+}
+
+/// SP14.a (`PROOF_STALE`, R-SPEC-03): a receipt of an older integration head still stands while the integration
+/// branch's change since touches nothing its runs depend on, so the merge stays ranked; once a change touches an
+/// `affected_by` of its item, only the proof runs again (no review, no merge, no lane action), and the engine's
+/// receipt for the new head with the same lane head and review ranks the merge again.
+#[test]
+fn stale_receipt_reruns_proof_only() {
+    use caster_contracts::state::ActionKind;
+    let w = reviewed();
+    with_exam(&w, "src/**");
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    assert_eq!(ranked(&w), [ActionKind::Proof]);
+    proved(&w, "20260101-0001-proof-G1-S1", &lane, &w.repo.head());
+    assert_eq!(ranked(&w), [ActionKind::Merge]);
+
+    move_integration(&w, "notes/elsewhere.md");
+    assert_eq!(
+        ranked(&w),
+        [ActionKind::Merge],
+        "an untouched affected_by keeps the receipt"
+    );
+
+    let head = move_integration(&w, "src/other.txt");
+    assert_eq!(ranked(&w), [ActionKind::Proof], "only a proof job runs again");
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert_eq!(
+        view.proof.due.get(ID).map(|d| d.lane_head.as_str()),
+        Some(lane.as_str())
+    );
+
+    proved(&w, "20260101-0002-proof-G1-S1", &lane, &head);
+    assert_eq!(w.repo.lane_head(ID), Some(lane.as_str()), "no lane commit");
+    assert_eq!(ranked(&w), [ActionKind::Merge], "the same review merges");
+}

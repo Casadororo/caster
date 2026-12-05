@@ -31,6 +31,8 @@ Every error carries one code. The exit code follows from it.
 | `GATE_MISSING` | gate | 5 | no |
 | `GATE_RUNNING` | gate | 5 | yes |
 | `REGEN_DIRTY` | gate | 5 | no |
+| `PROOF_MISSING` | gate | 5 | no |
+| `PROOF_STALE` | gate | 5 | no |
 | `REVIEW_MISSING` | review | 5 | no |
 | `REVIEW_UNDECIDED` | review | 5 | no |
 | `REVIEW_INVALID` | review | 10 | no |

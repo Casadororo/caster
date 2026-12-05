@@ -22,8 +22,9 @@ The plan shows readiness, blockers, commits and protected paths. Stage:
 5. refuses `EXAM_INVALID` when the lane changed a specialist's exam into one that does not parse or lint clean (no allowance lifts this);
 6. refuses `PROTECTED_PATH_TOUCHED` when the lane changed a protected path without the owner's allowance;
 7. refuses `RATCHET` when the lane's exam change weakens the exam, unless the owner's allowance for that commit names each loosening;
-8. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
-9. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
+8. refuses `PROOF_MISSING` or `PROOF_STALE` when the exam items the work touches have no passing proof receipt for the lane head (no allowance lifts either);
+9. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
+10. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
 
 The engine never stages over an existing merge. It aborts only a stage it made itself after a conflict or failed finish.
 
@@ -73,7 +74,7 @@ An exam change never weakens the exam (R-PROOF-01). After the protected-path che
 - a threshold's metric removed or renamed, its direction changed, its value moved against its direction or dropped, a band widened;
 - a class removed, or its `required` or `fail_to_pass` losing an item; `[regression]` losing an item or a value of `args`, or its `budget_min` moving other than up (a budget given where none was is a change too);
 - a field of the exam this caster does not know, changed;
-- a new noise floor citing no `proof.ran` receipt the engine wrote, or one whose measured variation is zero: two runs of the citing item with the same arguments must give different values. The proof step does not repeat a run yet, so until it does every new noise-floor citation is refused.
+- a new noise floor citing no `proof.ran` receipt that counts (backed by its done proof step, as for `PROOF_MISSING` below), or one whose measured variation is zero: two runs of the citing item with the same arguments must give different values. The proof step does not repeat a run yet, so until it does every new noise-floor citation is refused.
 
 An item the integration head leaves empty (no threshold, no arguments, or `{scene}` and no scenes) passes nothing, so a preparation slice may fill its empty fields (but not its lease); it may not change one that is already set. Only the owner loosens, for the refused commit, naming each change and the value the exam now holds:
 
@@ -82,6 +83,17 @@ caster allow-protected T0-S1 --sha 3f2a91c0 --path specialists/<id>/proof/exam.t
 ```
 
 A value is written as the exam field reads: a number, or `<min>..<max>` for a band (`threshold`); words joined by one space (`args`); entries joined by `,` (`uses`, `scenes`, `affected_by` in any order, `inputs` in order); `<path>#<key>` (`threshold_from`); `none` for an empty field. The refusal prints the exact command when a loosening can lift every weakening. A loosening counts only on the allowance bound to the commit judged, so one given for an older commit lifts nothing after the lane moves. A removal, a class or `[regression]` shrink, a threshold's metric or direction, a field caster does not know and a noise floor are never loosened: the slice drops that change, or the owner commits it on the integration branch. Stage compares the exam at the lane head, so a stage can refuse a lane whose exam forked before the integration branch's own exam changed (merge the integration branch into the lane); finish compares again what the merge commit carries.
+
+### Proof
+
+A slice merges only with a passing receipt for its would-be merge result (R-SPEC-03). Stage selects the exam items again from the integration branch's head, never from the receipt: the required items of every class whose paths the work touches and of the plan entry's class, every item whose `affected_by` the work touches (undeclared: the specialist's `owns` and the Head's), and the brief's `proof:` lines. When that selects nothing (no exam, or nothing touched), no receipt is needed. Otherwise it needs a `proof.ran` receipt the engine recorded for the lane head, which counts only with its done proof step record holding the line's digest (a line appended to the ledger by anything else counts for nothing), and refuses `PROOF_MISSING` (exit 5) naming what is lacking:
+
+- no receipt counts for the lane head; only the engine runs a proof step (`caster engine start`);
+- a selected run that did not run, or that ended `fail`, `timeout`, `crash`, `missing` or `not_armed`, or any other run of the receipt that did not pass;
+- a receipt labelled `failed`, or `claimed` when an exam covers the touched paths (a class's paths or an item's `affected_by`): the engine labels a receipt `claimed` when only the plan entry's class or the brief selected its runs, and that one passes;
+- a brief `proof:` line no exam at the integration head accepts: the brief is fixed on the integration branch.
+
+A receipt measured on an older integration head still counts while nothing the integration branch changed since touches what its runs depend on as their exam declares it: their `affected_by`, their exam, instrument, `uses`, `inputs` and `threshold_from` file, and `caster.toml`. A run that reads a file its exam does not declare is not re-proved when that file moves: declare it. Otherwise, or when the integration branch no longer holds that head, or the selection now runs something the receipt did not, stage refuses `PROOF_STALE` (exit 5), naming the path that moved. Only a proof job runs again, on the same lane head with the same review; `caster next` ranks it before the review and the merge. No allowance lifts either refusal; both are recorded at the lane head, `merge plan` lists them, and finish judges the same pair again. A conflict resolution or `[merge] regen` output written after the stage is not measured by the proof; the gate and the review cover it.
 
 ## Fix steps
 
@@ -102,7 +114,7 @@ caster merge finish T1 --summary "config file parsed"
 
 Finish:
 
-1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE`, `EXAM_INVALID`, `PROTECTED_PATH_TOUCHED` and `RATCHET` again on everything the commit would carry;
+1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE`, `EXAM_INVALID`, `PROTECTED_PATH_TOUCHED` and `RATCHET` again on everything the commit would carry, and `PROOF_MISSING` and `PROOF_STALE` again for the staged lane head;
 2. re-runs the committed brief's acceptance lines after BR009 and the merge policy check (R-ACC-01);
 3. runs the gate with `verify` from integration HEAD before the merge (R-GATE-01);
 4. appends STATUS, renders the review and commits through the pre-commit hook with merge trailers;

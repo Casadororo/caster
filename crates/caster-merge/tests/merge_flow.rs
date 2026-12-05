@@ -2718,7 +2718,7 @@ fn receipt(slice: &str, lane_head: &str, runs: &[(&str, &str, f64)]) -> caster_c
 
 /// A noise floor cites a receipt whose measured variation is not zero: two runs of the citing item with the same
 /// arguments whose values differ. A citation of no receipt, of a receipt whose runs agree, or whose runs differ
-/// only by scene is refused, and no loosening lifts it; a receipt line the engine did not write counts for nothing.
+/// only by scene is refused, and no loosening lifts it; a receipt no done proof step record backs counts for nothing.
 #[test]
 fn noise_floor_citing_zero_variation_refused() {
     const ID: &str = "DOC0-S1";
@@ -2744,44 +2744,466 @@ fn noise_floor_citing_zero_variation_refused() {
     };
     refused("cites no proof.ran receipt of DOC0-S9 at abcdef12");
 
+    // Each receipt its own proof step's, as the engine records one.
+    let step = |n: u32, mut r: caster_contracts::proof::Receipt| {
+        r.step = format!("20260101-00{n}-proof-DOC0-S9");
+        r
+    };
     // Runs that agree, and runs that differ only by scene, measure no noise.
-    w.proof_ran(receipt(
-        "DOC0-S9",
-        &measured,
-        &[
-            ("alpha.style", "", 0.5),
-            ("alpha.style", "", 0.5),
-            ("alpha.tone", "", 0.4),
-            ("alpha.tone", "", 0.6),
-        ],
+    w.proof_step(step(
+        1,
+        receipt(
+            "DOC0-S9",
+            &measured,
+            &[
+                ("alpha.style", "", 0.5),
+                ("alpha.style", "", 0.5),
+                ("alpha.tone", "", 0.4),
+                ("alpha.tone", "", 0.6),
+            ],
+        ),
     ));
-    w.proof_ran(receipt(
-        "DOC0-S9",
-        &measured,
-        &[("alpha.style", "lookdev", 0.5), ("alpha.style", "zone1", 0.9)],
+    w.proof_step(step(
+        2,
+        receipt(
+            "DOC0-S9",
+            &measured,
+            &[("alpha.style", "lookdev", 0.5), ("alpha.style", "zone1", 0.9)],
+        ),
     ));
     refused("measured no variation of alpha.style");
 
-    // A line another writer appended, with runs that differ, counts for nothing.
+    // A line another writer appended, with runs that differ, counts for nothing: neither does an engine line no done
+    // proof step record backs, nor one appended under a real step's name (its record holds another digest).
     caster_io::ledger::Ledger::open(&w.ops)
         .unwrap()
         .append_at(
             caster_op::fakes::epoch(),
-            Event::ProofRan(receipt(
-                "DOC0-S9",
-                &measured,
-                &[("alpha.style", "", 0.5), ("alpha.style", "", 0.7)],
+            Event::ProofRan(step(
+                3,
+                receipt(
+                    "DOC0-S9",
+                    &measured,
+                    &[("alpha.style", "", 0.5), ("alpha.style", "", 0.7)],
+                ),
             )),
             Source::cli("lane", caster_contracts::ledger::Role::Lane),
         )
         .unwrap();
-    refused("measured no variation of alpha.style");
-
-    // The engine's receipt of two runs that differ: the citation counts.
-    w.proof_ran(receipt(
+    let varied = receipt(
         "DOC0-S9",
         &measured,
         &[("alpha.style", "", 0.5), ("alpha.style", "", 0.52)],
-    ));
+    );
+    w.proof_ran(step(4, varied.clone()));
+    w.proof_ran(step(1, varied.clone()));
+    refused("measured no variation of alpha.style");
+
+    // The engine's receipt of two runs that differ, backed by its done proof step: the citation counts.
+    w.proof_step(step(5, varied));
     w.stage(ID).expect("a measured noise floor stages");
+}
+
+// The proof gate (SP14.a, R-SPEC-03, docs/design/specialists.md §7.5): the merge selects the runs again from the
+// integration head and needs a passing receipt the engine recorded for the lane head.
+
+/// alpha's exam at the integration head: `alpha.style`, affected by alpha's owned paths (its `affected_by` left to
+/// the default), and `alpha.tone`, affected by `docs/guide/tone/**` only.
+const PROOF_EXAM: &str = "[items.\"alpha.style\"]\nkind = \"judge\"\ntier = \"metric\"\n\
+     instrument = \"bench/judges/style.py\"\nargs = \"--strict\"\n\
+     threshold = { score = { value = 1.0, direction = \"lower_is_tighter\" } }\n\n\
+     [items.\"alpha.tone\"]\nkind = \"judge\"\ntier = \"metric\"\ninstrument = \"bench/judges/tone.py\"\n\
+     args = \"--band\"\naffected_by = [\"docs/guide/tone/**\"]\nthreshold = { contrast = { min = 0.2, max = 0.8 } }\n";
+
+/// A pushed repository of [`charter_config`] whose integration head holds [`PROOF_EXAM`] (an owner's commit), with one
+/// reviewed lane per `(slice, files)`.
+fn proof_world(lanes: &[(&str, &[(&str, &str)])]) -> World {
+    let mut repo = caster_testkit::FixtureRepo::new("main").config(&charter_config());
+    for (id, _) in lanes {
+        repo = repo.brief(id);
+    }
+    repo.write(ALPHA_EXAM_PATH, PROOF_EXAM);
+    repo.git(&["add", "--", ALPHA_EXAM_PATH]);
+    let mut repo = repo
+        .commit("Owner 2026-01-01: the exam of alpha", &[("Caster-Stage", "owner")])
+        .push();
+    for (id, files) in lanes {
+        repo = repo.lane(id, files);
+    }
+    let w = World::new(repo);
+    for (id, _) in lanes {
+        reviewed(&w, id);
+    }
+    w
+}
+
+/// A receipt of `id` at `lane` measured on `integration` by the proof step `step`: one run per `(item, result)`,
+/// labelled `label`.
+fn proof_receipt(
+    id: &str,
+    lane: &str,
+    integration: &str,
+    step: &str,
+    runs: &[(&str, caster_contracts::proof::ItemResult)],
+    label: caster_contracts::proof::ReceiptLabel,
+) -> caster_contracts::proof::Receipt {
+    let mut r = caster_contracts::proof::Receipt::default();
+    r.id = id.into();
+    r.step = format!("20260101-{step}-proof-{id}");
+    r.lane_head = lane.into();
+    r.integration = integration.into();
+    r.subject = "5".repeat(40);
+    for (item, result) in runs {
+        let mut run = caster_contracts::proof::ReceiptItem::default();
+        run.item = (*item).into();
+        run.value = Some(0.5);
+        run.result = *result;
+        r.items.push(run);
+    }
+    r.label = label;
+    r
+}
+
+/// An owner's commit on the integration branch writing `path`; the new integration head.
+fn move_integration(w: &World, path: &str) -> String {
+    w.repo.write(path, "moved\n");
+    w.repo.git(&["add", "--", path]);
+    w.repo
+        .git(&["commit", "-q", "-m", "Owner 2026-01-02: move\n\nCaster-Stage: owner"]);
+    w.repo.head()
+}
+
+/// The proof's blockers `merge plan` shows for `id`.
+fn proof_blockers(w: &World, id: &str) -> Vec<String> {
+    w.plan(&[id]).unwrap().rows[0]
+        .blockers
+        .iter()
+        .filter(|b| b.contains("PROOF_"))
+        .cloned()
+        .collect()
+}
+
+/// Without a passing receipt for the lane head a slice whose runs the integration head selects is refused
+/// `PROOF_MISSING` (gate, exit 5), recorded at the lane head with the exam it selects from and shown by `merge plan`;
+/// `--plan` records nothing. A failed run, a `claimed` label and a run of the receipt's own that did not pass each
+/// keep it refused; a passing receipt stages, and `merge finish` judges the pair again.
+#[test]
+fn merge_refuses_without_passing_receipt() {
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    let w = proof_world(&[(ID, &[("docs/guide/a.md", "guide\n")])]);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let head = w.repo.head();
+
+    let before = refusals_of(&w, ID);
+    assert_eq!(code(stage_plan_only(&w, ID)), ErrorCode::ProofMissing);
+    assert_eq!(refusals_of(&w, ID), before, "nothing recorded under --plan");
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!((e.code, e.code.exit_code()), (ErrorCode::ProofMissing, 5));
+    for want in [
+        "R-SPEC-03",
+        "no proof.ran receipt the engine recorded",
+        &lane[..8],
+        &head[..8],
+    ] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+    assert_eq!(
+        refusals_of(&w, ID).last().cloned(),
+        Some((
+            "merge.stage".to_string(),
+            "PROOF_MISSING".to_string(),
+            vec![ALPHA_EXAM_PATH.to_string()],
+            lane.clone()
+        ))
+    );
+    let blockers = proof_blockers(&w, ID);
+    assert!(
+        blockers.len() == 1 && blockers[0].contains("(PROOF_MISSING)"),
+        "{blockers:?}"
+    );
+
+    let refused = |want: &str| {
+        let e = w.stage(ID).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    };
+    w.proof_step(proof_receipt(
+        ID,
+        &lane,
+        &head,
+        "001",
+        &[("alpha.style", ItemResult::Fail)],
+        ReceiptLabel::Failed,
+    ));
+    refused("alpha.style ended fail");
+    // Every run passed, but `claimed` proves nothing.
+    w.proof_step(proof_receipt(
+        ID,
+        &lane,
+        &head,
+        "002",
+        &[("alpha.style", ItemResult::Pass)],
+        ReceiptLabel::Claimed,
+    ));
+    refused("the receipt is labelled claimed");
+    // A run the merge did not select still had to pass: a passing receipt passes every run it holds.
+    w.proof_step(proof_receipt(
+        ID,
+        &lane,
+        &head,
+        "003",
+        &[("alpha.style", ItemResult::Pass), ("alpha.tone", ItemResult::Timeout)],
+        ReceiptLabel::Passed,
+    ));
+    refused("alpha.tone ended timeout");
+
+    let passing = proof_receipt(
+        ID,
+        &lane,
+        &head,
+        "004",
+        &[("alpha.style", ItemResult::Pass)],
+        ReceiptLabel::Passed,
+    );
+    w.proof_step(passing.clone());
+    assert!(proof_blockers(&w, ID).is_empty());
+    w.stage(ID).expect("a passing receipt stages");
+
+    // Finish judges the pair again: without the step record behind the receipt, it is refused and recorded.
+    let record = caster_io::opsfs::steps_dir(&w.ops).join(format!("{}.json", passing.step));
+    std::fs::remove_file(&record).unwrap();
+    let e = w.finish(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    let last = refusals_of(&w, ID).pop().unwrap();
+    assert_eq!(
+        (last.0.as_str(), last.1.as_str(), last.3.as_str()),
+        ("merge.finish", "PROOF_MISSING", lane.as_str())
+    );
+    w.proof_step(passing);
+    w.finish(ID).expect("the finish passes with the receipt back");
+}
+
+/// The merge selects the runs itself: a receipt labelled `passed` that ran fewer runs than the integration head
+/// selects (here `alpha.tone`, whose `affected_by` the diff touches) is `PROOF_MISSING`, naming the run it lacks.
+#[test]
+fn receipt_missing_an_affected_item_is_proof_missing() {
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    let w = proof_world(&[(
+        ID,
+        &[("docs/guide/a.md", "guide\n"), ("docs/guide/tone/b.md", "tone\n")],
+    )]);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let head = w.repo.head();
+    w.proof_step(proof_receipt(
+        ID,
+        &lane,
+        &head,
+        "001",
+        &[("alpha.style", ItemResult::Pass)],
+        ReceiptLabel::Passed,
+    ));
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(e.message.contains("alpha.tone did not run"), "{}", e.message);
+    assert!(
+        !e.message.contains("alpha.style"),
+        "the run it holds passed: {}",
+        e.message
+    );
+
+    w.proof_step(proof_receipt(
+        ID,
+        &lane,
+        &head,
+        "002",
+        &[("alpha.style", ItemResult::Pass), ("alpha.tone", ItemResult::Pass)],
+        ReceiptLabel::Passed,
+    ));
+    w.stage(ID).expect("every selected run passed");
+}
+
+/// A receipt measured on an older integration head still stands while nothing the integration branch changed since
+/// touches what its runs depend on (their `affected_by`, exam, instruments and hand-off files, and `caster.toml`).
+#[test]
+fn untouched_affected_by_keeps_an_older_receipt() {
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    let w = proof_world(&[(ID, &[("docs/guide/a.md", "guide\n")])]);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let old = w.repo.head();
+    w.proof_step(proof_receipt(
+        ID,
+        &lane,
+        &old,
+        "001",
+        &[("alpha.style", ItemResult::Pass)],
+        ReceiptLabel::Passed,
+    ));
+    let head = move_integration(&w, "notes/elsewhere.md");
+    assert_ne!(head, old);
+    assert!(proof_blockers(&w, ID).is_empty(), "{:?}", proof_blockers(&w, ID));
+    w.stage(ID).expect("the older receipt still stands");
+    w.finish(ID).expect("and still stands at finish");
+}
+
+/// A receipt measured on an older integration head whose change since touches what a run depends on no longer
+/// stands: `PROOF_STALE` (gate, exit 5), recorded and shown by `merge plan`, naming the path; so does one measured on
+/// a head the integration branch no longer holds. Only a proof job runs again: the engine's receipt for the new head,
+/// with the same lane head and the same review, stages.
+#[test]
+fn stale_receipt_is_refused_until_proved_again() {
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    let w = proof_world(&[(ID, &[("docs/guide/a.md", "guide\n")])]);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let old = w.repo.head();
+    let pass = [("alpha.style", ItemResult::Pass)];
+    w.proof_step(proof_receipt(
+        ID,
+        &lane,
+        &"f".repeat(40),
+        "001",
+        &pass,
+        ReceiptLabel::Passed,
+    ));
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!((e.code, e.code.exit_code()), (ErrorCode::ProofStale, 5));
+    assert!(e.message.contains("no longer holds ffffffff"), "{}", e.message);
+
+    w.proof_step(proof_receipt(ID, &lane, &old, "002", &pass, ReceiptLabel::Passed));
+    let head = move_integration(&w, "docs/guide/c.md");
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofStale, "{}", e.message);
+    for want in [
+        "alpha.style depends on docs/guide/c.md",
+        "Only a proof job runs again",
+        &old[..8],
+        &head[..8],
+    ] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+    let last = refusals_of(&w, ID).pop().unwrap();
+    assert_eq!((last.1.as_str(), last.3.as_str()), ("PROOF_STALE", lane.as_str()));
+    let row = &w.plan(&[ID]).unwrap().rows[0];
+    assert!(
+        row.blockers.iter().any(|b| b.contains("(PROOF_STALE)")),
+        "{:?}",
+        row.blockers
+    );
+    assert!(
+        !row.blockers.iter().any(|b| b.contains("review stale")),
+        "no new review: {:?}",
+        row.blockers
+    );
+
+    w.proof_step(proof_receipt(ID, &lane, &head, "003", &pass, ReceiptLabel::Passed));
+    assert_eq!(w.repo.lane_head(ID), Some(lane.as_str()), "no lane commit");
+    w.stage(ID).expect("the receipt for the new head stages");
+}
+
+/// A `proof.ran` line counts only with the done proof step record its `step` names, of the same slice and pair,
+/// holding the line's digest: lane code can append to the ledger (specialists §7.9).
+#[test]
+fn receipt_without_its_step_record_does_not_count() {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    let w = proof_world(&[(ID, &[("docs/guide/a.md", "guide\n")])]);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let head = w.repo.head();
+    let receipt = proof_receipt(
+        ID,
+        &lane,
+        &head,
+        "001",
+        &[("alpha.style", ItemResult::Pass)],
+        ReceiptLabel::Passed,
+    );
+    w.proof_ran(receipt.clone());
+    let missing = || {
+        let e = w.stage(ID).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+        assert!(
+            e.message.contains("no proof.ran receipt the engine recorded"),
+            "{}",
+            e.message
+        );
+    };
+    missing();
+
+    let path = caster_io::opsfs::steps_dir(&w.ops).join(format!("{}.json", receipt.step));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let write = |edit: &dyn Fn(&mut StepRecord)| {
+        let mut pair = StepProof::default();
+        pair.lane_head = lane.clone();
+        pair.integration = head.clone();
+        pair.receipt = caster_io::receipts::receipt_digest(&receipt);
+        let mut rec = StepRecord::default();
+        rec.step = receipt.step.clone();
+        rec.kind = StepKind::Proof;
+        rec.slice = Some(ID.into());
+        rec.state = StepState::Done;
+        rec.proof = Some(pair);
+        edit(&mut rec);
+        caster_io::opsfs::write_json(&path, &rec).unwrap();
+    };
+    for edit in [
+        &(|r: &mut StepRecord| r.state = StepState::Running) as &dyn Fn(&mut StepRecord),
+        &|r: &mut StepRecord| r.kind = StepKind::Review,
+        &|r: &mut StepRecord| r.slice = Some("DOC1-S2".into()),
+        &|r: &mut StepRecord| r.proof.as_mut().unwrap().lane_head = "a".repeat(40),
+        &|r: &mut StepRecord| r.proof.as_mut().unwrap().integration = "b".repeat(40),
+        &|r: &mut StepRecord| r.proof.as_mut().unwrap().receipt = "c".repeat(64),
+        &|r: &mut StepRecord| r.proof = None,
+    ] {
+        write(edit);
+        missing();
+    }
+    write(&|_| {});
+    w.stage(ID).expect("the receipt counts with its done step record");
+}
+
+/// The engine labels a receipt `claimed` when every run passed and none was selected by an exam covering the
+/// touched paths (a class's paths or an item's `affected_by`): only the plan entry's class or the brief selected
+/// them. The merge passes such a receipt, as `next` does, rather than hold the slice for a label no proof step can
+/// change; once an exam covers the paths, `claimed` is refused (`merge_refuses_without_passing_receipt`).
+#[test]
+fn claimed_receipt_passes_a_selection_only_the_plan_class_made() {
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    let exam = format!("{PROOF_EXAM}\n[classes.guide]\nrequired = [\"alpha.style\"]\n");
+    let plan = format!("[[slice]]\nid = \"{ID}\"\ntitle = \"Fixture slice {ID}\"\nclass = \"guide\"\n");
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&charter_config())
+        .brief(ID);
+    repo.write(ALPHA_EXAM_PATH, &exam);
+    repo.write("docs/process/plan.toml", &plan);
+    repo.git(&["add", "--", ALPHA_EXAM_PATH, "docs/process/plan.toml"]);
+    let repo = repo
+        .commit(
+            "Owner 2026-01-01: the exam of alpha and the plan",
+            &[("Caster-Stage", "owner")],
+        )
+        .push()
+        .lane(ID, &[("notes/a.md", "a note\n")]);
+    let w = World::new(repo);
+    reviewed(&w, ID);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let head = w.repo.head();
+
+    // The plan's class selects alpha.style, though nothing alpha owns moved.
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    let run = |step: &str, result: ItemResult, label: ReceiptLabel| {
+        w.proof_step(proof_receipt(ID, &lane, &head, step, &[("alpha.style", result)], label));
+    };
+    run("001", ItemResult::Fail, ReceiptLabel::Failed);
+    let e = w.stage(ID).unwrap_err();
+    assert!(e.message.contains("alpha.style ended fail"), "{}", e.message);
+    run("002", ItemResult::Pass, ReceiptLabel::Claimed);
+    assert!(proof_blockers(&w, ID).is_empty());
+    w.stage(ID)
+        .expect("a claimed receipt of a planner-class selection stages");
 }

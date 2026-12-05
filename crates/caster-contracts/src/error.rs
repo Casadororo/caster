@@ -61,6 +61,8 @@ pub enum ErrorCode {
     GateMissing,
     GateRunning,
     RegenDirty,
+    ProofMissing,
+    ProofStale,
     // review
     ReviewMissing,
     ReviewUndecided,
@@ -119,6 +121,8 @@ impl ErrorCode {
         Self::GateMissing,
         Self::GateRunning,
         Self::RegenDirty,
+        Self::ProofMissing,
+        Self::ProofStale,
         Self::ReviewMissing,
         Self::ReviewUndecided,
         Self::ReviewInvalid,
@@ -171,6 +175,8 @@ impl ErrorCode {
             Self::GateMissing => "GATE_MISSING",
             Self::GateRunning => "GATE_RUNNING",
             Self::RegenDirty => "REGEN_DIRTY",
+            Self::ProofMissing => "PROOF_MISSING",
+            Self::ProofStale => "PROOF_STALE",
             Self::ReviewMissing => "REVIEW_MISSING",
             Self::ReviewUndecided => "REVIEW_UNDECIDED",
             Self::ReviewInvalid => "REVIEW_INVALID",
@@ -212,7 +218,7 @@ impl ErrorCode {
                 Category::Owner
             }
             GitFailed | DirtyTree | MergeConflict | NotFastForward | PushRemote | NotPrivate => Category::Git,
-            GateFailed | GateMissing | GateRunning | RegenDirty => Category::Gate,
+            GateFailed | GateMissing | GateRunning | RegenDirty | ProofMissing | ProofStale => Category::Gate,
             ReviewMissing | ReviewUndecided | ReviewInvalid | ReviewStale => Category::Review,
             NotFound | BriefLint | BriefUncommitted | AcceptanceFailed | HoldActive | BudgetHold | RunActive
             | ReportInvalid | EvidenceTooLarge => Category::Flow,
@@ -231,8 +237,9 @@ impl ErrorCode {
             PolicyDenied | CapabilityDenied | SecretDetected | PushRemote | NotPrivate => 3,
             NotFound | ConfigMissing => 4,
             ConfigSchemaNewer | DirtyTree | MergeConflict | NotFastForward | GateFailed | GateMissing | GateRunning
-            | RegenDirty | ReviewMissing | ReviewUndecided | ReviewStale | BriefUncommitted | AcceptanceFailed
-            | HoldActive | BudgetHold | RunActive | EvidenceTooLarge | TxnConflict | LockTimeout | VersionSkew => 5,
+            | RegenDirty | ProofMissing | ProofStale | ReviewMissing | ReviewUndecided | ReviewStale
+            | BriefUncommitted | AcceptanceFailed | HoldActive | BudgetHold | RunActive | EvidenceTooLarge
+            | TxnConflict | LockTimeout | VersionSkew => 5,
             OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope | ExamInvalid | Ratchet => 6,
             ProviderUnavailable | ProviderAuth | ExecutorFailed => 7,
             ConfigInvalid | ConfigScope | ReviewInvalid | BriefLint | ReportInvalid => 10,

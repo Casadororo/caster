@@ -1,8 +1,10 @@
-//! The ops dir: the exclusive lock on `<ops>/.lock` (2 s, then `LOCK_TIMEOUT`) and JSON state files written
-//! atomically.
+//! The ops dir: the exclusive lock on `<ops>/.lock` (2 s, then `LOCK_TIMEOUT`), JSON state files written
+//! atomically, and the engine's step records (`@ops/engine/steps/<step>.json`), which the engine writes and `next`,
+//! the status card and the merge read.
 
 use crate::err;
 use crate::fsx::atomic_write;
+use caster_contracts::engine::StepRecord;
 use caster_contracts::{CasterError, ErrorCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -100,6 +102,39 @@ pub fn write_json<T: Serialize>(p: &Path, v: &T) -> Result<(), CasterError> {
         .map_err(|_| CasterError::new(ErrorCode::Internal, format!("cannot serialise {}", p.display())))?;
     bytes.push(b'\n');
     atomic_write(p, &bytes)
+}
+
+/// The engine's directory in the ops dir.
+pub const ENGINE_DIR: &str = "engine";
+/// The step records' directory in the engine's.
+pub const STEPS_DIR: &str = "steps";
+
+/// `@ops/engine/steps/`.
+pub fn steps_dir(ops: &Path) -> PathBuf {
+    ops.join(ENGINE_DIR).join(STEPS_DIR)
+}
+
+/// The order of step IDs: `<date>-<seq>-…` by date, then by the sequence number as a number.
+pub fn step_order(step: &str) -> (String, u64, String) {
+    let mut parts = step.splitn(3, '-');
+    let date = parts.next().unwrap_or_default().to_string();
+    let seq = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    (date, seq, step.to_string())
+}
+
+/// Every readable step record, oldest first.
+pub fn read_steps(ops: &Path) -> Vec<StepRecord> {
+    let Ok(rd) = std::fs::read_dir(steps_dir(ops)) else {
+        return Vec::new();
+    };
+    let mut steps: Vec<StepRecord> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| read_json::<StepRecord>(&e.path()))
+        .filter(|s| !s.step.is_empty())
+        .collect();
+    steps.sort_by_key(|s| step_order(&s.step));
+    steps
 }
 
 #[cfg(test)]

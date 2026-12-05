@@ -27,12 +27,17 @@
 //! commit of the slice's latest protected refusal, while the lane is still at it, lifts them
 //! ([`allowed_protected`]). Every other protected path keeps 0.2's Allow.
 //!
-//! Last, a changed exam must not weaken the integration head's (`RATCHET`, R-PROOF-01, [`crate::ratchet`]): only
+//! Then a changed exam must not weaken the integration head's (`RATCHET`, R-PROOF-01, [`crate::ratchet`]): only
 //! the loosenings of the Allow that lifted this commit's protected refusal lift a weakening, each naming the item,
 //! the field and the value. Stage and plan compare the exam at the lane head, finish the one the commit carries.
+//!
+//! Last, the proof (R-SPEC-03, `crate::proof::judge`): the runs the integration head selects for the slice's diff
+//! need a passing receipt the engine recorded for the lane head, measured on the integration head or on an older one
+//! whose change since touches nothing they depend on (`PROOF_MISSING`, `PROOF_STALE`). Stage, plan and finish judge
+//! the same pair; no Allow lifts either.
 
 use crate::lane::{Lanes, charter_refused, protected_touched};
-use crate::proof::{BadExam, Carried, invalid_exams};
+use crate::proof::{BadExam, Carried, Proven, invalid_exams, judge, proof_refusal};
 use crate::ratchet::{self, Ratchet};
 use crate::repo::{Repo, child_env, usage, verify_command};
 use crate::review::{decision_counts, fix_list, load_for, score};
@@ -328,11 +333,13 @@ fn exam_paths(bad: &[BadExam]) -> Vec<String> {
 /// whatever the worktree held.
 ///
 /// Then a changed exam that weakens the integration head's (`RATCHET`, read from the worktree against `head`, the
-/// integration HEAD the merge was staged on), unless the loosenings of the Allow bound to `source` lift it.
+/// integration HEAD the merge was staged on), unless the loosenings of the Allow bound to `source` lift it; then the
+/// proof of the pair (`source`, `head`) again (`PROOF_MISSING`, `PROOF_STALE`), as the stage judged it.
 ///
-/// An `EXAM_INVALID` or `RATCHET` refusal, and a protected refusal naming a specialist's directory or an instrument
-/// path, are recorded at `source` (unless `record` is false, under `--plan`): the latter so the owner can bind an
-/// Allow to it even when the stage had nothing to refuse. The other protected refusals stay unrecorded, as in 0.2.
+/// An `EXAM_INVALID`, `RATCHET`, `PROOF_MISSING` or `PROOF_STALE` refusal, and a protected refusal naming a
+/// specialist's directory or an instrument path, are recorded at `source` (unless `record` is false, under `--plan`):
+/// the latter so the owner can bind an Allow to it even when the stage had nothing to refuse. The other protected
+/// refusals stay unrecorded, as in 0.2.
 fn refuse_pending_protected(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -377,7 +384,8 @@ fn refuse_pending_protected(
     let protected = protected_of(cfg, &scope, &pending)?;
     let Some(refusal) = unallowed(repo, &scope, id, &protected, source)? else {
         let r = ratchet::weakenings(repo, cfg, id, &named, Carried::Worktree, head, source)?;
-        return refuse_ratchet(repo, "merge.finish", id, source, &r, record);
+        refuse_ratchet(repo, "merge.finish", id, source, &r, record)?;
+        return refuse_proof(repo, cfg, "merge.finish", id, head, source, record);
     };
     let bound = protected.iter().any(|p| scope.holds(p));
     if !record {
@@ -407,6 +415,28 @@ fn refuse_ratchet(repo: &Repo, op: &str, id: &str, sha: &str, r: &Ratchet, recor
         sha,
         refusal,
     ))
+}
+
+/// The `PROOF_MISSING` or `PROOF_STALE` refusal of slice `id` at its lane head `lane` on the integration head `head`
+/// under `cfg`, the config committed there ([`judge`]), recorded as `merge.refused` (the exams whose items it selects,
+/// the lane head) by op `op` unless `record` is false (under `--plan`); none when its proof passed.
+fn refuse_proof(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    op: &str,
+    id: &str,
+    head: &str,
+    lane: &str,
+    record: bool,
+) -> Result<(), CasterError> {
+    let judged = judge(repo, cfg, &repo.receipts()?, id, head, lane)?;
+    let Some(refusal) = proof_refusal(id, head, lane, &judged) else {
+        return Ok(());
+    };
+    if !record {
+        return Err(refusal);
+    }
+    Err(record_refusal(repo, op, id, &judged.exams, lane, refusal))
 }
 
 /// A refusal `--plan` returns without recording it. One bound to the commit says so: `allow-protected --sha` binds
@@ -448,6 +478,7 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
     let trusted = repo.trusted_at(&head)?;
     let lanes = Lanes::scan(&repo, &head)?;
     let events = repo.allow_events()?;
+    let receipts = repo.receipts()?;
     let staged = read_lock(repo.ops_dir())?;
     let mut rows: Vec<MergePlanRow> = Vec::new();
     let mut heads: Vec<(String, String)> = Vec::new();
@@ -541,6 +572,18 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                         one_line(&ratchet::summary(&weak.weak), 400)
                     ));
                 }
+                match judge(&repo, &trusted, &receipts, &id.raw, &head, &src.head)?.proven {
+                    Proven::Missing(why) => row.blockers.push(format!(
+                        "has no passing proof receipt for {} (PROOF_MISSING): {}",
+                        sha8(&src.head),
+                        one_line(&crate::proof::reasons(&why), 400)
+                    )),
+                    Proven::Stale(why) => row.blockers.push(format!(
+                        "its proof receipt no longer stands; only a proof job runs again (PROOF_STALE): {}",
+                        one_line(&crate::proof::reasons(&why), 400)
+                    )),
+                    Proven::Passed => {}
+                }
                 if let MergeTreeOutcome::Conflicts { paths, .. } = repo.git.merge_tree("", &head, &src.head)? {
                     row.blockers.push(format!(
                         "conflicts with {} in {}",
@@ -569,9 +612,10 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
 }
 
 /// `merge stage <ID>`: refuses on a dirty integration worktree, while another slice is staged, without a review,
-/// on a stale review, on paths outside the slice's charter scope, on a changed exam that cannot be used, and on
-/// protected paths the owner has not allowed; then picks the lane's commits with
-/// `cherry-pick -n`, runs `merge.regen` twice and returns the FIX list.
+/// on a stale review, on paths outside the slice's charter scope, on a changed exam that cannot be used, on
+/// protected paths the owner has not allowed, on a changed exam that weakens the integration head's, and without a
+/// passing proof receipt that stands for the lane head (`PROOF_MISSING`, `PROOF_STALE`); then picks the lane's
+/// commits with `cherry-pick -n`, runs `merge.regen` twice and returns the FIX list.
 ///
 /// A review the engine's fix step fixed (E3, [`Review::covered`]) covers the lane up to the fix: the reviewed
 /// commit is an ancestor of it (checked when the fix was recorded), and the commits after it are the fix step's.
@@ -707,6 +751,17 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
         &src.head,
     )?;
     refuse_ratchet(&repo, "merge.stage", &id.raw, &src.head, &weak, !ctx.plan_only())?;
+    // The proof last (R-SPEC-03): a passing receipt the engine recorded for the lane head, for the runs the
+    // integration head selects; no Allow lifts it.
+    refuse_proof(
+        &repo,
+        &trusted,
+        "merge.stage",
+        &id.raw,
+        &head,
+        &src.head,
+        !ctx.plan_only(),
+    )?;
 
     let lock = MergeLock {
         id: id.raw.clone(),
@@ -920,8 +975,9 @@ fn write_file(dir: &Path, rel: &str, text: &str) -> Result<(), CasterError> {
 }
 
 /// `merge finish <ID> [--summary T]`: with the stage complete on an unmoved integration HEAD, the review clean, and
-/// in the merged tree no path outside the charter scope, no changed exam that cannot be used and no protected path
-/// the owner has not allowed ([`refuse_pending_protected`]), writes the STATUS line and the rendered
+/// in the merged tree no path outside the charter scope, no changed exam that cannot be used, no protected path
+/// the owner has not allowed, no weakened exam, and the proof of the staged pair still passing
+/// ([`refuse_pending_protected`]), writes the STATUS line and the rendered
 /// review, re-runs the acceptance lines and the gate (verify from the integration HEAD before this merge) through
 /// `ctx.providers.gate`, commits with the merge subject and trailers through the hooks, and records `merged`.
 /// Refused in an engine step's session, as [`stage`] is.

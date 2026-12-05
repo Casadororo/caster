@@ -137,6 +137,8 @@
         "GATE_MISSING",
         "GATE_RUNNING",
         "REGEN_DIRTY",
+        "PROOF_MISSING",
+        "PROOF_STALE",
         "REVIEW_MISSING",
         "REVIEW_UNDECIDED",
         "REVIEW_INVALID",
