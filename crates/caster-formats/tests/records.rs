@@ -821,3 +821,32 @@ fn plan_toml_roundtrips_a_charter_slice_goal_and_reads_a_plan_without_one() {
     plain.id = "ALP0-S3".into();
     assert!(!plan::add(before, &plain).unwrap().contains("goal"));
 }
+
+#[test]
+fn plan_toml_roundtrips_rebaseline() {
+    // The items a slice rebaselines (specialists §6.5) land inside its own `[[slice]]`, before the inline route, and
+    // read back as they were written.
+    let mut s = PlannedSlice::default();
+    s.id = "ALP1-S2".into();
+    s.title = "Move the reference".into();
+    s.class = "core".into();
+    s.rebaseline = vec!["alpha.range".into(), "alpha.replay".into()];
+    let mut route = caster_contracts::flow::SliceRoute::default();
+    route.rule = "named".into();
+    route.why = "the request names it".into();
+    s.route = Some(route);
+    let text = plan::add(PLAN, &s).unwrap();
+    assert!(text.starts_with(PLAN), "the existing text is kept as is");
+    assert!(
+        text.contains("rebaseline = [\"alpha.range\", \"alpha.replay\"]\nroute = "),
+        "{text}"
+    );
+    let again = plan::parse(&text).unwrap();
+    assert_eq!(again.slice.last(), Some(&s), "{text}");
+    assert_eq!(plan::parse(&plan::render(&again).unwrap()).unwrap(), again);
+    // A slice with none writes no `rebaseline` key, so a plan stays what 0.2 reads; one without the key loads empty.
+    let mut plain = PlannedSlice::default();
+    plain.id = "ALP1-S3".into();
+    assert!(!plan::add(PLAN, &plain).unwrap().contains("rebaseline"));
+    assert!(plan::parse(PLAN).unwrap().slice.iter().all(|s| s.rebaseline.is_empty()));
+}

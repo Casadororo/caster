@@ -559,6 +559,10 @@ pub struct PlanEntry {
     /// The owner request (`R<n>`) it answers; empty: none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub request: String,
+    /// The exam items its proof runs in report mode, whose candidate goldens wait for the owner's accept; empty:
+    /// none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rebaseline: Vec<String>,
     /// The routing record: the rule and why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<crate::flow::SliceRoute>,

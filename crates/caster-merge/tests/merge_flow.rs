@@ -3697,6 +3697,36 @@ fn new_golden_must_match_passed_receipt() {
     ));
     guard_refused(&w, "DOC0-S1", &golden, want);
 
+    // A run in report mode (specialists §6.5) kept a candidate golden, which only the owner's accept makes a golden:
+    // a passed receipt whose run is marked so, or whose manifest is a candidate, gives no provenance.
+    let mut report = golden_receipt(
+        &w,
+        7,
+        &subject('7'),
+        "alpha.capture",
+        "alpha.capture",
+        LOOK,
+        ReceiptLabel::Passed,
+    );
+    report.items[0].report = true;
+    w.proof_step(report);
+    let candidate = golden_receipt(
+        &w,
+        8,
+        &subject('8'),
+        "alpha.capture",
+        "alpha.capture",
+        LOOK,
+        ReceiptLabel::Passed,
+    );
+    let manifest = w.ops.join(&candidate.items[0].evidence).join("manifest.json");
+    let mut m: caster_contracts::proof::EvidenceManifest =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    m.candidate = true;
+    std::fs::write(&manifest, serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    w.proof_step(candidate);
+    guard_refused(&w, "DOC0-S1", &golden, want);
+
     // The engine's passed receipt whose evidence holds the content: it merges, and its LFS pointer stages too.
     w.proof_step(golden_receipt(
         &w,
@@ -4232,6 +4262,109 @@ fn claimed_receipt_passes_a_selection_only_the_plan_class_made() {
     assert!(proof_blockers(&w, ID).is_empty());
     w.stage(ID)
         .expect("a claimed receipt of a planner-class selection stages");
+}
+
+/// Specialists §6.5 (SP19.a): an item the plan entry rebaselines runs in report mode, whatever the diff touches, so
+/// its run need not pass; until the owner's accept exists the item itself counts as missing, so no receipt lets the
+/// slice merge, recorded with the exam it names and shown by `merge plan`. The merge reads the plan entry, never the
+/// receipt's mark: the same receipt stages once the plan entry rebaselines nothing.
+#[test]
+fn rebaseline_item_counts_as_missing_at_merge() {
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    const PLAN: &str = "docs/process/plan.toml";
+    let entry = format!("[[slice]]\nid = \"{ID}\"\ntitle = \"Fixture slice {ID}\"\n");
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&charter_config())
+        .brief(ID);
+    repo.write(ALPHA_EXAM_PATH, PROOF_EXAM);
+    repo.write(PLAN, &format!("{entry}rebaseline = [\"alpha.tone\"]\n"));
+    repo.git(&["add", "--", ALPHA_EXAM_PATH, PLAN]);
+    let repo = repo
+        .commit(
+            "Owner 2026-01-01: the exam of alpha and the plan",
+            &[("Caster-Stage", "owner")],
+        )
+        .push()
+        .lane(ID, &[("docs/guide/a.md", "guide\n")]);
+    let w = World::new(repo);
+    reviewed(&w, ID);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let head = w.repo.head();
+    let pending = "alpha.tone runs in report mode (the plan entry rebaselines it): its candidate golden needs the \
+                   owner's accept, which this caster does not take yet, so it counts as missing";
+
+    // No receipt: both runs are missing (alpha.tone's paths did not move: the plan entry selects it), and so is the
+    // rebaselined item.
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(e.message.contains("(2 selected runs)"), "{}", e.message);
+    assert!(e.message.contains(pending), "{}", e.message);
+
+    // Its run failed in report mode and the counted run passed: only the pending item keeps it refused.
+    let receipt = |step: &str, tone: ItemResult| {
+        let mut r = proof_receipt(
+            ID,
+            &lane,
+            &head,
+            step,
+            &[("alpha.style", ItemResult::Pass), ("alpha.tone", tone)],
+            ReceiptLabel::Passed,
+        );
+        r.items[1].report = true;
+        r
+    };
+    w.proof_step(receipt("001", ItemResult::Fail));
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(e.message.contains(pending), "{}", e.message);
+    assert!(
+        !e.message.contains("ended fail"),
+        "a report run need not pass: {}",
+        e.message
+    );
+    assert_eq!(
+        refusals_of(&w, ID).last().cloned(),
+        Some((
+            "merge.stage".to_string(),
+            "PROOF_MISSING".to_string(),
+            vec![ALPHA_EXAM_PATH.to_string()],
+            lane.clone()
+        ))
+    );
+    // A passing run waits for the accept all the same.
+    w.proof_step(receipt("002", ItemResult::Pass));
+    let e = w.stage(ID).unwrap_err();
+    assert!(e.message.contains(pending), "{}", e.message);
+    let blockers = proof_blockers(&w, ID);
+    assert!(
+        blockers.len() == 1 && blockers[0].contains("(PROOF_MISSING)") && blockers[0].contains("report mode"),
+        "{blockers:?}"
+    );
+
+    // The plan entry decides, not the receipt's mark: once the owner's commit drops the rebaseline, a receipt with the
+    // same runs (its rebaselined run still marked) stages.
+    std::fs::write(w.root().join(PLAN), &entry).unwrap();
+    w.repo.git(&[
+        "commit",
+        "-q",
+        "-am",
+        "Owner 2026-01-02: no rebaseline\n\nCaster-Stage: owner",
+    ]);
+    let moved = w.repo.head();
+    let mut again = proof_receipt(
+        ID,
+        &lane,
+        &moved,
+        "003",
+        &[("alpha.style", ItemResult::Pass), ("alpha.tone", ItemResult::Pass)],
+        ReceiptLabel::Passed,
+    );
+    again.items[1].report = true;
+    w.proof_step(again);
+    assert!(proof_blockers(&w, ID).is_empty());
+    w.stage(ID)
+        .expect("the receipt passes a plan entry that rebaselines nothing");
 }
 
 /// Specialists §5.4: a slice whose proof failed at two lane heads since it last passed is blocked, and the merge

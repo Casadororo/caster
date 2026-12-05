@@ -4,9 +4,9 @@
 //!
 //! - **Inputs, all at the integration head.** The exams that parse there (`specialists/<id>/proof/exam.toml`, by
 //!   directory), the config committed there, every path of the slice's diff (`caster_io::gitx::Git::slice_paths`:
-//!   both sides of a rename, the merge's own reading), the plan entry's class and the brief's `proof:` lines, as
-//!   committed on the integration branch. A project with no exam at its integration head reads nothing more and has
-//!   no proof step.
+//!   both sides of a rename, the merge's own reading), the plan entry's class and `rebaseline` items, and the
+//!   brief's `proof:` lines, as committed on the integration branch. A project with no exam at its integration head
+//!   reads nothing more and has no proof step.
 //! - **Due.** A slice built or reviewed (not merged, rejected or cut) whose selection ([`caster_core::proof::select`])
 //!   is not empty and whose lane head has no receipt that stands: none for the pair (lane head, integration head),
 //!   and none of an older integration head that still stands (`caster_core::proof::stale`, the merge's
@@ -248,7 +248,7 @@ pub fn brief_lines(text: &str) -> Vec<ProofLine> {
 }
 
 /// The slice's selection at the pair ([`select`]): the integration head's exams and config, the diff's paths, the
-/// plan entry's class and the brief's `proof:` lines as committed at `integration`.
+/// plan entry's class and `rebaseline` items, and the brief's `proof:` lines as committed at `integration`.
 pub fn selection_of(
     git: &Git,
     cfg: &ProjectConfig,
@@ -271,8 +271,13 @@ fn selection_over(
     slice: &SliceState,
 ) -> Result<Selection, caster_contracts::CasterError> {
     let class = slice.facts.planned.as_ref().map_or("", |p| p.class.as_str());
+    let rebaseline = slice
+        .facts
+        .planned
+        .as_ref()
+        .map_or(&[][..], |p| p.rebaseline.as_slice());
     let lines = brief_at(git, cfg, integration, slice)?;
-    Ok(select(cfg, exams, paths, class, &lines))
+    Ok(select(cfg, exams, paths, class, rebaseline, &lines))
 }
 
 /// Whether a slice whose diff is `paths` needs a kill table (specialists §7.6): it changes exam data

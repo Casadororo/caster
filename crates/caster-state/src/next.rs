@@ -95,16 +95,24 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         ));
     }
 
-    // 2. Merges ready: reviewed, review not stale, every finding decided, no proof due, not blocked, and no exam at
-    //    the integration head that cannot be used guarding its work (SP14.c: the merge refuses it, `EXAM_INVALID`).
+    // 2. Merges ready: reviewed, review not stale, every finding decided, no proof due, not blocked, no exam at the
+    //    integration head that cannot be used guarding its work (SP14.c: the merge refuses it, `EXAM_INVALID`), and
+    //    no item its plan entry rebaselines (specialists §6.5: the merge counts each as missing until the owner's
+    //    accept, which this caster does not take yet; the slice waits for the owner, below).
     let proof_due = |s: &SliceState| i.proof.due.contains_key(&s.id.raw);
     let blocked = |s: &SliceState| s.row.flags.contains(&Flag::Blocked);
     let held = |s: &SliceState| i.proof.held.contains_key(&s.id.raw);
-    for s in i
-        .slices
-        .iter()
-        .filter(|s| merge_ready(s) && !proof_due(s) && !blocked(s) && !held(s))
-    {
+    let rebaselined = |s: &SliceState| -> Vec<String> {
+        s.facts.planned.as_ref().map_or_else(Vec::new, |p| {
+            p.rebaseline
+                .iter()
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
+    };
+    let mergeable = |s: &SliceState| merge_ready(s) && !proof_due(s) && !blocked(s) && !held(s);
+    for s in i.slices.iter().filter(|s| mergeable(s) && rebaselined(s).is_empty()) {
         let f = s.facts.findings;
         out.push(action(
             ActionKind::Merge,
@@ -245,6 +253,27 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
             Some(&s.id.raw),
             why,
             cmd(format!("caster slice show {}", s.id.raw)),
+        ));
+    }
+    // A slice that would merge but rebaselines items (specialists §6.5): the merge refuses it `PROOF_MISSING` until
+    // the owner's accept of their candidate goldens, so no agent and no engine step merges it meanwhile.
+    for s in i.slices.iter().filter(|s| mergeable(s)) {
+        let items = rebaselined(s);
+        if items.is_empty() {
+            continue;
+        }
+        out.push(action(
+            ActionKind::AskOwner,
+            Some(&s.id.raw),
+            caster_io::text::one_line(
+                &format!(
+                    "rebaselines {}: its candidate goldens wait for the owner's accept, which this caster does not \
+                     take yet, so the merge refuses it (PROOF_MISSING)",
+                    items.join(", ")
+                ),
+                300,
+            ),
+            cmd(format!("caster merge plan {}", s.id.raw)),
         ));
     }
     let waits_on = |q: &Question| {

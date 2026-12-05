@@ -28,6 +28,10 @@
 //!   item's `affected_by`; `claimed` when every run passed and none was (only the planner's class, a brief line or a
 //!   judge's source chose them: a display label); `failed` otherwise. A fingerprint not recorded is no receipt. One
 //!   `proof.ran` line names the step, and the step's record keeps its digest (`StepProof::receipt`).
+//! - **Report mode** (§6.5). Every run of an item the plan entry rebaselines (`Reason::Rebaseline`, which selects it
+//!   whatever the diff touches) runs in report mode: its receipt line is marked `report` and counts toward no label
+//!   (nor `covered`), it gets no fail-to-pass run, and its evidence's manifest is marked `candidate`, a candidate
+//!   golden for the owner's accept. The merge counts such an item as missing until that accept exists.
 //! - **Fail-to-pass** (§7.3 step 8). A run selected for a class (its paths touched, or the planner's class) whose
 //!   `fail_to_pass` lists the item also runs on the integration head itself, the same overlay, its judge sources down
 //!   `from` with it; those base runs come first in the job, before the slice's own code runs in the trees. The item
@@ -152,6 +156,9 @@ pub struct Planned {
     /// A fail-to-pass run's reading on the integration head: how the step gets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<BasePlan>,
+    /// It runs in report mode (module docs): its item is one the plan entry rebaselines.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report: bool,
 }
 
 /// How a fail-to-pass run gets its reading on the integration head (module docs): a job item of the step, or the
@@ -243,7 +250,8 @@ pub struct ProofJob {
     pub bounds: BTreeMap<String, f64>,
     /// Every run the receipt lists: the selection's, in its order, then each refused `proof:` line.
     pub runs: Vec<Planned>,
-    /// Some run was selected because the diff touches an exam's class paths or an item's `affected_by`.
+    /// Some run not in report mode was selected because the diff touches an exam's class paths or an item's
+    /// `affected_by`.
     pub covered: bool,
     /// The kill table the step runs, when the slice changes exam data or allowed instruments (module docs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -538,6 +546,8 @@ pub(crate) fn start(
         conflicts.clone_from(paths);
     }
     let subject = outcome.ready()?;
+    // Report mode (module docs): every run of an item the plan entry rebaselines.
+    let report = due.selection.report();
     let mut job = ProofJob {
         slice: slice.to_string(),
         main_root: slash(&p.main_root),
@@ -548,9 +558,10 @@ pub(crate) fn start(
         subject: subject.sha.clone(),
         proof: view.proof.clone(),
         covered: due.selection.runs.iter().any(|r| {
-            r.reasons
-                .iter()
-                .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
+            !report.contains(&r.item)
+                && r.reasons
+                    .iter()
+                    .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
         }),
         allowed: (!due.instruments.is_empty()).then(|| due.lane_head.clone()),
         ..ProofJob::default()
@@ -571,6 +582,7 @@ pub(crate) fn start(
         let mut pl = Planned {
             item: run.item.clone(),
             args: run.args.clone(),
+            report: report.contains(&run.item),
             ..Planned::default()
         };
         match def {
@@ -726,7 +738,8 @@ pub(crate) fn start(
     let mut base: Vec<(usize, Option<usize>)> = Vec::new();
     let mut ftp: Vec<(usize, usize)> = Vec::new();
     for i in 0..due.selection.runs.len() {
-        if job.runs[i].n.is_none() || !fail_to_pass(&due.selection.runs[i], &view.exams) {
+        // A run in report mode counts toward nothing, so its reading on the integration head would show nothing.
+        if job.runs[i].n.is_none() || job.runs[i].report || !fail_to_pass(&due.selection.runs[i], &view.exams) {
             continue;
         }
         let mut chain = vec![i];
@@ -992,6 +1005,8 @@ fn run_proof(
         m.instrument = def.instrument.clone();
         m.instrument_sha256 = instrument_sha256;
         m.argv = argv;
+        // A run of the slice's commit in report mode keeps a candidate golden; a base run never does.
+        m.candidate = !run.base && job.runs.iter().any(|p| p.n == Some(n) && p.report);
         keep_evidence(job, subject, &item.name, &inv.out, m, &mut res)?;
     }
     Ok(res)
@@ -1194,9 +1209,12 @@ pub(crate) fn receipt(
             let reading = base_of(job, &rec.step, pl, b, &by_n, &digest)?;
             fail_on_base(job, &reading, &mut it);
         }
+        it.report = pl.report;
         items.push(it);
     }
-    let passed = items.iter().all(|i| i.result == ItemResult::Pass);
+    // A run in report mode counts toward no label: its result is the owner's to judge, against the old golden.
+    let counted: Vec<&ReceiptItem> = items.iter().filter(|i| !i.report).collect();
+    let passed = counted.iter().all(|i| i.result == ItemResult::Pass);
     let label = match (passed, job.covered) {
         (true, true) => ReceiptLabel::Passed,
         (true, false) => ReceiptLabel::Claimed,
@@ -1213,23 +1231,34 @@ pub(crate) fn receipt(
     out.variation = variation;
     out.fingerprint = fingerprint;
     out.label = label;
-    let good = items.iter().filter(|i| i.result == ItemResult::Pass).count();
+    let good = counted.iter().filter(|i| i.result == ItemResult::Pass).count();
+    let reported = items.len() - counted.len();
     let mut lines = vec![format!(
-        "{}: {good} of {} proof runs passed on {} (lane {}, integration {})",
+        "{}: {good} of {} proof runs passed on {} (lane {}, integration {}){}",
         label.as_str(),
-        items.len(),
+        counted.len(),
         sha7(&job.subject),
         sha7(&job.lane_head),
-        sha7(&job.integration)
+        sha7(&job.integration),
+        match reported {
+            0 => String::new(),
+            1 => "; 1 run in report mode".to_string(),
+            n => format!("; {n} runs in report mode"),
+        }
     )];
-    for i in items.iter().filter(|i| i.result != ItemResult::Pass) {
+    for i in items.iter().filter(|i| i.report || i.result != ItemResult::Pass) {
         let args: String = i.args.iter().map(|(k, v)| format!(" {k}={v}")).collect();
         let note = if i.note.is_empty() {
             String::new()
         } else {
             format!(": {}", i.note)
         };
-        lines.push(format!("{}{args}: {}{note}", i.item, i.result.as_str()));
+        let report = if i.report {
+            " (report mode: a candidate golden for the owner's accept)"
+        } else {
+            ""
+        };
+        lines.push(format!("{}{args}: {}{note}{report}", i.item, i.result.as_str()));
     }
     out.items = items;
     Ok((out, lines))
@@ -2684,6 +2713,7 @@ mod tests {
             result,
             note: note.into(),
             base: None,
+            report: false,
         }
     }
 

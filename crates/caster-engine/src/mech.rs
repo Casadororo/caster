@@ -8,6 +8,7 @@ use caster_io::proc::{EnvPolicy, Output, RunOpts};
 use caster_op::{Ctx, ProjectHandle, Registry, is_within, same_path};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -280,6 +281,7 @@ fn same_entry(s: &PlannedSlice, e: &PlanEntry) -> bool {
         && list(&s.lenses) == list(&e.lenses)
         && s.class.trim() == e.class.trim()
         && s.request.trim() == e.request.trim()
+        && list(&s.rebaseline) == list(&e.rebaseline)
         && route(&s.route) == route(&e.route)
 }
 
@@ -301,6 +303,9 @@ fn slice_new_input(e: &PlanEntry, commit: bool) -> serde_json::Value {
     if !e.request.is_empty() {
         input["request"] = json!(e.request);
     }
+    if !e.rebaseline.is_empty() {
+        input["rebaseline"] = json!(e.rebaseline);
+    }
     if let Some(r) = &e.route {
         input["route_rule"] = json!(r.rule);
         input["route_why"] = json!(r.why);
@@ -316,8 +321,9 @@ fn slice_new_input(e: &PlanEntry, commit: bool) -> serde_json::Value {
 /// only an owner act opens; `slice new` refuses it too), nor a new slice its track's specialist cannot take
 /// ([`crate::intake::refusals`]: another specialist's class or owned paths, a request's slice on no specialist's or a
 /// retired one's tracks); each `touches` entry that starts with `@` a machine lease (`@machine/display`,
-/// `@machine/quiet`, specialists §8); each dependency a slice listed before it or planned already, never itself. The
-/// problems otherwise, one line each: they go back to the planner once.
+/// `@machine/quiet`, specialists §8); each `rebaseline` item ([`rebaseline_refusals`]) an item the exam of the slice's
+/// own specialist defines at the integration head, and not a quiet one; each dependency a slice listed before it or
+/// planned already, never itself. The problems otherwise, one line each: they go back to the planner once.
 pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec<PlanEntry>, Vec<String>> {
     let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut problems: Vec<String> = Vec::new();
@@ -331,6 +337,8 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
     let mut dry = ctx.clone();
     dry.opts.plan = true;
     let mut out: Vec<PlanEntry> = Vec::new();
+    // The integration head the rebaseline items are read at, resolved once, when an entry has some.
+    let mut head: Option<Option<String>> = None;
     for raw in slices {
         let id = raw.id.trim().to_string();
         let title = one_line(&raw.title);
@@ -351,6 +359,12 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
         entry.lenses = clean(&raw.lenses);
         entry.class = raw.class.trim().to_string();
         entry.request = raw.request.trim().to_string();
+        // Each item once, in the planner's order, as `slice new` records them.
+        for item in clean(&raw.rebaseline) {
+            if !entry.rebaseline.contains(&item) {
+                entry.rebaseline.push(item);
+            }
+        }
         entry.route = raw.route.as_ref().map(|r| {
             let mut r2 = caster_contracts::flow::SliceRoute::default();
             r2.rule = one_line(&r.rule);
@@ -418,6 +432,11 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
                 // cannot take.
                 if let Ok(p) = ctx.project() {
                     problems.extend(crate::intake::refusals(&p.config, &entry));
+                    // Rebaseline items (specialists §6.5): the slice's own specialist's, defined at the head.
+                    if !entry.rebaseline.is_empty() {
+                        let head = head.get_or_insert_with(|| integration_head(ctx, p));
+                        problems.extend(rebaseline_refusals(ctx, p, head.as_deref(), &entry));
+                    }
                 }
                 if !ctx
                     .project()
@@ -428,6 +447,10 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
                     // named above is left out, so it is named once.
                     let mut checked = entry.clone();
                     checked.touches.retain(|t| !unknown.contains(t));
+                    // A rebaseline item that is no item name is named above too.
+                    checked
+                        .rebaseline
+                        .retain(|i| caster_formats::exam::item_specialist(i).is_some());
                     let input = slice_new_input(&checked, false);
                     if let Err(e) = reg.run_json(&dry, "slice.new", input) {
                         problems.push(format!("{shown}: {}", e.message));
@@ -448,6 +471,92 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
         out.push(entry);
     }
     if problems.is_empty() { Ok(out) } else { Err(problems) }
+}
+
+/// The integration branch's head commit, in full; `None` when the branch has none.
+fn integration_head(ctx: &Ctx, p: &ProjectHandle) -> Option<String> {
+    let branch = p.config.git.integration_branch.trim();
+    if branch.is_empty() || branch.starts_with('-') {
+        return None;
+    }
+    let refname = format!("refs/heads/{branch}^{{commit}}");
+    git(ctx, &p.main_root, &["rev-parse", "--verify", "--quiet", &refname])
+        .ok()
+        .filter(Output::success)
+        .map(|o| o.stdout.trim().to_string())
+        .filter(|sha| !sha.is_empty())
+}
+
+/// What `check_plan` refuses of a plan entry's `rebaseline` items (specialists §6.5), one line each: an item name
+/// that is not `<specialist>.<name>`; an item of another specialist than the slice's (a slice moves only its own
+/// specialist's references), or of a slice on no specialist's tracks; one the exam of its specialist at the
+/// integration head `head` does not define (`caster_flow::exam::exam_at`: an exam that cannot be used defines none);
+/// a quiet item (`lease = "quiet"`, or in `[nightly]`), which never runs in a slice's proof. A model-written plan can
+/// say "these items do not count yet" only for items that exist and are the slice's own, and the merge still waits
+/// for the owner's accept of each.
+pub fn rebaseline_refusals(ctx: &Ctx, p: &ProjectHandle, head: Option<&str>, e: &PlanEntry) -> Vec<String> {
+    let id = e.id.trim();
+    let shown = quote_id(id);
+    let mine = caster_state::engine::specialist_of(&p.config, id);
+    let mut exams: BTreeMap<String, Option<caster_contracts::proof::Exam>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for item in &e.rebaseline {
+        let quoted = quote_id(item);
+        let Some(owner) = caster_formats::exam::item_specialist(item) else {
+            out.push(format!(
+                "{shown} rebaselines {quoted}, which is no exam item name (`<specialist>.<name>`)"
+            ));
+            continue;
+        };
+        match mine {
+            None => {
+                out.push(format!(
+                    "{shown} rebaselines {quoted}, but it is on no specialist's tracks: only a specialist's slice moves \
+                     a reference of its exam"
+                ));
+                continue;
+            }
+            Some(m) if m != owner => {
+                out.push(format!(
+                    "{shown} rebaselines {quoted}, an item of `{owner}`'s exam, not of `{m}`'s: a slice moves only its \
+                     own specialist's references; plan that part on `{owner}`'s tracks"
+                ));
+                continue;
+            }
+            Some(_) => {}
+        }
+        let Some(at) = head else {
+            out.push(format!(
+                "{shown} rebaselines {quoted}, but the integration branch has no head to read `{owner}`'s exam at"
+            ));
+            continue;
+        };
+        let exam = exams
+            .entry(owner.to_string())
+            .or_insert_with(|| caster_flow::exam::exam_at(ctx, &p.main_root, at, owner));
+        let at7 = &at[..at.len().min(7)];
+        match exam.as_ref() {
+            None => out.push(format!(
+                "{shown} rebaselines {quoted}, but `{owner}` has no usable exam at the integration head {at7}"
+            )),
+            Some(x) if !x.items.contains_key(item.as_str()) => out.push(format!(
+                "{shown} rebaselines {quoted}, which `{owner}`'s exam at the integration head {at7} does not define"
+            )),
+            Some(x)
+                if x.nightly.items.iter().any(|n| n.trim() == item)
+                    || x.items
+                        .get(item.as_str())
+                        .is_some_and(|i| i.lease == Some(caster_contracts::proof::ExamLease::Quiet)) =>
+            {
+                out.push(format!(
+                    "{shown} rebaselines {quoted}, a quiet item, which runs only at night on the integration head, \
+                     never in a slice's proof"
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+    out
 }
 
 /// An ID quoted for a message: at most 40 characters, on one line.

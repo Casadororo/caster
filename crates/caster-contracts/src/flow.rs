@@ -177,6 +177,12 @@ pub struct PlannedSlice {
     /// open`. The brief step quotes it line by line as data. Empty: none (a plan written before it had none).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub goal: String,
+    /// The exam items (`<specialist>.<name>`, of the slice's specialist) whose reference the slice is meant to move
+    /// (docs/design/specialists.md §6.5): its proof job runs them in report mode, their results counting toward
+    /// nothing and their evidence kept as candidate goldens, and the merge waits for the owner's accept of them.
+    /// Empty: none (a plan written before it had none).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rebaseline: Vec<String>,
     /// Why intake routed the slice where it did; absent when no routing decided it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<SliceRoute>,

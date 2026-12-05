@@ -155,3 +155,35 @@ fn slice_new_records_class_request_and_route() {
         assert_eq!(e.code.as_str(), "USAGE", "{}", e.message);
     }
 }
+
+#[test]
+fn slice_new_records_rebaseline_items() {
+    let w = world();
+    let mut r = Registry::new();
+    caster_state::register(&mut r);
+    let rel = w.repo.project_config().paths.plan.clone();
+    let read = || std::fs::read_to_string(w.root().join(&rel)).unwrap();
+    // The items, trimmed, each once, in the order given (specialists §6.5); which exam defines them is the engine's
+    // `check_plan`'s.
+    let input = json!({
+        "id": "G1-S5", "title": "Move the reference", "depends": ["G1-S4"],
+        "rebaseline": [" alpha.range", "alpha.replay", "", "alpha.range"]
+    });
+    check(&r, &w, "slice.new", input);
+    let plan = caster_formats::plan::parse(&read()).unwrap();
+    let s = plan.slice.iter().find(|s| s.id == "G1-S5").unwrap();
+    assert_eq!(s.rebaseline, ["alpha.range", "alpha.replay"]);
+    // A slice with none has no `rebaseline` key in the file.
+    check(&r, &w, "slice.new", json!({"id": "G1-S6", "title": "Plain"}));
+    let text = read();
+    assert_eq!(text.matches("rebaseline").count(), 1, "{text}");
+    // A name that is no exam item is a usage error, and writes nothing.
+    for bad in ["range", "alpha.", "Alpha.range", "alpha.Range", "alpha.a b"] {
+        let e = r
+            .run_json(&w.ctx(), "slice.new", json!({"id": "G1-S7", "rebaseline": [bad]}))
+            .unwrap_err();
+        assert_eq!(e.code.as_str(), "USAGE", "{bad}: {}", e.message);
+        assert!(e.message.contains("--rebaseline"), "{}", e.message);
+    }
+    assert_eq!(read(), text);
+}

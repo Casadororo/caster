@@ -1060,6 +1060,19 @@ fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterEr
         r.why = why.to_string();
         s.route = Some(r);
     }
+    // Rebaseline items (specialists §6.5) are exam item names, each once; which exam defines them, and whether it is
+    // the slice's specialist's, is the engine's `check_plan`'s (it reads the exam at the integration head).
+    for item in list(&input.rebaseline) {
+        if caster_formats::exam::item_specialist(&item).is_none() {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("--rebaseline {item} is not an exam item name (<specialist>.<name>)"),
+            ));
+        }
+        if !s.rebaseline.contains(&item) {
+            s.rebaseline.push(item);
+        }
+    }
     // The lock covers the read too, so a concurrent writer cannot lose an update (`--plan` writes nothing).
     let lock = if ctx.plan_only() {
         None

@@ -92,17 +92,17 @@
       "description": "A receipt's label (§7.1).",
       "oneOf": [
         {
-          "description": "Every selected run passed.",
+          "description": "Every selected run passed (a run in report mode counts toward no label).",
           "type": "string",
           "const": "passed"
         },
         {
-          "description": "A run did not pass. The default, so a receipt without a label never passes.",
+          "description": "A run that counts did not pass. The default, so a receipt without a label never passes.",
           "type": "string",
           "const": "failed"
         },
         {
-          "description": "No exam covers the touched paths: a display label, which proves nothing.",
+          "description": "No exam covers the touched paths (or only runs in report mode do): a display label, which proves nothing.",
           "type": "string",
           "const": "claimed"
         }

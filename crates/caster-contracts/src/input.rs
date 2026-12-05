@@ -392,6 +392,10 @@ pub struct SliceNewInput {
     /// Why the routing rule placed the slice there.
     #[arg(long, value_name = "WHY")]
     pub route_why: Option<String>,
+    /// Exam items (`<specialist>.<name>`) whose reference the slice moves: its proof runs them in report mode, and
+    /// the merge waits for the owner's accept of their candidate goldens.
+    #[arg(long, value_name = "ITEM", num_args = 1..)]
+    pub rebaseline: Vec<String>,
     /// Also commit the plan file, alone, with the plan subject and a `Caster-Plan` trailer (through the gate hook).
     #[arg(long)]
     pub commit: bool,

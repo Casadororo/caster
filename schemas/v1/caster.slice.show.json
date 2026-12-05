@@ -288,6 +288,13 @@
           "description": "What the slice must produce, for its brief (docs/design/specialists.md §6.1, §9.3): a charter slice's, from\nthe preparation's `goal` on a hire (the need's `purpose` for a Head's slice) or the owner's goal on `charter\nopen`. The brief step quotes it line by line as data. Empty: none (a plan written before it had none).",
           "type": "string"
         },
+        "rebaseline": {
+          "description": "The exam items (`<specialist>.<name>`, of the slice's specialist) whose reference the slice is meant to move\n(docs/design/specialists.md §6.5): its proof job runs them in report mode, their results counting toward\nnothing and their evidence kept as candidate goldens, and the merge waits for the owner's accept of them.\nEmpty: none (a plan written before it had none).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "route": {
           "description": "Why intake routed the slice where it did; absent when no routing decided it.",
           "anyOf": [

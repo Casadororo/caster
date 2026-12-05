@@ -31,14 +31,16 @@
 //! exam carries a new one, judged as above instead. Checked right after the changed exams, at stage, plan and finish.
 //!
 //! **The proof gate, `PROOF_MISSING` and `PROOF_STALE`** (§7.5, R-SPEC-03): the merge selects the runs again from the
-//! integration head itself ([`judge`], `caster_core::proof::select` over the exams and config at the integration
-//! head, the slice's diff `Git::slice_paths`, the brief's `proof:` lines committed there and the plan entry's class),
-//! never from the receipt's own list, and needs a passing receipt the engine wrote for the lane head
-//! (`caster_io::receipts`, the reading `next` and the engine use). A receipt of an older integration head still
+//! integration head itself ([`judge`], `caster_core::proof::select` over the exams and config at the integration head,
+//! the slice's diff `Git::slice_paths`, the brief's `proof:` lines committed there and the plan entry's class and
+//! `rebaseline` items), never from the receipt's own list, and needs a passing receipt the engine wrote for the lane
+//! head (`caster_io::receipts`, the reading `next` and the engine use). A receipt of an older integration head still
 //! stands while nothing the integration branch changed since touches what its runs depend on; otherwise it is
-//! `PROOF_STALE`, and only a proof job runs again. Zero selected runs need no receipt. A slice its proof blocks
-//! (failed at two lane heads since it last passed, §5.4) has no passing proof until a passed receipt lifts the block.
-//! The checks come after `RATCHET`; no Allow lifts them.
+//! `PROOF_STALE`, and only a proof job runs again. Zero selected runs need no receipt. A slice its proof blocks (failed
+//! at two lane heads since it last passed, §5.4) has no passing proof until a passed receipt lifts the block. An item
+//! the plan entry rebaselines (§6.5) ran in report mode: its runs need not pass, and the item itself counts as missing
+//! until the owner's accept exists (SP19.b), so no rebaseline merges without the owner. The checks come after
+//! `RATCHET`; no Allow lifts them.
 
 use crate::repo::Repo;
 use caster_contracts::config::ProjectConfig;
@@ -387,7 +389,7 @@ pub(crate) fn guarding_exams(
         .iter()
         .map(|p| p.trim_start_matches("./").replace('\\', "/"))
         .collect();
-    let class = class_of(repo, head, id)?;
+    let class = entry_of(repo, head, id)?.class;
     let lines = brief_lines(repo, cfg, id, head)?;
     let mut out = Vec::new();
     for (specialist, u) in &bad {
@@ -459,10 +461,18 @@ pub(crate) struct Judged {
     pub measured_on: String,
 }
 
-/// The plan entry's class of slice `id`, read as the engine's evidence reads it (`caster_state::evidence`): the
-/// configured plan file (`@ops/<rest>` in the ops dir, else the integration worktree's), else the copy committed at
-/// `rev`; `""` when there is no entry. The plan is a protected path (R-LANE-04), so a lane cannot steer the class.
-fn class_of(repo: &Repo, rev: &str, id: &str) -> Result<String, CasterError> {
+/// The plan entry of slice `id` the proof reads: its class and its `rebaseline` items.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Planned {
+    class: String,
+    rebaseline: Vec<String>,
+}
+
+/// The plan entry of slice `id`, read as the engine's evidence reads it (`caster_state::evidence`): the configured
+/// plan file (`@ops/<rest>` in the ops dir, else the integration worktree's), else the copy committed at `rev`; an
+/// empty entry when there is none. The plan is a protected path (R-LANE-04), so a lane cannot steer the class or
+/// drop a rebaseline.
+pub(crate) fn entry_of(repo: &Repo, rev: &str, id: &str) -> Result<Planned, CasterError> {
     let rel = repo.cfg.paths.plan.trim();
     let (base, rest) = match rel.strip_prefix("@ops/") {
         Some(rest) => (repo.ops_dir(), rest),
@@ -474,22 +484,34 @@ fn class_of(repo: &Repo, rev: &str, id: &str) -> Result<String, CasterError> {
         .fold(base.to_path_buf(), |p, s| p.join(s));
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
-        Err(_) if rel.starts_with("@ops/") => return Ok(String::new()),
+        Err(_) if rel.starts_with("@ops/") => return Ok(Planned::default()),
         Err(_) => match repo.git.show_file(rev, rel)? {
             Some(t) => t,
-            None => return Ok(String::new()),
+            None => return Ok(Planned::default()),
         },
     };
     Ok(caster_formats::plan::parse(&text)
         .ok()
         .and_then(|p| p.slice.into_iter().find(|s| s.id.trim() == id))
-        .map(|s| s.class)
+        .map(|s| {
+            let mut rebaseline: Vec<String> = Vec::new();
+            for item in s.rebaseline.iter().map(|i| i.trim()).filter(|i| !i.is_empty()) {
+                if !rebaseline.iter().any(|r| r == item) {
+                    rebaseline.push(item.to_string());
+                }
+            }
+            Planned {
+                class: s.class,
+                rebaseline,
+            }
+        })
         .unwrap_or_default())
 }
 
 /// The selection of slice `id`'s lane head `lane` at the integration head `head`, under `cfg` (its config) and
-/// `exams` (its exams): the inputs the engine's proof step selects from (`caster_state::proof::selection_of`). The
-/// review packet reads it too, for the items the diff affects and the rubrics it asks.
+/// `exams` (its exams), for its plan entry `entry`: the inputs the engine's proof step selects from
+/// (`caster_state::proof::selection_of`). The review packet reads it too, for the items the diff affects and the
+/// rubrics it asks.
 pub(crate) fn selection(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -497,11 +519,11 @@ pub(crate) fn selection(
     id: &str,
     head: &str,
     lane: &str,
+    entry: &Planned,
 ) -> Result<Selection, CasterError> {
     let paths = repo.git.slice_paths(head, lane)?;
-    let class = class_of(repo, head, id)?;
     let lines = brief_lines(repo, cfg, id, head)?;
-    Ok(select(cfg, exams, &paths, &class, &lines))
+    Ok(select(cfg, exams, &paths, &entry.class, &entry.rebaseline, &lines))
 }
 
 /// The `proof:` lines of slice `id`'s brief as committed at `head` (`caster_formats::brief::proof_lines`); none when
@@ -534,6 +556,13 @@ fn brief_lines(repo: &Repo, cfg: &ProjectConfig, id: &str, head: &str) -> Result
 /// - a receipt that passes while the slice is blocked (its proof failed at two lane heads since it last passed,
 ///   `caster_io::receipts::blocked`, specialists §5.4; only a `claimed` one can, which proves nothing):
 ///   `PROOF_MISSING`, as `next` offers no merge of it. A selection that runs nothing needs no receipt, blocked or not.
+///
+/// Report mode (specialists §6.5): the runs of an item the plan entry rebaselines are left out of what must pass
+/// (the engine ran them in report mode, their results counting toward nothing), and each such item counts as
+/// missing, whatever its runs gave and whether or not anything is selected: its candidate golden waits for the
+/// owner's accept, which this merge does not take yet (`REBASELINE_PENDING` replaces this once it does). So no
+/// rebaseline merges without the owner. Only the plan entry says which items are in report mode, never the
+/// receipt's own mark.
 pub(crate) fn judge(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -541,6 +570,50 @@ pub(crate) fn judge(
     id: &str,
     head: &str,
     lane: &str,
+) -> Result<Judged, CasterError> {
+    let entry = entry_of(repo, head, id)?;
+    let mut out = judged(repo, cfg, receipts, id, head, lane, &entry)?;
+    if entry.rebaseline.is_empty() {
+        return Ok(out);
+    }
+    out.exams.extend(
+        entry
+            .rebaseline
+            .iter()
+            .filter_map(|i| caster_formats::exam::item_specialist(i))
+            .map(exam_file),
+    );
+    out.exams.sort();
+    out.exams.dedup();
+    let pending: Vec<String> = entry
+        .rebaseline
+        .iter()
+        .map(|i| {
+            format!(
+                "{i} runs in report mode (the plan entry rebaselines it): its candidate golden needs the owner's \
+                 accept, which this caster does not take yet, so it counts as missing"
+            )
+        })
+        .collect();
+    match &mut out.proven {
+        Proven::Passed => out.proven = Proven::Missing(pending),
+        Proven::Missing(why) => why.extend(pending),
+        // A receipt that no longer stands is run again first; the report items are missing after that too.
+        Proven::Stale(_) => {}
+    }
+    Ok(out)
+}
+
+/// [`judge`] without report mode's missing items: the selection at the pair for the plan entry `entry`, the runs
+/// of its `rebaseline` items left out of what the receipt must pass.
+fn judged(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    receipts: &Receipts,
+    id: &str,
+    head: &str,
+    lane: &str,
+    entry: &Planned,
 ) -> Result<Judged, CasterError> {
     let mut out = Judged {
         proven: Proven::Passed,
@@ -551,7 +624,7 @@ pub(crate) fn judge(
     if exams.is_empty() {
         return Ok(out);
     }
-    let sel = selection(repo, cfg, &exams, id, head, lane)?;
+    let sel = selection(repo, cfg, &exams, id, head, lane, entry)?;
     if sel.is_empty() {
         return Ok(out);
     }
@@ -595,7 +668,13 @@ pub(crate) fn judge(
             return Ok(out);
         }
     };
-    let short = shortfall(&sel, receipt);
+    // The runs of a rebaselined item count toward nothing here: [`judge`] counts the item as missing instead.
+    let report = |item: &str| entry.rebaseline.iter().any(|r| r == item.trim());
+    let mut counted = sel.clone();
+    counted.runs.retain(|r| !report(&r.item));
+    let mut measured = receipt.clone();
+    measured.items.retain(|i| !report(&i.item));
+    let short = shortfall(&counted, &measured);
     if !short.is_empty() {
         out.proven = Proven::Missing(short);
     } else if let Some(b) = blocked(id, receipts.of(id)) {

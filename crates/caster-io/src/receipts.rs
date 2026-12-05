@@ -258,7 +258,8 @@ pub struct Blocked {
     pub id: String,
     /// The lane heads whose proof failed since the slice last passed, in the order they first failed: two or more.
     pub heads: Vec<String>,
-    /// The runs of the newest failed receipt that did not pass, as `<item>[ (<args>)]: <result>`.
+    /// The runs of the newest failed receipt that did not pass (a run in report mode aside), as
+    /// `<item>[ (<args>)]: <result>`.
     pub failing: Vec<String>,
     /// Whether the engine has raised the owner card of this block (`caster_state::proof::blocked_title`); set by
     /// caster-state, which reads the questions and the ledger.
@@ -290,7 +291,7 @@ pub fn blocked(id: &str, receipts: &[Receipt]) -> Option<Blocked> {
         .map(|r| {
             r.items
                 .iter()
-                .filter(|i| i.result != ItemResult::Pass)
+                .filter(|i| !i.report && i.result != ItemResult::Pass)
                 .map(|i| {
                     let args: Vec<String> = i.args.iter().map(|(k, v)| format!("{k}={v}")).collect();
                     if args.is_empty() {

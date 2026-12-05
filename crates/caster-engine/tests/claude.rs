@@ -5467,6 +5467,77 @@ fn check_plan_refuses_foreign_class_owned_paths_and_retired_tracks() {
     assert!(mech::check_plan(&reg, &project.ctx(), &ok).is_ok());
 }
 
+/// Specialists §6.5: a plan entry's `rebaseline` names items of the exam of the slice's own specialist, read at the
+/// integration head. `check_plan` refuses an item that exam does not define, one of another specialist's exam, one of
+/// a specialist with no usable exam there, a quiet item (it never runs in a slice's proof), a name that is no item,
+/// each once, and any item of a slice on no specialist's tracks; an item the exam defines passes, and the cleaned
+/// entry keeps each item once.
+#[test]
+fn check_plan_refuses_unknown_rebaseline_item() {
+    let project = Project::new();
+    project.team("");
+    let exam = "[items.\"alpha.check\"]\nkind = \"judge\"\ntier = \"metric\"\n\
+                instrument = \"tools/proof/check.sh\"\nargs = \"{out}\"\naffected_by = [\"docs/**\"]\n\
+                threshold = { score = { value = 1.0, direction = \"lower_is_tighter\" } }\n\n\
+                [items.\"alpha.soak\"]\nkind = \"producer\"\ntier = \"simulation\"\n\
+                instrument = \"tools/proof/soak.sh\"\nlease = \"quiet\"\n";
+    let path = project.root().join("specialists/alpha/proof/exam.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, exam).unwrap();
+    project.git(&["add", "--", "specialists"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's exam\n\nCaster-Stage: owner",
+    ]);
+    let head = project.git(&["rev-parse", "main"]);
+    let at = &head[..7];
+    let entry = |id: &str, items: &[&str]| {
+        let mut e = caster_contracts::engine::PlanEntry::new(id, "Move the reference", vec![]);
+        e.rebaseline = items.iter().map(|i| i.to_string()).collect();
+        e
+    };
+    let reg = caster::registry();
+    let problems = mech::check_plan(
+        &reg,
+        &project.ctx(),
+        &[
+            entry("DOC1-S1", &["alpha.gone"]),
+            entry("DOC1-S2", &["head.check"]),
+            entry("CORE1-S1", &["head.check"]),
+            entry("DOC1-S3", &["alpha.soak"]),
+            entry("DOC1-S4", &["nonsense"]),
+            entry("G1-S1", &["alpha.check"]),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(
+        problems,
+        [
+            format!("`DOC1-S1` rebaselines `alpha.gone`, which `alpha`'s exam at the integration head {at} does not define"),
+            "`DOC1-S2` rebaselines `head.check`, an item of `head`'s exam, not of `alpha`'s: a slice moves only its own \
+             specialist's references; plan that part on `head`'s tracks"
+                .to_string(),
+            format!("`CORE1-S1` rebaselines `head.check`, but `head` has no usable exam at the integration head {at}"),
+            "`DOC1-S3` rebaselines `alpha.soak`, a quiet item, which runs only at night on the integration head, never in \
+             a slice's proof"
+                .to_string(),
+            "`DOC1-S4` rebaselines `nonsense`, which is no exam item name (`<specialist>.<name>`)".to_string(),
+            "`G1-S1` rebaselines `alpha.check`, but it is on no specialist's tracks: only a specialist's slice moves a \
+             reference of its exam"
+                .to_string(),
+        ]
+    );
+    let ok = mech::check_plan(
+        &reg,
+        &project.ctx(),
+        &[entry("DOC1-S1", &[" alpha.check", "alpha.check", ""])],
+    )
+    .unwrap();
+    assert_eq!(ok[0].rebaseline, ["alpha.check"]);
+}
+
 /// Every file under the ops dir but the contracts, with its text, for a leak check.
 fn ops_texts(project: &Project) -> Vec<(PathBuf, String)> {
     fn walk(dir: &Path, out: &mut Vec<(PathBuf, String)>) {

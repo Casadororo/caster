@@ -3378,6 +3378,62 @@ fn threshold_from_missing_key_fails_item() {
     assert!(rec.result.contains("alpha.check: missing"), "{}", rec.result);
 }
 
+/// Specialists §6.5 (SP19.a): the plan entry rebaselines `alpha.check`, so its proof runs it in report mode. Its
+/// failing value counts toward no label and no finding, its evidence is a candidate golden (marked in its manifest),
+/// and the step's result says so; `alpha.steady`, run by the same diff, still counts, and labels the receipt.
+#[test]
+fn rebaseline_items_run_in_report_mode() {
+    let script = "printf 'shot\\n' > \"$1/shot.txt\"\nif [ \"$2\" = steady ]; then v=0.5; else v=5; fi\n\
+                  printf '{\"value\": %s}' \"$v\" > \"$1/result.json\"\n";
+    let steady = "\n[items.\"alpha.steady\"]\nkind = \"judge\"\ntier = \"metric\"\ninstrument = \"tools/proof/check.sh\"\n\
+                  uses = [\"tools/proof/check.sh\"]\nargs = \"{out} steady\"\naffected_by = [\"src/**\"]\n\
+                  threshold = { score = { value = 1.0, direction = \"lower_is_tighter\" } }\n";
+    let project = exam_project(script, "", steady);
+    project.op(
+        "slice.new",
+        json!({"id": S1, "title": "Add the greeting", "commit": true, "rebaseline": ["alpha.check"]}),
+    );
+    project.brief_slice(S1, "Add the greeting", "src/greeting.txt");
+    project.push();
+    let (rec, r) = proved(&project);
+    use caster_contracts::proof::{EvidenceManifest, ItemResult as Run, ReceiptLabel};
+    // The rebaselined run failed and is marked; the other passed, so the receipt passes.
+    assert_eq!(r.label, ReceiptLabel::Passed, "{r:#?}");
+    let runs: Vec<(&str, Run, bool)> = r.items.iter().map(|i| (i.item.as_str(), i.result, i.report)).collect();
+    assert_eq!(
+        runs,
+        [("alpha.check", Run::Fail, true), ("alpha.steady", Run::Pass, false)]
+    );
+    assert_eq!(r.items[0].value, Some(5.0));
+    // Its evidence is kept as a candidate golden; the counted run's is not one.
+    let manifest = |i: usize| -> EvidenceManifest {
+        let dir = project.ops().join(&r.items[i].evidence);
+        serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap()
+    };
+    let check = manifest(0);
+    assert!(check.candidate, "{check:#?}");
+    assert_eq!(
+        check.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+        ["result.json", "shot.txt"]
+    );
+    assert!(!manifest(1).candidate);
+    // The step's result counts only the run that counts, and names the one in report mode.
+    assert!(
+        rec.result.starts_with("passed: 1 of 1 proof runs passed on ") && rec.result.contains("; 1 run in report mode"),
+        "{}",
+        rec.result
+    );
+    assert!(
+        rec.result
+            .contains("alpha.check: fail: score 5, at most 1 (report mode: a candidate golden for the owner's accept)"),
+        "{}",
+        rec.result
+    );
+    // The receipt stands: no second proof of the pair.
+    let actions = caster_state::next(&project.ctx(), 20).unwrap();
+    assert!(!actions.iter().any(|a| a.kind == ActionKind::Proof), "{actions:#?}");
+}
+
 /// SP13.b: a proof runs as a job, so a long item never holds the loop. While the instrument holds, the ticks go on
 /// and a mechanical step (a push) runs; a stop leaves the worker running and the next start re-attaches it; the
 /// receipt is recorded on the tick that reads the job's end.

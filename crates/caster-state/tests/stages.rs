@@ -973,3 +973,36 @@ fn running_proof_job_holds_the_leases_of_the_head_it_measures() {
     std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
     assert!(holders(&w).is_empty());
 }
+
+/// Specialists §6.5 (SP19.a): a reviewed slice whose plan entry rebaselines items is no merge `next` offers, as the
+/// merge refuses it until the owner's accept; it waits for the owner instead, its card naming the items.
+#[test]
+fn rebaselining_slice_waits_for_the_owner_not_for_a_merge() {
+    use caster_contracts::state::ActionKind;
+    let w = reviewed();
+    assert_eq!(ranked(&w), [ActionKind::Merge]);
+    let path = w.root().join(w.repo.project_config().paths.plan.clone());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let entry = format!("id = \"{ID}\"\n");
+    assert!(text.contains(&entry), "{text}");
+    let with = text.replacen(
+        &entry,
+        &format!("{entry}rebaseline = [\"alpha.check\", \"alpha.look\"]\n"),
+        1,
+    );
+    std::fs::write(&path, with).unwrap();
+    let actions: Vec<_> = caster_state::next(&w.ctx(), 50)
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.id.as_deref() == Some(ID))
+        .collect();
+    assert_eq!(actions.len(), 1, "{actions:#?}");
+    assert_eq!(actions[0].kind, ActionKind::AskOwner);
+    assert!(
+        actions[0]
+            .why
+            .starts_with("rebaselines alpha.check, alpha.look: its candidate goldens wait for the owner's accept"),
+        "{}",
+        actions[0].why
+    );
+}

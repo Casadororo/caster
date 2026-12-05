@@ -966,16 +966,19 @@ Arguments:
 Options:
       --title <T>
       --depends <ID>...
-      --gate <G>           The owner gate that covers it
-      --touches <P>...     Paths or globs the slice may touch
-      --lenses <L>...      The review lenses of this slice, replacing `[review] lenses`
-      --class <C>          The specialist class the slice works in
-      --request <R>        The owner request (`R<n>`) the slice answers
-      --route-rule <RULE>  The routing rule that placed the slice (with `--route-why`)
-      --route-why <WHY>    Why the routing rule placed the slice there
-      --commit             Also commit the plan file, alone, with the plan subject and a
-                           `Caster-Plan` trailer (through the gate hook)
-  -h, --help               Print help
+      --gate <G>              The owner gate that covers it
+      --touches <P>...        Paths or globs the slice may touch
+      --lenses <L>...         The review lenses of this slice, replacing `[review] lenses`
+      --class <C>             The specialist class the slice works in
+      --request <R>           The owner request (`R<n>`) the slice answers
+      --route-rule <RULE>     The routing rule that placed the slice (with `--route-why`)
+      --route-why <WHY>       Why the routing rule placed the slice there
+      --rebaseline <ITEM>...  Exam items (`<specialist>.<name>`) whose reference the slice moves:
+                              its proof runs them in report mode, and the merge waits for the
+                              owner's accept of their candidate goldens
+      --commit                Also commit the plan file, alone, with the plan subject and a
+                              `Caster-Plan` trailer (through the gate hook)
+  -h, --help                  Print help
 
 Global options:
       --json             Print exactly one JSON envelope on stdout

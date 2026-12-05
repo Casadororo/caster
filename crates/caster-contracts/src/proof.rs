@@ -325,6 +325,11 @@ pub struct ReceiptItem {
     /// what counts.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// It ran in report mode: its item is one the slice's plan entry rebaselines (docs/design/specialists.md §6.5),
+    /// so its result counts toward nothing (not the label, not a finding) and its evidence is a candidate golden for
+    /// the owner's accept. The merge reads the plan entry, never this mark, to know which items wait for the accept.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub report: bool,
 }
 
 /// How a run ended (§7.1): only `pass` passes; a timeout, crash, missing result or unarmed item is a failure.
@@ -367,12 +372,12 @@ impl ItemResult {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ReceiptLabel {
-    /// Every selected run passed.
+    /// Every selected run passed (a run in report mode counts toward no label).
     Passed,
-    /// A run did not pass. The default, so a receipt without a label never passes.
+    /// A run that counts did not pass. The default, so a receipt without a label never passes.
     #[default]
     Failed,
-    /// No exam covers the touched paths: a display label, which proves nothing.
+    /// No exam covers the touched paths (or only runs in report mode do): a display label, which proves nothing.
     Claimed,
 }
 
@@ -562,6 +567,10 @@ pub struct EvidenceManifest {
     /// The files were over `[proof] evidence_cap_mb` and were not kept: only this manifest lists them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub over_cap: bool,
+    /// A candidate golden: the run measured the slice's commit in report mode, for an item its plan entry
+    /// rebaselines (docs/design/specialists.md §6.5); the owner's accept, not the run, makes it a golden.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub candidate: bool,
 }
 
 /// One evidence file of a [`EvidenceManifest`].

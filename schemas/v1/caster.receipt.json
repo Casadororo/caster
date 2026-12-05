@@ -113,6 +113,10 @@
         "note": {
           "description": "Why it did not pass, in one line, when the engine knows: the value against its threshold, how it crashed,\nwhat kept it from running, or `EVIDENCE_TOO_LARGE: ...`. Words for the owner and the reviewer; `result` is\nwhat counts.",
           "type": "string"
+        },
+        "report": {
+          "description": "It ran in report mode: its item is one the slice's plan entry rebaselines (docs/design/specialists.md §6.5),\nso its result counts toward nothing (not the label, not a finding) and its evidence is a candidate golden for\nthe owner's accept. The merge reads the plan entry, never this mark, to know which items wait for the accept.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -217,17 +221,17 @@
       "description": "A receipt's label (§7.1).",
       "oneOf": [
         {
-          "description": "Every selected run passed.",
+          "description": "Every selected run passed (a run in report mode counts toward no label).",
           "type": "string",
           "const": "passed"
         },
         {
-          "description": "A run did not pass. The default, so a receipt without a label never passes.",
+          "description": "A run that counts did not pass. The default, so a receipt without a label never passes.",
           "type": "string",
           "const": "failed"
         },
         {
-          "description": "No exam covers the touched paths: a display label, which proves nothing.",
+          "description": "No exam covers the touched paths (or only runs in report mode do): a display label, which proves nothing.",
           "type": "string",
           "const": "claimed"
         }

@@ -82,8 +82,8 @@ use crate::repo::Repo;
 use caster_contracts::config::ProjectConfig;
 use caster_contracts::ledger::Event;
 use caster_contracts::proof::{
-    EvidenceManifest, Exam, ExamItem, ExamLease, ExamThreshold, MutantSpec, Receipt, ReceiptLabel, Rubric, RubricItem,
-    ThresholdDirection,
+    EvidenceManifest, Exam, ExamItem, ExamLease, ExamThreshold, ItemResult, MutantSpec, Receipt, ReceiptLabel, Rubric,
+    RubricItem, ThresholdDirection,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::CharterScope;
@@ -1099,14 +1099,19 @@ struct Provenance {
 impl Provenance {
     /// `(item, SHA-256)` of every file the evidence manifests of the passed receipts that count list
     /// (`caster_io::receipts`: backed by a done proof step record), with the item the run measured: for each run with
-    /// evidence, the manifest of its directory `evidence/<ID>/<subject>/<run>/` under the ops dir, when it names the
-    /// same slice, step, subject, item and arguments as the run and was not over the cap. A `claimed` or `failed`
-    /// receipt gives none.
+    /// evidence that passed, not in report mode, the manifest of its directory `evidence/<ID>/<subject>/<run>/` under
+    /// the ops dir, when it names the same slice, step, subject, item and arguments as the run, was not over the cap
+    /// and is no candidate golden. A `claimed` or `failed` receipt gives none, and neither does a run in report mode
+    /// (specialists §6.5): its evidence becomes a golden only by the owner's accept, never by a slice's commit.
     fn evidence(&mut self, repo: &Repo) -> Result<&[(String, String)], CasterError> {
         if self.evidence.is_none() {
             let mut out = Vec::new();
             for r in repo.receipts()?.all().filter(|r| r.label == ReceiptLabel::Passed) {
-                for run in &r.items {
+                for run in r
+                    .items
+                    .iter()
+                    .filter(|run| !run.report && run.result == ItemResult::Pass)
+                {
                     out.extend(manifest_hashes(repo, r, run).into_iter().map(|h| (run.item.clone(), h)));
                 }
             }
@@ -1193,7 +1198,8 @@ impl Provenance {
 
 /// The SHA-256 of each file the evidence manifest of `run`, a run of the receipt `r`, lists; none when the run kept
 /// no evidence, its directory is not `evidence/<ID>/<subject>/<run>` of the receipt, its manifest is not a regular
-/// file that reads, names another slice, step, subject, item or arguments, or was over the cap.
+/// file that reads, names another slice, step, subject, item or arguments, was over the cap, or is a candidate
+/// golden (a run in report mode).
 fn manifest_hashes(repo: &Repo, r: &Receipt, run: &caster_contracts::proof::ReceiptItem) -> Vec<String> {
     let parts: Vec<&str> = run.evidence.split('/').collect();
     let plain = |p: &&str| !p.is_empty() && *p != "." && *p != ".." && !p.contains(['\\', ':']);
@@ -1218,6 +1224,7 @@ fn manifest_hashes(repo: &Repo, r: &Receipt, run: &caster_contracts::proof::Rece
         return Vec::new();
     };
     if m.over_cap
+        || m.candidate
         || m.id != r.id
         || m.step != r.step
         || m.subject != r.subject

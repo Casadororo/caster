@@ -355,9 +355,9 @@ struct ProofAsks {
 
 /// [`ProofAsks`] for slice `id`'s commit `sha` at the integration head `head`, from the selection the merge's proof
 /// gate makes there (`crate::proof::selection` under the config committed at `head`, as `merge stage` judges: the
-/// exams there, the slice's diff, its plan entry's class and its brief's `proof:` lines). A project with no exam
-/// affects nothing and asks its own specialist's rubric only. An exam at `head` that cannot be used selects nothing
-/// here, as at the gate, which refuses every slice it guards (`EXAM_INVALID`).
+/// exams there, the slice's diff, its plan entry's class and `rebaseline` items and its brief's `proof:` lines). A
+/// project with no exam affects nothing and asks its own specialist's rubric only. An exam at `head` that cannot be
+/// used selects nothing here, as at the gate, which refuses every slice it guards (`EXAM_INVALID`).
 fn proof_asks(repo: &Repo, id: &SliceId, head: &str, sha: &str) -> Result<ProofAsks, CasterError> {
     let exams = crate::proof::exams_at(&repo.git, head)?;
     let cfg = if exams.is_empty() && repo.cfg.specialists.is_empty() {
@@ -368,7 +368,8 @@ fn proof_asks(repo: &Repo, id: &SliceId, head: &str, sha: &str) -> Result<ProofA
     let mut rubrics: BTreeSet<String> = specialist_of(&cfg, &id.raw).map(str::to_string).into_iter().collect();
     let mut affected: Vec<PacketAffected> = Vec::new();
     if !exams.is_empty() {
-        let sel = crate::proof::selection(repo, &cfg, &exams, &id.raw, head, sha)?;
+        let entry = crate::proof::entry_of(repo, head, &id.raw)?;
+        let sel = crate::proof::selection(repo, &cfg, &exams, &id.raw, head, sha, &entry)?;
         for run in &sel.runs {
             rubrics.insert(run.specialist.clone());
             if run.reasons.contains(&Reason::Affected) && !affected.iter().any(|a| a.item == run.item) {

@@ -260,15 +260,14 @@ pub fn refuse_sourced(r: &Review) -> Result<(), FormatError> {
     )))
 }
 
-/// Adds the engine's findings to a reviewer's review `r` (docs/design/specialists.md §5.4), after the reviewer's
-/// own: one MUST finding with `source = "proof"` per run that did not pass in the newest of `receipts` (the ones
-/// that count, in ledger order) that measured the reviewed commit, `r.sha` as a full SHA, and is not `claimed`. A
-/// receipt of another lane head adds nothing, so an older lane head's never reaches a newer review; a `claimed`
-/// one proves nothing, so it neither adds findings nor hides an older failure; a `passed` one has no failing run,
-/// and a `failed` one without any (none is written so) still adds one finding. They are
-/// numbered after the review's highest number, so the reviewer can drop none of them and decide and fix run on
-/// them as on any finding. A reviewer's finding that already carries a source is refused ([`refuse_sourced`]).
-/// Returns how many it added.
+/// Adds the engine's findings to a reviewer's review `r` (docs/design/specialists.md §5.4), after the reviewer's own:
+/// one MUST finding with `source = "proof"` per run that did not pass (a run in report mode aside) in the newest of
+/// `receipts` (the ones that count, in ledger order) that measured the reviewed commit, `r.sha` as a full SHA, and is
+/// not `claimed`. A receipt of another lane head adds nothing, so an older lane head's never reaches a newer review; a
+/// `claimed` one proves nothing, so it neither adds findings nor hides an older failure; a `passed` one has no failing
+/// run, and a `failed` one without any (none is written so) still adds one finding. They are numbered after the
+/// review's highest number, so the reviewer can drop none of them and decide and fix run on them as on any finding. A
+/// reviewer's finding that already carries a source is refused ([`refuse_sourced`]). Returns how many it added.
 pub fn add_proof_findings(r: &mut Review, receipts: &[Receipt]) -> Result<u32, FormatError> {
     refuse_sourced(r)?;
     let sha = r.sha.trim();
@@ -279,10 +278,12 @@ pub fn add_proof_findings(r: &mut Review, receipts: &[Receipt]) -> Result<u32, F
     else {
         return Ok(0);
     };
+    // A run in report mode (an item the plan entry rebaselines) is no failure of the lane: the owner judges its
+    // candidate golden, and the merge waits for that.
     let mut found: Vec<Finding> = receipt
         .items
         .iter()
-        .filter(|i| i.result != ItemResult::Pass)
+        .filter(|i| !i.report && i.result != ItemResult::Pass)
         .map(|i| proof_finding(receipt, Some(i)))
         .collect();
     if found.is_empty() && receipt.label != ReceiptLabel::Passed {
@@ -1168,6 +1169,44 @@ mod tests {
         full.findings[0].n = u32::MAX;
         let failed = receipt(&head, ReceiptLabel::Failed, &[("a.x", ItemResult::Fail)]);
         assert!(add_proof_findings(&mut full, &[failed]).is_err());
+    }
+
+    #[test]
+    fn proof_findings_leave_out_report_mode_runs() {
+        // A run in report mode (an item the plan entry rebaselines) is the owner's to judge, never a lane's failure.
+        let head = "a".repeat(40);
+        let receipt = |label: ReceiptLabel, runs: &[(&str, ItemResult, bool)]| {
+            let mut r = Receipt::default();
+            r.lane_head = head.clone();
+            r.label = label;
+            for (item, result, report) in runs {
+                let mut i = ReceiptItem::default();
+                i.item = (*item).to_string();
+                i.result = *result;
+                i.report = *report;
+                r.items.push(i);
+            }
+            r
+        };
+        let mut review = Review::default();
+        review.sha = head.clone();
+        let passed = receipt(
+            ReceiptLabel::Passed,
+            &[("a.x", ItemResult::Pass, false), ("a.y", ItemResult::Fail, true)],
+        );
+        let mut r = review.clone();
+        assert_eq!(add_proof_findings(&mut r, &[passed]).unwrap(), 0);
+        let failed = receipt(
+            ReceiptLabel::Failed,
+            &[("a.x", ItemResult::Crash, false), ("a.y", ItemResult::Fail, true)],
+        );
+        let mut r = review.clone();
+        assert_eq!(add_proof_findings(&mut r, &[failed]).unwrap(), 1);
+        assert!(
+            r.findings[0].summary.starts_with("proof item a.x crashed"),
+            "{:?}",
+            r.findings[0]
+        );
     }
 
     #[test]

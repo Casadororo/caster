@@ -621,6 +621,9 @@ pub enum Reason {
     Brief,
     /// A selected judge reads its artifacts through `from` (this judge, by name), so it runs first.
     Feeds(String),
+    /// The plan entry rebaselines it (docs/design/specialists.md §6.5): it runs whatever the diff touches, and every
+    /// run of the item is in report mode ([`Selection::report`]).
+    Rebaseline,
 }
 
 /// One run the selection gives: an item and the value of each settable placeholder of its `args`. A receipt's run
@@ -664,17 +667,30 @@ impl Selection {
     pub fn is_empty(&self) -> bool {
         self.runs.is_empty() && self.refused.is_empty()
     }
+
+    /// The items in report mode: each item a run is selected for because the plan entry rebaselines it
+    /// ([`Reason::Rebaseline`]). Every run of such an item, whatever else selected it, counts toward no label.
+    pub fn report(&self) -> BTreeSet<String> {
+        self.runs
+            .iter()
+            .filter(|r| r.reasons.contains(&Reason::Rebaseline))
+            .map(|r| r.item.clone())
+            .collect()
+    }
 }
 
 /// The runs of a slice's proof step (docs/design/specialists.md §7.3 step 3, §5.3), pure: from the integration
 /// head's exams (`exams`, by specialist ID: those that parse there) and trusted config (`cfg`), every path the
-/// slice's diff touches (both sides of a rename), the plan entry's class (`""` for none) and the brief's `proof:`
-/// lines. R-SPEC-03 measures a receipt against it, so the engine (to run) and the merge (to check that a receipt
-/// covers it) both call it with the same integration-head inputs.
+/// slice's diff touches (both sides of a rename), the plan entry's class (`""` for none) and `rebaseline` items, and
+/// the brief's `proof:` lines. R-SPEC-03 measures a receipt against it, so the engine (to run) and the merge (to
+/// check that a receipt covers it) both call it with the same integration-head inputs.
 ///
 /// - The required items of every exam class whose `paths` (the specialist's class in `caster.toml`) the diff
 ///   touches, and of every exam class named as the planner's class, whatever the diff touches: the planner's class
 ///   is a lower bound, never a replacement.
+/// - Each item the plan entry rebaselines (specialists §6.5), whatever the diff touches, with its first scene, when
+///   the exam of the specialist its name gives is there (an item it does not define is still listed, to end
+///   `missing`) and the item is not quiet: its runs are in report mode ([`Selection::report`]).
 /// - Every item whose `affected_by` the diff touches, whoever owns it, with its exam's `[regression] args`: one run
 ///   for each of its scenes they list. An item with no `affected_by` is affected by its specialist's `owns` and the
 ///   Head's (by any path, when `caster.toml` has no such specialist).
@@ -693,6 +709,7 @@ pub fn select(
     exams: &BTreeMap<String, Exam>,
     paths: &[String],
     class: &str,
+    rebaseline: &[String],
     lines: &[ProofLine],
 ) -> Selection {
     let mut runs = Runs::new();
@@ -742,6 +759,17 @@ pub fn select(
                 }
             }
         }
+    }
+    for item in rebaseline.iter().map(|i| i.trim()).filter(|i| !i.is_empty()) {
+        let Some((specialist, exam)) = item
+            .split_once('.')
+            .and_then(|(s, _)| exams.get_key_value(s))
+            .filter(|(_, e)| !is_quiet(e, item))
+        else {
+            continue;
+        };
+        let args = exam.items.get(item).map(first_scene).unwrap_or_default();
+        runs.add(specialist, item, args, Reason::Rebaseline);
     }
     let mut refused = Vec::new();
     for line in lines {
@@ -1887,7 +1915,7 @@ args       = "--out {out}"
 
     fn sel_with(c: &ProjectConfig, ex: &BTreeMap<String, Exam>, paths: &[&str], class: &str) -> Selection {
         let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
-        select(c, ex, &paths, class, &[])
+        select(c, ex, &paths, class, &[], &[])
     }
 
     fn sel(paths: &[&str], class: &str) -> Selection {
@@ -2006,6 +2034,58 @@ args       = "--out {out}"
     }
 
     #[test]
+    fn rebaseline_items_join_the_selection_in_report_mode() {
+        let with = |paths: &[&str], items: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+            let items: Vec<String> = items.iter().map(|i| i.to_string()).collect();
+            select(&cfg(), &exams(), &paths, "", &items, &[])
+        };
+        // A rebaselined item runs whatever the diff touches, with its first scene, and its judge's source with it.
+        let s = with(&["docs/notes.md"], &["alpha.measure", " alpha.stats "]);
+        assert_eq!(
+            runs(&s),
+            [
+                ("alpha.capture", "one", vec![Reason::Feeds("alpha.measure".into())]),
+                ("alpha.measure", "", vec![Reason::Rebaseline]),
+                ("alpha.stats", "", vec![Reason::Rebaseline]),
+            ]
+        );
+        assert_eq!(
+            s.report().into_iter().collect::<Vec<_>>(),
+            ["alpha.measure", "alpha.stats"],
+            "the source a judge reads is no report item"
+        );
+        // Every run of a rebaselined item is in report mode, the regression scenes the diff selects included.
+        let s = with(&["src/alpha/x.rs"], &["alpha.capture"]);
+        let capture: Vec<(&str, Vec<Reason>)> = s
+            .runs
+            .iter()
+            .filter(|r| r.item == "alpha.capture")
+            .map(|r| (r.args.get(SCENE).map_or("", String::as_str), r.reasons.clone()))
+            .collect();
+        assert_eq!(
+            capture,
+            [
+                (
+                    "one",
+                    vec![
+                        Reason::Affected,
+                        Reason::Feeds("alpha.measure".into()),
+                        Reason::Rebaseline
+                    ]
+                ),
+                ("two", vec![Reason::Affected]),
+            ]
+        );
+        assert!(s.report().contains("alpha.capture"));
+        // A quiet item, an item of no exam at the head and an empty name select nothing; one its exam does not
+        // define is still listed, to end missing.
+        assert!(with(&["docs/notes.md"], &["alpha.soak", "alpha.bench", "gamma.x", " "]).is_empty());
+        let gone = with(&["docs/notes.md"], &["alpha.gone"]);
+        assert_eq!(runs(&gone), [("alpha.gone", "", vec![Reason::Rebaseline])]);
+    }
+
+    #[test]
     fn regression_args_apply_to_affected_items() {
         // Affected (alpha's paths, not its class's): the first scene and each regression scene the item accepts.
         let s = sel(&["src/alpha/ui/x.rs"], "");
@@ -2065,7 +2145,7 @@ args       = "--out {out}"
             .extend(["alpha.soak".to_string(), "alpha.bench".to_string()]);
         let paths = vec!["src/alpha/core/x.rs".to_string()];
         let lines = [line("alpha.soak", &[]), line("alpha.bench", &[])];
-        let s = select(&cfg(), &ex, &paths, "core", &lines);
+        let s = select(&cfg(), &ex, &paths, "core", &[], &lines);
         assert!(!quiet(&s), "{s:?}");
         assert_eq!(s.refused.len(), 2);
         assert!(
@@ -2145,7 +2225,7 @@ args       = "--out {out}"
             line("alpha.capture", &[("scene", "nine")]),
             line("alpha.stats", &[("scene", "one")]),
         ];
-        let s = select(&cfg(), &exams(), &paths, "", &lines);
+        let s = select(&cfg(), &exams(), &paths, "", &[], &lines);
         // A line runs its scene and the first one; an item that feeds a judge is not pulled in by the judge alone.
         assert_eq!(
             runs(&s),
@@ -2165,7 +2245,7 @@ args       = "--out {out}"
         assert!(why[2].1.contains("takes no value") && why[3].1.contains("not one of the scenes"));
         assert!(why[4].1.contains("takes no {scene}"));
         // Refused lines alone still make a proof step: the brief asked for a check.
-        let s = select(&cfg(), &exams(), &paths, "", &lines[2..3]);
+        let s = select(&cfg(), &exams(), &paths, "", &[], &lines[2..3]);
         assert!(s.runs.is_empty() && !s.is_empty());
     }
 
@@ -2292,7 +2372,7 @@ args       = "--out {out}"
         assert_eq!(shortfall(&s, &extra), ["alpha.bench ended not_armed"]);
         // A brief's line no exam accepts never passes, whatever the receipt holds for it.
         let lines = [line("alpha.soak", &[])];
-        let with_line = select(&cfg(), &exams(), &["src/core/stats/a.rs".to_string()], "", &lines);
+        let with_line = select(&cfg(), &exams(), &["src/core/stats/a.rs".to_string()], "", &[], &lines);
         let mut missing = ReceiptItem::default();
         missing.item = "alpha.soak".into();
         let mut r2 = r.clone();

@@ -884,6 +884,13 @@ export interface PlannedSlice {
    * open`. The brief step quotes it line by line as data. Empty: none (a plan written before it had none).
    */
   goal?: string;
+  /**
+   * The exam items (`<specialist>.<name>`, of the slice's specialist) whose reference the slice is meant to move
+   * (docs/design/specialists.md §6.5): its proof job runs them in report mode, their results counting toward
+   * nothing and their evidence kept as candidate goldens, and the merge waits for the owner's accept of them.
+   * Empty: none (a plan written before it had none).
+   */
+  rebaseline?: string[];
   /** Why intake routed the slice where it did; absent when no routing decided it. */
   route?: SliceRoute | null;
 }

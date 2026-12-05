@@ -7,9 +7,11 @@
 //!   head ([`crate::contract::charter_at_head`]), the slice ID grammar and the slices planned already. It names
 //!   specialists by ID only; the owner's text in it (the request, a scope, a charter) leaves through the one door
 //!   that replaces display names (`Session::launch`, R-SPEC-04).
-//! - **The output** ([`schema`]) is one outcome: `work` (slices with class, touches, lenses, depends and a one-line
-//!   `why`) or `answer` (at most [`ANSWER_MAX_LINES`] lines), each with a one-line `summary`. Unknown keys are refused
-//!   by the schema (a later outcome or field, such as a rebaseline, cannot ride along).
+//! - **The output** ([`schema`]) is one outcome: `work` (slices with class, touches, lenses, depends, the exam items
+//!   each `rebaseline`s and a one-line `why`) or `answer` (at most [`ANSWER_MAX_LINES`] lines), each with a one-line
+//!   `summary`. Unknown keys are refused by the schema (a later outcome or field cannot ride along). A `rebaseline`
+//!   item must be one the exam of the slice's own specialist defines at the integration head (`mech::check_plan`);
+//!   it only defers that item's reference to the owner's accept (specialists §6.5), as the merge waits for it.
 //! - **Routing** ([`route`]), deterministic first: each slice is its specialist's by its track; its route is
 //!   `named` when the request names that specialist, else `owns` when that specialist owns every path the slice
 //!   touches, else `class` when the slice's class is that specialist's, else `judgment`, with the planner's `why`.
@@ -330,8 +332,10 @@ pub fn prompt(ctx: &Ctx, id: &str) -> Result<String, CasterError> {
          takes it: a specialist the request names first, else the one that owns the paths the slice touches, else \
          the one whose class it is, else your judgment. Every specialist the request names that takes work gets at \
          least one slice. Give each slice its `class` (one of its specialist's classes, or \"\" for none), the paths \
-         or globs it `touches`, its `lenses` ([] for its specialist's), its `depends`, and `why` its specialist \
-         takes it, in one line.\n\
+         or globs it `touches`, its `lenses` ([] for its specialist's), its `depends`, its `rebaseline` (the items \
+         of its specialist's exam, `<specialist>.<name>`, whose reference the request means to move, so their result \
+         is expected to change; [] for none: such an item does not count until the owner accepts its new \
+         reference), and `why` its specialist takes it, in one line.\n\
          - `answer`, when the request asks a question the project's files answer: `answer`, at most \
          {ANSWER_MAX_LINES} lines, citing the paths you read. Nothing is built.\n\
          Either way, `summary`: one line for the owner, in the language of the request.",
@@ -377,9 +381,15 @@ pub fn schema() -> Value {
                         "class": {"type": "string", "description": "One of its specialist's classes, or empty."},
                         "touches": strings.clone(),
                         "lenses": strings.clone(),
+                        "rebaseline": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Items of its specialist's exam whose reference the slice moves; empty \
+                                            for none. Each waits for the owner's accept."
+                        },
                         "why": {"type": "string", "description": "Why its specialist takes it, in one line."}
                     },
-                    "required": ["id", "title", "depends", "class", "touches", "lenses", "why"],
+                    "required": ["id", "title", "depends", "class", "touches", "lenses", "rebaseline", "why"],
                     "additionalProperties": false
                 }
             },
@@ -637,6 +647,7 @@ pub(crate) fn apply(ctx: &Ctx, rec: &StepRecord, out: Option<&Value>) -> Result<
                 e.class = s["class"].as_str().unwrap_or_default().trim().to_string();
                 e.touches = lines_of(&s["touches"]);
                 e.lenses = lines_of(&s["lenses"]);
+                e.rebaseline = lines_of(&s["rebaseline"]);
                 e.request = req.id.clone();
                 entries.push(e);
                 whys.push(s["why"].as_str().unwrap_or_default().to_string());
@@ -1020,13 +1031,35 @@ mod tests {
         let item = &s["properties"]["slices"]["items"];
         assert_eq!(
             item["required"],
-            json!(["id", "title", "depends", "class", "touches", "lenses", "why"])
+            json!([
+                "id",
+                "title",
+                "depends",
+                "class",
+                "touches",
+                "lenses",
+                "rebaseline",
+                "why"
+            ])
         );
         assert_eq!(item["additionalProperties"], json!(false));
+        assert_eq!(item["properties"]["rebaseline"]["items"]["type"], json!("string"));
         let keys: Vec<&String> = s["properties"].as_object().unwrap().keys().collect();
         assert_eq!(keys, ["outcome", "summary", "slices", "answer"]);
         let fields: Vec<&String> = item["properties"].as_object().unwrap().keys().collect();
-        assert_eq!(fields, ["id", "title", "depends", "class", "touches", "lenses", "why"]);
+        assert_eq!(
+            fields,
+            [
+                "id",
+                "title",
+                "depends",
+                "class",
+                "touches",
+                "lenses",
+                "rebaseline",
+                "why"
+            ]
+        );
     }
 
     #[test]
