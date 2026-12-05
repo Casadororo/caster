@@ -1,12 +1,14 @@
 //! `next`: the deterministic ranking of architecture §13, each action with a ready `do` payload (§6.4).
 //!
-//! The order: push owed, merges ready, findings to decide, proofs to run (specialists §7.3: the review and the merge
-//! of a slice whose proof is due wait for its receipt), reviews to run (re-reviews of stale reviews too), cut
+//! The order: push owed, merges ready, findings to decide, proofs to run (the night job first while it is due in the
+//! night window, specialists §8; then the slices', §7.3: the review and the merge of a slice whose proof is due wait
+//! for its receipt), reviews to run (re-reviews of stale reviews too), cut
 //! lanes to resume or relaunch, stalled lanes, launches (none during a hold, at `max_parallel`, when `touches`
 //! overlap a running lane or name a machine lease that is held or that a due proof takes ([`Leases`], specialists §8),
 //! or past a specialist's own `max_parallel`), briefs to write, and owner questions, which are
 //! shown and never acted on: first one card per exam at the integration head that cannot be used and holds work
-//! (SP14.c: no proof, review or merge of a slice it holds ranks), then the ones an engine step waits on (engine §7),
+//! (SP14.c: no proof, review or merge of a slice it holds ranks), the card of a failed night receipt (its `do` the
+//! owner's own request to the Head), then the ones an engine step waits on (engine §7),
 //! each naming the step. A launch or a brief needs every dependency merged; the slices that wait are listed apart
 //! ([`waiting`]). A specialist that starts nothing (retired, held by the owner or paused by the engine, R-SPEC-05)
 //! gets no action that starts an agent on its slices; its merges stay. A slice its proof blocks (specialists §5.4,
@@ -215,7 +217,16 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     //    and whose selection runs something. Only the engine runs one (its worker is no op), so the action names no
     //    command. Its review and its merge wait for the receipt, whatever its label. A blocked slice's proof stays:
     //    a new lane head (the owner's own fix) is measured, and a passing receipt lifts the block. One whose machine
-    //    lease another slice's work holds (specialists §8) says so; the engine starts it once the lease is free.
+    //    lease another slice's work holds (specialists §8) says so; the engine starts it once the lease is free. The
+    //    night job comes first (specialists §8, `ProofView::night_why`): due in the night window, it runs the quiet
+    //    items on the integration head and goes before the slices' proofs for the one proof job at a time; it names
+    //    no slice.
+    if let Some(mut why) = i.proof.night_why() {
+        if let Some(wait) = i.leases.night_waits() {
+            why.push_str(&format!("; waits for {wait}"));
+        }
+        out.push(action(ActionKind::Proof, None, why, ActionDo::default()));
+    }
     for s in i.slices.iter().filter(|s| proof_due(s)) {
         if let Some(mut why) = i.proof.why(&s.id.raw) {
             if let Some(wait) = i.leases.proof_waits(&s.id.raw) {
@@ -309,8 +320,10 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     //     head that cannot be used and holds work (SP14.c): only the owner fixes it. Then the slices their proof
     //     blocks (no agent works on them until the owner acts), then the slices that would merge but rebaseline items,
     //     then the rejected slices with no diagnosis planned, then the questions, those an engine step waits on first,
-    //     each naming the step (engine §7).
+    //     each naming the step (engine §7). The card of a failed night receipt comes right after the exams'.
     out.extend(exam_cards(i));
+    out.extend(night_card(i));
+    out.extend(night_window_card(i));
     for s in i.slices.iter().filter(|s| blocked(s)) {
         let b = crate::proof::blocked(&s.id.raw, e.receipts.of(&s.id.raw));
         let heads: Vec<&str> = b.iter().flat_map(|b| b.heads.iter()).map(|h| sha7(h)).collect();
@@ -509,6 +522,108 @@ fn rejected_cards(slices: &[SliceState]) -> Vec<NextAction> {
         .collect()
 }
 
+/// The most slices the night card lists by ID.
+const NIGHT_MERGES_MAX: usize = 8;
+
+/// The text of the night card's request, kept to plain words: the item names, slice IDs and commits in it come from
+/// the ledger and the exams, and the owner's click runs it in a shell, so anything else (a quote, `$`, a backtick)
+/// becomes `?`.
+fn plain_words(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || " .,:;=@_-/()".contains(c) {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+/// The owner card of a failed night receipt (specialists §8, [`crate::proof::NightFailure`]): one while the newest
+/// night receipt failed, naming the integration head, the runs that failed and the slices merged since the last pass.
+/// Its `do` is the owner's own request to the Head, one click away (`caster request head ...`, an owner act): the
+/// engine opens no request itself, so every request keeps the owner's provenance (R-OWN-01).
+fn night_card(i: &Inputs) -> Option<NextAction> {
+    let f = i.proof.night.failed.as_ref()?;
+    let since = match &f.passed_at {
+        Some(p) => format!("since the last pass at {}", sha7(p)),
+        None => "since the first night run (none passed yet)".to_string(),
+    };
+    let merges = if !f.error.is_empty() {
+        format!("the merges {since} cannot be read ({})", f.error)
+    } else {
+        let mut list: Vec<String> = f.merges.iter().take(NIGHT_MERGES_MAX).cloned().collect();
+        if f.merges.len() > NIGHT_MERGES_MAX {
+            list.push(format!("and {} more", f.merges.len() - NIGHT_MERGES_MAX));
+        }
+        let others = match f.others {
+            0 => String::new(),
+            1 => " and 1 other commit".to_string(),
+            n => format!(" and {n} other commits"),
+        };
+        if !list.is_empty() {
+            format!("merges {since}: {}{others}", list.join(", "))
+        } else if others.is_empty() {
+            format!("no merge {since}")
+        } else {
+            format!("no merge {since}, only{others}")
+        }
+    };
+    let failing = if f.failing.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", f.failing.join("; "))
+    };
+    let head = f.head.get(..8).unwrap_or(&f.head);
+    let why = caster_io::text::one_line(
+        &plain_words(&format!(
+            "the night job failed at {}{failing}; {merges}: the owner may ask the Head to find and fix the cause",
+            sha7(&f.head)
+        )),
+        600,
+    );
+    let request = caster_io::text::one_line(
+        &plain_words(&format!(
+            "The night job failed at {head}{failing}; {merges}. Find which change broke it and fix it."
+        )),
+        600,
+    );
+    Some(action(
+        ActionKind::AskOwner,
+        None,
+        why,
+        cmd(format!("caster request head \"{request}\"")),
+    ))
+}
+
+/// The owner card of a `[proof] night` that does not read while the exams at the integration head name quiet items:
+/// they never run until the owner fixes it.
+fn night_window_card(i: &Inputs) -> Option<NextAction> {
+    let n = &i.proof.night;
+    if n.problem.is_empty() || n.selection.is_empty() {
+        return None;
+    }
+    let mut items: Vec<&str> = n.selection.runs.iter().map(|r| r.item.as_str()).collect();
+    items.dedup();
+    Some(action(
+        ActionKind::AskOwner,
+        None,
+        caster_io::text::one_line(
+            &format!(
+                "{}: the quiet items ({}) never run until the owner fixes it in caster.toml",
+                n.problem,
+                items.join(", ")
+            )
+            .chars()
+            .map(|c| if caster_formats::invisible(c) { '?' } else { c })
+            .collect::<String>(),
+            400,
+        ),
+        cmd("caster config get proof.night".into()),
+    ))
+}
+
 /// Reviewed at the lane head, every finding decided, and not rejected.
 pub(crate) fn merge_ready(s: &SliceState) -> bool {
     s.row.stage == Stage::Reviewed
@@ -616,6 +731,7 @@ fn launches(i: &Inputs) -> Vec<NextAction> {
     // only building lanes), and those a due proof takes, which goes before a new launch on the same token, unless its
     // specialist starts nothing (its proof does not start, R-SPEC-05).
     busy_touches.extend(i.leases.held.keys().cloned());
+    busy_touches.extend(i.leases.night.iter().cloned());
     busy_touches.extend(
         i.leases
             .proofs
@@ -766,6 +882,8 @@ pub enum HolderKind {
     Fix,
     /// A running proof job whose items take the lease.
     Proof,
+    /// The night job under way (specialists §8): `@machine/quiet` and its runs' leases. It names no slice.
+    Night,
 }
 
 impl LeaseHolder {
@@ -776,12 +894,13 @@ impl LeaseHolder {
         }
     }
 
-    /// `G1-S2's lane`, `the fix step of G1-S2`, `the proof job of G1-S2`.
+    /// `G1-S2's lane`, `the fix step of G1-S2`, `the proof job of G1-S2`, `the night job`.
     pub fn words(&self) -> String {
         match self.kind {
             HolderKind::Lane => format!("{}'s lane", self.slice),
             HolderKind::Fix => format!("the fix step of {}", self.slice),
             HolderKind::Proof => format!("the proof job of {}", self.slice),
+            HolderKind::Night => "the night job".to_string(),
         }
     }
 }
@@ -797,9 +916,12 @@ impl LeaseHolder {
 /// - **Launches** wait while their tokens are held, and while a due proof takes them: a waiting proof job goes before
 ///   a new launch on the same token. A proof of a specialist that starts nothing reserves nothing (R-SPEC-05).
 /// - **Proof jobs** wait while another slice's work holds a lease their items take ([`Leases::proof_waits`]).
-/// - **Fix steps** wait only for another slice's running proof job holding one of their tokens
+/// - **Fix steps** wait only for another slice's running proof job, or the night job, holding one of their tokens
 ///   ([`Leases::fix_waits`]): a proof job lasts minutes and a capture must not be disturbed, while a fix beside a
 ///   building lane is what it always was.
+/// - **The night job** (specialists §8) takes `@machine/quiet` and its runs' leases: due, it reserves them as a due
+///   proof does ([`Leases::night`]) and waits while a slice's work holds one ([`Leases::night_waits`]); under way, it
+///   holds them ([`HolderKind::Night`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Leases {
@@ -810,6 +932,8 @@ pub struct Leases {
     pub touches: BTreeMap<String, BTreeSet<String>>,
     /// The leases each due proof takes (its selected items'), by slice ID: only the proofs that take one.
     pub proofs: BTreeMap<String, BTreeSet<String>>,
+    /// The leases the due night job takes: `@machine/quiet` and its runs'; empty while it is not due.
+    pub night: BTreeSet<String>,
 }
 
 impl Leases {
@@ -839,10 +963,19 @@ impl Leases {
         self.held_by_other(slice, self.proofs.get(slice), |_| true)
     }
 
-    /// Why a fix step of `slice` waits: a lease its `touches` name that another slice's running proof job holds.
-    /// `None` when it may start.
+    /// Why a fix step of `slice` waits: a lease its `touches` name that another slice's running proof job, or the
+    /// night job, holds. `None` when it may start.
     pub fn fix_waits(&self, slice: &str) -> Option<String> {
-        self.held_by_other(slice, self.touches.get(slice), |h| h.kind == HolderKind::Proof)
+        self.held_by_other(slice, self.touches.get(slice), |h| {
+            matches!(h.kind, HolderKind::Proof | HolderKind::Night)
+        })
+    }
+
+    /// Why the due night job waits: a lease it takes that a slice's lane, fix step or proof job holds. `None` when it
+    /// may start, or is not due.
+    pub fn night_waits(&self) -> Option<String> {
+        let takes = Some(&self.night).filter(|t| !t.is_empty());
+        self.held_by_other("", takes, |h| h.kind != HolderKind::Night)
     }
 }
 
@@ -884,6 +1017,15 @@ pub(crate) fn leases(i: &Inputs) -> Leases {
             l.proofs.insert(id.clone(), t);
         }
     }
+    // The night job: `@machine/quiet` (its items are quiet by `[nightly]` even with no `lease`) and its runs' leases.
+    let night_takes = |sel: &crate::proof::Selection| {
+        let mut t = selection_leases(i.proof, sel);
+        t.insert(MACHINE_QUIET.to_string());
+        t
+    };
+    if i.proof.night.due {
+        l.night = night_takes(&i.proof.night.selection);
+    }
     let mut hold = |token: &str, slice: &str, kind: HolderKind| {
         let holders = l.held.entry(token.to_string()).or_default();
         let h = LeaseHolder::new(slice, kind);
@@ -908,6 +1050,23 @@ pub(crate) fn leases(i: &Inputs) -> Leases {
         .collect();
     for rec in i.evidence.steps.iter().filter(|s| under_way(s)) {
         let Some(slice) = rec.slice.as_deref().filter(|s| !s.is_empty()) else {
+            // The night job under way: its runs' leases while its window's selection is the one it measures, else
+            // every lease an exam names here and at the head it measures (erring toward busy), and always quiet.
+            if crate::proof::night_under_way(rec) {
+                let pair = rec.proof.as_ref();
+                let known = pair
+                    .filter(|p| p.integration == i.proof.integration && !i.proof.night.selection.is_empty())
+                    .map(|_| night_takes(&i.proof.night.selection));
+                let taken = known.unwrap_or_else(|| {
+                    let at = pair.and_then(|p| i.proof.leases_at.get(&p.integration));
+                    let mut t: BTreeSet<String> = every.iter().chain(at.into_iter().flatten()).cloned().collect();
+                    t.insert(MACHINE_QUIET.to_string());
+                    t
+                });
+                for t in &taken {
+                    hold(t, "", HolderKind::Night);
+                }
+            }
             continue;
         };
         match rec.kind {
@@ -1086,6 +1245,11 @@ mod tests {
         }
 
         fn rank(&self, verdict: Verdict) -> Vec<NextAction> {
+            self.rank_with(verdict, &crate::proof::ProofView::default())
+        }
+
+        /// [`World::rank`] over `proof` as the proof view.
+        fn rank_with(&self, verdict: Verdict, proof: &crate::proof::ProofView) -> Vec<NextAction> {
             let g = IdGrammar::from_cfg(&self.cfg.ids).unwrap();
             let c = Conventions::from_cfg(&self.cfg.commits, &g).unwrap();
             let mut e = self.e.clone();
@@ -1101,7 +1265,6 @@ mod tests {
             );
             let held = crate::engine::held_specialists(&e.ledger);
             let stopped = crate::engine::stopped_specialists(&self.cfg, &held, &[]);
-            let proof = crate::proof::ProofView::default();
             let mut i = Inputs {
                 project: &p,
                 evidence: &e,
@@ -1110,7 +1273,7 @@ mod tests {
                 waiting: &[],
                 verdict,
                 stopped: &stopped,
-                proof: &proof,
+                proof,
                 leases: &Leases::default(),
             };
             let l = leases(&i);
@@ -1132,6 +1295,85 @@ mod tests {
             .filter(|a| a.id.as_deref() == Some(id))
             .map(|a| a.kind)
             .collect()
+    }
+
+    #[test]
+    fn night_cards_keep_the_owner_request_to_plain_words() {
+        let w = World::new();
+        let head = "c".repeat(40);
+        let mut proof = crate::proof::ProofView {
+            integration: head.clone(),
+            ..Default::default()
+        };
+        // A failed night receipt: one card, its request in plain words whatever a ledger line names.
+        proof.night.failed = Some(crate::proof::NightFailure {
+            head: head.clone(),
+            failing: vec!["alpha.soak: fail".into()],
+            passed_at: Some("a".repeat(40)),
+            merges: vec!["G1-S1".into(), "$(touch x)\"`y`".into()],
+            others: 2,
+            error: String::new(),
+        });
+        let actions = w.rank_with(Verdict::Go, &proof);
+        let cards: Vec<&NextAction> = actions
+            .iter()
+            .filter(|a| a.why.starts_with("the night job failed"))
+            .collect();
+        assert_eq!(cards.len(), 1, "{actions:#?}");
+        assert_eq!(cards[0].kind, ActionKind::AskOwner);
+        assert!(
+            cards[0].why.starts_with(
+                "the night job failed at ccccccc (alpha.soak: fail); merges since the last pass at aaaaaaa: G1-S1, \
+                 ?(touch x)??y? and 2 other commits"
+            ),
+            "{}",
+            cards[0].why
+        );
+        let cmd = cards[0].do_.cmd.as_deref().unwrap_or_default();
+        assert!(
+            cmd.starts_with("caster request head \"The night job failed at cccccccc"),
+            "{cmd}"
+        );
+        assert_eq!(cmd.matches('"').count(), 2, "{cmd}");
+        assert!(!cmd.contains('$') && !cmd.contains('`'), "{cmd}");
+        // A window that does not read, while the exams name a quiet item: a card that names the items.
+        let exam = caster_formats::exam::parse(
+            "[items.\"alpha.soak\"]\nkind = \"producer\"\ntier = \"simulation\"\n\
+             instrument = \"tools/proof/soak.sh\"\nlease = \"quiet\"\n\n[nightly]\nitems = [\"alpha.soak\"]\n",
+        )
+        .unwrap();
+        let selection = crate::proof::select_nightly(&BTreeMap::from([("alpha".to_string(), exam.clone())]));
+        proof.exams.insert("alpha".into(), exam);
+        proof.night.failed = None;
+        proof.night.problem = crate::proof::NightWindow::parse("late").unwrap_err();
+        proof.night.selection = selection;
+        let actions = w.rank_with(Verdict::Go, &proof);
+        let card = actions
+            .iter()
+            .find(|a| a.why.contains("never run until the owner fixes it"))
+            .expect("the window's card");
+        assert!(
+            card.why
+                .starts_with("[proof] night = \"late\" does not read: write HH:MM-HH:MM in local time, or \"\""),
+            "{}",
+            card.why
+        );
+        assert!(card.why.contains("(alpha.soak)"), "{}", card.why);
+        assert_eq!(card.do_.cmd.as_deref(), Some("caster config get proof.night"));
+        // Due: the night job's proof action names no slice and says what it runs, where and in which window.
+        proof.night.problem.clear();
+        proof.night.window = "01:00-07:00".into();
+        proof.night.opened = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).and_then(|d| d.and_hms_opt(1, 0, 0));
+        proof.night.due = true;
+        let actions = w.rank_with(Verdict::Go, &proof);
+        let night: Vec<&NextAction> = actions.iter().filter(|a| a.kind == ActionKind::Proof).collect();
+        assert_eq!(night.len(), 1, "{actions:#?}");
+        assert_eq!(night[0].id, None);
+        assert_eq!(
+            night[0].why,
+            "the night job: 1 quiet run at ccccccc in the night window 01:00-07:00 opened 2026-12-05 01:00; none \
+             recorded yet"
+        );
     }
 
     #[test]

@@ -12,7 +12,8 @@
 //!    specialists that start nothing ([`caster_state::engine::stopped_specialists`], R-SPEC-05);
 //! 3. resumes the waiting steps whose questions are all answered, or that an `ask release` let go, with the answers
 //!    in one message ([`reply_to`], [`Agents::resume_with`]), and the steps a restart left for later because their
-//!    specialist started nothing then; none of a specialist that starts nothing now;
+//!    specialist started nothing then; none of a specialist that starts nothing now, and none while the night job
+//!    runs or drains the agent steps (specialists §8);
 //! 4. plans what may start ([`plan`]): at most `[engine] max_agents` agent steps at once, none during an owner
 //!    hold, no agent step under a budget hold and no opus-role step under a slow verdict, no launch of a slice an
 //!    open question of a waiting step blocks, no agent step of a slice whose specialist starts nothing (retired,
@@ -21,7 +22,9 @@
 //! 5. starts it: a mechanical step runs to its end inside the tick, but for a launch's `[lane] setup` commands,
 //!    which run as a job outside it (SP11.b, [`Jobs`]); an agent step is handed to [`Agents`], a review of a slice
 //!    with a receipt once its evidence copy is staged ([`crate::evidence`], specialists §7.4);
-//! 6. writes `state.json`.
+//! 6. holds the keep-awake request while the night job is queued or under way, else releases it
+//!    ([`crate::awake`], specialists §8);
+//! 7. writes `state.json`.
 
 use crate::agents::{AgentEnd, AgentPoll, AgentTask, AgentWait, Agents};
 use crate::jobs::{self, JobEnd, JobEnv, JobItem, JobPoll, JobTask, Jobs, NoJobs};
@@ -215,6 +218,46 @@ pub struct Plan {
     pub starts: Vec<Start>,
     pub state: EngineWord,
     pub reason: String,
+    /// The keep-awake request is wanted (specialists §8, [`crate::awake`]): the night job is under way, even during an
+    /// owner's hold, or queued (due in the night window, not left to the owner) with no hold.
+    pub awake: bool,
+}
+
+/// The night job as a tick sees it (specialists §8): `next`'s proof action that names no slice, and the step that
+/// runs it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct NightState {
+    /// A night job step is queued or running.
+    running: bool,
+    /// It is due and not left to the owner (its attempts did not fail `max_attempts` times in a row in this run).
+    queued: bool,
+    /// Queued with its leases free: no new agent step starts, so the running ones end and it can start.
+    drains: bool,
+}
+
+/// The night job now ([`NightState`]).
+fn night_state(
+    view: &TickView,
+    steps: &[StepRecord],
+    max_attempts: u32,
+    run_started: Option<DateTime<Utc>>,
+) -> NightState {
+    let running = steps.iter().any(|s| {
+        s.kind == StepKind::Proof && s.slice.is_none() && matches!(s.state, StepState::Queued | StepState::Running)
+    });
+    let queued = !running
+        && view
+            .actions
+            .iter()
+            .find(|a| a.kind == ActionKind::Proof && a.id.is_none())
+            .is_some_and(|a| {
+                tries(steps, StepKind::Proof, false, None, &a.why, run_started).failed_in_row < max_attempts.max(1)
+            });
+    NightState {
+        running,
+        queued,
+        drains: queued && view.leases.night_waits().is_none(),
+    }
 }
 
 /// The step that serves an action of `next`, and whether it is a launch; `None` for the actions the engine does
@@ -607,7 +650,12 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 ///   The reason names each wait and what holds the lease;
 /// - a slice its latest lane report rejects (`view.rejected`) gets only the owner's card from `next`, which no step
 ///   serves: the reason names it as waiting for the owner, and the state word is `waiting` when nothing else starts or
-///   runs.
+///   runs;
+/// - the night job (specialists §8, `next`'s proof action that names no slice, ranked before the slices' proofs):
+///   queued with its leases free, no new agent step starts (a drain), and it starts once no agent step runs and the
+///   one proof job slot is free; under way, or once started in the tick, no agent step and no merge starts (a push, a
+///   cleanup and a plan's slices go on). Its attempts count as a slice proof's do. [`Plan::awake`] says whether the
+///   keep-awake request is wanted: the night job queued or under way.
 pub fn plan(
     view: &TickView,
     steps: &[StepRecord],
@@ -637,6 +685,10 @@ pub fn plan(
         Some(l) => format!("{reason}; {l}"),
         None => reason.to_string(),
     };
+    // The night job (specialists §8), read before any hold: a job under way keeps the machine awake whatever holds the
+    // steps that have not started.
+    let night = night_state(view, steps, max_attempts, run_started);
+    out.awake = night.running;
     if view.hold.active {
         out.state = EngineWord::Held;
         out.reason = with_limit(&match view.hold.reason.as_deref().filter(|r| !r.trim().is_empty()) {
@@ -664,9 +716,19 @@ pub fn plan(
         }
         out.reason = with_limit(&out.reason);
     }
-    let agents = agents && view.limited_until.is_none() && !view.limit_stuck;
+    // The night job (specialists §8): queued with its leases free, it drains (no new agent step starts, so the running
+    // ones end and it can start); under way, it keeps the machine quiet (no agent step and no merge starts: a merge's
+    // gate is the load a quiet item must not measure). Keep-awake while it is queued or under way (queued under an
+    // owner's hold, it starts nothing, so the machine may sleep).
+    out.awake = night.running || night.queued;
+    let agents = agents && view.limited_until.is_none() && !view.limit_stuck && !night.running && !night.drains;
+    let mut quiet = night.running;
     let max_attempts = max_attempts.max(1);
     let mut left: Vec<String> = Vec::new();
+    if night.running {
+        left.push("the night job runs: no agent step or merge starts until it ends".into());
+    }
+    let mut quiet_merges: Vec<String> = Vec::new();
     for id in cleanups {
         let slice = Some(id.as_str());
         if busy(steps, StepKind::Cleanup, false, slice) {
@@ -775,6 +837,11 @@ pub fn plan(
                 kind = StepKind::Fix;
             }
         }
+        // The night job under way, or started in this tick: no merge starts.
+        if quiet && kind == StepKind::Merge {
+            quiet_merges.push(slice.unwrap_or_default().to_string());
+            continue;
+        }
         // A slice of a specialist that starts nothing (retired, held or paused) starts no agent step; its
         // mechanical steps (a merge) go on (R-SPEC-05).
         if kind.is_agent()
@@ -812,8 +879,37 @@ pub fn plan(
                 lease_waits.push(format!("{what} of {id} waits for {w}"));
                 continue;
             }
+        } else if kind == StepKind::Proof {
+            // The night job starts with no lease it takes held, then with no agent step running (it drains them).
+            let wait = view.leases.night_waits().or_else(|| {
+                view.leases.night.iter().find_map(|t| {
+                    taken
+                        .get(t)
+                        .map(|(by, _)| format!("`{t}`, which {by} starting now takes"))
+                })
+            });
+            if let Some(w) = wait {
+                lease_waits.push(format!("the night job waits for {w}"));
+                continue;
+            }
+            let busy_agents = steps
+                .iter()
+                .filter(|s| s.kind.is_agent() && s.state == StepState::Running)
+                .count();
+            if busy_agents > 0 {
+                let n = if busy_agents == 1 {
+                    "1 agent step".to_string()
+                } else {
+                    format!("{busy_agents} agent steps")
+                };
+                lease_waits.push(format!(
+                    "the night job waits for {n} to end; no agent step starts meanwhile"
+                ));
+                continue;
+            }
         }
-        // What this step takes, once started: a proof job its items' leases, a fix step its slice's.
+        // What this step takes, once started: a proof job its items' leases, a fix step its slice's, the night job
+        // quiet and its runs' leases.
         let takes = match (kind, slice) {
             (StepKind::Proof, Some(id)) => view
                 .leases
@@ -825,6 +921,7 @@ pub fn plan(
                 .touches
                 .get(id)
                 .map(|t| (t, format!("the fix step of {id}"), false)),
+            (StepKind::Proof, None) => Some((&view.leases.night, "the night job".to_string(), true)),
             _ => None,
         };
         let take = |taken: &mut BTreeMap<String, (String, bool)>| {
@@ -856,10 +953,15 @@ pub fn plan(
         } else if kind == StepKind::Proof {
             // A job: it runs outside the tick and changes nothing the ranking reads until it ends.
             if proofs >= max_proofs {
+                if slice.is_none() {
+                    lease_waits.push("the night job waits for the proof job that runs".into());
+                }
                 continue;
             }
             proofs += 1;
             take(&mut taken);
+            // The night job keeps the machine quiet from now on: no merge after it in this tick.
+            quiet |= slice.is_none();
             out.starts.push(start);
         } else {
             out.starts.push(start);
@@ -939,6 +1041,12 @@ pub fn plan(
         ));
     }
     left.extend(lease_waits);
+    if !quiet_merges.is_empty() {
+        left.push(format!(
+            "the merge of {} waits for the night job to end",
+            few(&quiet_merges)
+        ));
+    }
     // Each specialist that starts nothing and waits on the owner is named with how to lift it; a retired one only
     // when a step of its slices was held back.
     left.extend(
@@ -1076,6 +1184,8 @@ pub struct Engine {
     version_read: Option<Option<String>>,
     /// The Claude sessions every context of this engine reads, cached ([`crate::sessions`]).
     sessions: Arc<Mutex<SessionsMemo>>,
+    /// The keep-awake holder while the night job is queued or under way (specialists §8, [`crate::awake`]).
+    awake: crate::awake::Awake,
 }
 
 impl Engine {
@@ -1101,7 +1211,20 @@ impl Engine {
             confirmed: Vec::new(),
             version_read: None,
             sessions: Arc::new(Mutex::new(SessionsMemo::default())),
+            awake: crate::awake::Awake::system(),
         }
+    }
+
+    /// The engine with `awake` as its keep-awake holder (a test's): this system's by default
+    /// ([`crate::awake::Awake::system`]).
+    pub fn with_awake(mut self, awake: crate::awake::Awake) -> Self {
+        self.awake = awake;
+        self
+    }
+
+    /// The keep-awake holder's pid while it runs.
+    pub fn awake_pid(&mut self) -> Option<u32> {
+        self.awake.pid()
     }
 
     /// The engine with `jobs` for its job steps (a launch's `[lane] setup` commands): the binary's
@@ -1215,9 +1338,19 @@ impl Engine {
         let p = ctx.project()?.clone();
         self.tend_pauses(&ctx, &p, &mut view);
         self.raise_cards(&ctx, &view);
-        let mut started = self.resume_waiting(&ctx, &p, &view);
-        started.extend(self.resume_limited(&ctx, &p, &view));
-        started.extend(self.resume_deferred(&ctx, &p, &view));
+        // The night job under way, or queued and draining (specialists §8): no agent step resumes either.
+        let night = night_state(
+            &view,
+            &files::read_steps(&self.ops),
+            self.opts.max_attempts,
+            self.started_at,
+        );
+        let mut started = Vec::new();
+        if !night.running && !night.drains {
+            started.extend(self.resume_waiting(&ctx, &p, &view));
+            started.extend(self.resume_limited(&ctx, &p, &view));
+            started.extend(self.resume_deferred(&ctx, &p, &view));
+        }
         let steps = files::read_steps(&self.ops);
         let cleanups = if view.hold.active {
             Vec::new()
@@ -1238,6 +1371,10 @@ impl Engine {
         for s in plan.starts {
             started.extend(self.execute(&ctx, &p, &view, s));
         }
+        // Keep-awake while the night job is queued or under way; best effort, a holder that fails noted once.
+        if let Some(note) = self.awake.hold(plan.awake, self.pid) {
+            eprintln!("caster-engine: {note}");
+        }
         self.write_state(&ctx)?;
         Ok(started)
     }
@@ -1248,6 +1385,8 @@ impl Engine {
     /// could not run again.
     pub fn shutdown(&mut self, reason: &str) -> Result<Vec<String>, CasterError> {
         let now = self.ctx().map_or_else(|_| Utc::now(), |c| c.now());
+        // The keep-awake request ends with the engine; the next start holds it again while a night job runs.
+        self.awake.release();
         let mut cancelled = Vec::new();
         for mut rec in files::read_steps(&self.ops)
             .into_iter()
@@ -2173,17 +2312,29 @@ impl Engine {
     /// finds the job's directory, then started; the runs go on outside the tick. Returns the step's ID.
     fn proof_step(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView, s: &Start) -> String {
         let slice = s.slice.clone().unwrap_or_default();
+        let night = s.slice.is_none();
         let mut rec = self.record_for(ctx, StepKind::Proof, s);
-        if let Some(due) = view.proof.due.get(&slice) {
+        if let Some(due) = view.proof.due.get(&slice).filter(|_| !night) {
             let mut pair = StepProof::default();
             pair.lane_head = due.lane_head.clone();
+            pair.integration = view.proof.integration.clone();
+            rec.proof = Some(pair);
+        } else if night {
+            // The night job measures the integration head itself (specialists §8).
+            let mut pair = StepProof::default();
+            pair.lane_head = view.proof.integration.clone();
             pair.integration = view.proof.integration.clone();
             rec.proof = Some(pair);
         }
         self.begin(&rec, false);
         let step = rec.step.clone();
         let mut conflicts = Vec::new();
-        let started = match crate::proof::start(ctx, p, &view.proof, &self.ops, &step, &slice, &mut conflicts) {
+        let started = if night {
+            crate::proof::start_night(ctx, p, &view.proof, &self.ops, &step)
+        } else {
+            crate::proof::start(ctx, p, &view.proof, &self.ops, &step, &slice, &mut conflicts)
+        };
+        let started = match started {
             Ok(started) => started,
             Err(e) => {
                 rec.conflicts = conflicts;

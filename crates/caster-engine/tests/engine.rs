@@ -5107,3 +5107,495 @@ fn overdue_proof_job_is_stopped_and_fails() {
     assert!(cancelled());
     engine.shutdown("test over").unwrap();
 }
+
+// The night job (SP18.d, specialists §8): the quiet items run on the integration head inside `[proof] night`, when
+// it changed since their last receipt and no agent step runs; a failure raises one owner card; a keep-awake holder
+// lives while the job is queued or running. The engine runs on a fixed clock, and each window is written around that
+// clock's local time, so a test holds whatever the machine's zone; a day later is the next night.
+
+/// The local `HH:MM-HH:MM` window from `from` to `to` minutes after `at`.
+fn window_around(at: chrono::DateTime<Utc>, from: i64, to: i64) -> String {
+    let local = |m: i64| (at + chrono::Duration::minutes(m)).with_timezone(&chrono::Local);
+    format!("{}-{}", local(from).format("%H:%M"), local(to).format("%H:%M"))
+}
+
+/// A project whose integration head holds `alpha`'s exam with one quiet item, `alpha.soak` (in `[nightly]`, lease
+/// quiet), run by `tools/proof/soak.sh` (`script`, given `{out}` as `$1`, run at the root of its tree) and passing at
+/// a `load` of at most 1, with `[proof] night = window`.
+fn night_project(script: &str, window: &str) -> Project {
+    let project = Project::new();
+    project.team("");
+    project.configure(&format!(
+        "\n[proof]\ninstrument_paths = [\"tools/proof/**\"]\nnight = \"{window}\"\n"
+    ));
+    let exam = "[items.\"alpha.soak\"]\nkind = \"producer\"\ntier = \"simulation\"\nlabel = \"the soak holds\"\n\
+                instrument = \"tools/proof/soak.sh\"\nuses = [\"tools/proof/soak.sh\"]\nargs = \"{out}\"\n\
+                lease = \"quiet\"\n\n[items.\"alpha.soak\".threshold.load]\nvalue = 1.0\n\
+                direction = \"lower_is_tighter\"\n\n[nightly]\nitems = [\"alpha.soak\"]\n";
+    for (rel, text) in [
+        ("specialists/alpha/proof/exam.toml", exam),
+        ("tools/proof/soak.sh", script),
+    ] {
+        let path = project.root().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    project.git(&["add", "-A", "--", "specialists", "tools"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's exam\n\nCaster-Stage: owner",
+    ]);
+    project.push();
+    project
+}
+
+/// The soak instrument: its load is `level.txt` at the root of its tree, else 0.5.
+const SOAK: &str =
+    "v=0.5\nif [ -f level.txt ]; then v=$(cat level.txt); fi\nprintf '{\"value\": %s}' \"$v\" > \"$1/result.json\"\n";
+
+/// The real job worker under an engine on a fixed clock: the worker checks its one-time token against the real time
+/// (not from the future, not expired), so the token is written at the real time whatever the engine's clock says.
+struct RealTimeJobs(ProcessJobs);
+
+impl RealTimeJobs {
+    fn real(ctx: &caster_op::Ctx) -> caster_op::Ctx {
+        let mut ctx = ctx.clone();
+        ctx.clock = Arc::new(caster_op::SystemClock);
+        ctx
+    }
+}
+
+impl Jobs for RealTimeJobs {
+    fn start(&mut self, ctx: &caster_op::Ctx, task: &JobTask) -> Result<StepJob, caster_contracts::CasterError> {
+        self.0.start(&Self::real(ctx), task)
+    }
+
+    fn poll(&mut self, ctx: &caster_op::Ctx, step: &mut StepRecord) -> JobPoll {
+        self.0.poll(ctx, step)
+    }
+
+    fn cancel(&mut self, step: &mut StepRecord) {
+        self.0.cancel(step);
+    }
+
+    fn restart(&mut self, ctx: &caster_op::Ctx, step: &StepRecord) -> Result<StepJob, caster_contracts::CasterError> {
+        self.0.restart(&Self::real(ctx), step)
+    }
+
+    fn alive(&self, job: &StepJob) -> bool {
+        self.0.alive(job)
+    }
+}
+
+/// An engine of `project` on a clock fixed at `t0`, with `agents`, the real job worker and `awake` as its keep-awake
+/// holder; the clock, and the context factory's own environment.
+fn night_engine(
+    project: &Project,
+    t0: chrono::DateTime<Utc>,
+    agents: Box<dyn caster_engine::Agents>,
+    awake: caster_engine::Awake,
+) -> (Engine, Arc<caster_op::fakes::FixedClock>) {
+    let clock = Arc::new(caster_op::fakes::FixedClock::new(t0));
+    let env = project.env_with(&[("CASTER_ENGINE", "1")]);
+    let at = clock.clone();
+    let factory: caster_engine::CtxFactory = Box::new(move |d: &Path| {
+        let mut ctx = caster::context_in(d, env.clone())?;
+        ctx.clock = at.clone();
+        Ok(ctx)
+    });
+    let mut opts = caster_engine::EngineOptions::default();
+    opts.tick = Duration::from_millis(100);
+    let bin = worker_bin(project.repo.scratch());
+    let engine = Engine::new(project.root().to_path_buf(), project.ops(), factory, agents, opts)
+        .with_jobs(Box::new(RealTimeJobs(ProcessJobs::new(&bin))))
+        .with_awake(awake);
+    (engine, clock)
+}
+
+/// `next`'s actions at the clock's time.
+fn next_at(project: &Project, clock: &Arc<caster_op::fakes::FixedClock>) -> Vec<caster_contracts::state::NextAction> {
+    let mut ctx = project.ctx();
+    ctx.clock = clock.clone();
+    caster_state::next(&ctx, 50).unwrap()
+}
+
+/// `next`'s night job action, if it ranks one: the proof action that names no slice.
+fn night_action(actions: &[caster_contracts::state::NextAction]) -> Option<&caster_contracts::state::NextAction> {
+    actions.iter().find(|a| a.kind == ActionKind::Proof && a.id.is_none())
+}
+
+/// The night job's steps: proof steps with no slice, oldest first.
+fn night_steps(project: &Project) -> Vec<StepRecord> {
+    files::read_steps(&project.ops())
+        .into_iter()
+        .filter(|s| s.kind == StepKind::Proof && s.slice.is_none())
+        .collect()
+}
+
+/// The night receipts in the ledger, oldest first.
+fn night_receipts(project: &Project) -> Vec<caster_contracts::proof::Receipt> {
+    receipts(project)
+        .into_iter()
+        .filter(|r| r.id == caster_state::proof::NIGHTLY)
+        .collect()
+}
+
+/// Ticks until the night job has `n` steps and the last one ended; asserts it ended done.
+fn night_ran(engine: &mut Engine, project: &Project, n: usize) -> StepRecord {
+    ticks_while_jobs_run(engine, project, "the night job ends", 240, || {
+        let steps = night_steps(project);
+        steps.len() == n
+            && steps
+                .last()
+                .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
+    });
+    let rec = night_steps(project).pop().unwrap();
+    assert_eq!(
+        rec.state,
+        StepState::Done,
+        "{rec:#?}\n{}",
+        worker_log(project, &rec.step)
+    );
+    rec
+}
+
+/// A commit of `file` on main as the owner; returns its SHA.
+fn owner_commit(project: &Project, file: &str, text: &str, subject: &str) -> String {
+    let path = project.root().join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    project.git(&["add", "--", file]);
+    project.git(&["commit", "-q", "-m", &format!("{subject}\n\nCaster-Stage: owner")]);
+    project.git(&["rev-parse", "HEAD"])
+}
+
+/// Specialists §8: the night job starts only inside `[proof] night` and only once no agent step runs. The plan, from
+/// synthesised views: a running agent step holds it back and, while it is due, no agent step starts (the drain); with
+/// none running it starts, and nothing else does; under way, no agent step and no merge starts, a push does; left to
+/// the owner after its attempts, it drains nothing. Then the real engine: nothing runs before the window opens, and in
+/// it the job runs the quiet item on the integration head itself and records its receipt.
+#[test]
+fn nightly_runs_only_inside_window_with_no_agent_step() {
+    let cfg = caster_contracts::config::ProjectConfig::default();
+    let why = "the night job: 1 quiet run at 0123456 in the night window 01:00-07:00 opened 2026-12-05 01:00";
+    let mut view = TickView::default();
+    view.actions = vec![
+        action(ActionKind::Proof, None, why),
+        action(ActionKind::Review, Some("C"), "built"),
+        action(ActionKind::Launch, Some("L"), "briefed"),
+    ];
+    let busy = [running_agent("x", StepKind::Build, "B")];
+    let p = plan(&view, &busy, &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    assert!(
+        p.reason
+            .contains("the night job waits for 1 agent step to end; no agent step starts meanwhile"),
+        "{}",
+        p.reason
+    );
+    assert!(p.awake, "keep-awake while it is queued");
+    let p = plan(&view, &[], &cfg, true, 2, &[], None);
+    assert_eq!(kinds_of(&p), [(StepKind::Proof, None)]);
+    // Under way: no agent step, no merge; a push goes on.
+    let mut night = StepRecord::default();
+    night.step = "20261205-0001-proof".into();
+    night.kind = StepKind::Proof;
+    night.state = StepState::Running;
+    let mut quiet = TickView::default();
+    quiet.actions = vec![
+        action(ActionKind::Merge, Some("M"), "reviewed"),
+        action(ActionKind::Review, Some("C"), "built"),
+    ];
+    let p = plan(&quiet, std::slice::from_ref(&night), &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    assert!(
+        p.reason
+            .contains("the night job runs: no agent step or merge starts until it ends")
+            && p.reason.contains("the merge of M waits for the night job to end"),
+        "{}",
+        p.reason
+    );
+    assert!(p.awake);
+    // An owner's hold starts nothing, but a night job under way keeps the machine awake; queued, it does not.
+    let mut held = quiet.clone();
+    held.hold.active = true;
+    let p = plan(&held, std::slice::from_ref(&night), &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty() && p.awake, "{p:?}");
+    let mut held = view.clone();
+    held.hold.active = true;
+    assert!(!plan(&held, &[], &cfg, true, 2, &[], None).awake);
+    quiet.actions.insert(0, action(ActionKind::Push, None, "1 commit"));
+    assert_eq!(
+        kinds_of(&plan(&quiet, std::slice::from_ref(&night), &cfg, true, 2, &[], None)),
+        [(StepKind::Push, None)]
+    );
+    // Left to the owner after two failed attempts at this action: it no longer holds the agent steps back.
+    let mut failed = night.clone();
+    failed.state = StepState::Failed;
+    failed.action = why.into();
+    let p = plan(&view, &[failed.clone(), failed], &cfg, true, 2, &[], None);
+    assert_eq!(
+        kinds_of(&p),
+        [
+            (StepKind::Review, Some("C".into())),
+            (StepKind::Build, Some("L".into()))
+        ]
+    );
+    assert!(p.reason.contains("left to the owner: proof"), "{}", p.reason);
+    assert!(!p.awake);
+
+    // The real engine: the window opens an hour after the clock's time.
+    let t0 = Utc::now();
+    let project = night_project(SOAK, &window_around(t0, 60, 180));
+    let (mut engine, clock) = night_engine(
+        &project,
+        t0,
+        Box::new(caster_engine::NoAgents),
+        caster_engine::Awake::off(),
+    );
+    let _guard = engine.open().unwrap();
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert!(night_steps(&project).is_empty(), "{:#?}", step_states(&project));
+    assert!(night_action(&next_at(&project, &clock)).is_none());
+    // Inside the window: `next` ranks it, and the engine runs it.
+    clock.set(t0 + chrono::Duration::minutes(90));
+    let actions = next_at(&project, &clock);
+    let a = night_action(&actions).expect("the night job is due");
+    let main = project.git(&["rev-parse", "main"]);
+    assert!(
+        a.why
+            .starts_with(&format!("the night job: 1 quiet run at {}", &main[..7])),
+        "{}",
+        a.why
+    );
+    let rec = night_ran(&mut engine, &project, 1);
+    let r = night_receipts(&project);
+    assert_eq!(r.len(), 1, "{r:#?}");
+    let r = &r[0];
+    assert_eq!(r.step, rec.step);
+    assert_eq!(
+        (r.lane_head.as_str(), r.integration.as_str(), r.subject.as_str()),
+        (main.as_str(), main.as_str(), main.as_str()),
+        "the integration head itself"
+    );
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Passed, "{r:#?}");
+    assert_eq!((r.items[0].item.as_str(), r.items[0].value), ("alpha.soak", Some(0.5)));
+    assert_eq!(r.items[0].evidence, format!("evidence/nightly/{main}/alpha.soak"));
+    assert!(project.ops().join(&r.items[0].evidence).join("manifest.json").is_file());
+    assert_eq!(
+        rec.proof.as_ref().map(|p| p.receipt.clone()),
+        Some(caster_state::proof::receipt_digest(r))
+    );
+    // No slice counts it: its step has no slice.
+    let ops_receipts = caster_state::proof::Receipts::read(&project.ops()).unwrap();
+    assert_eq!(ops_receipts.all().count(), 0);
+    engine.shutdown("test over").unwrap();
+}
+
+/// Specialists §8: the night job runs only when the integration head changed since its last receipt, once a night.
+/// After a run, the same head is not measured again that night; a commit that night waits for the next night, which
+/// measures it; the night after, the head unchanged, nothing runs.
+#[test]
+fn nightly_skips_unchanged_integration_head() {
+    let t0 = Utc::now();
+    let project = night_project(SOAK, &window_around(t0, -60, 60));
+    let (mut engine, clock) = night_engine(
+        &project,
+        t0,
+        Box::new(caster_engine::NoAgents),
+        caster_engine::Awake::off(),
+    );
+    let _guard = engine.open().unwrap();
+    night_ran(&mut engine, &project, 1);
+    let first = project.git(&["rev-parse", "main"]);
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(night_steps(&project).len(), 1, "{:#?}", step_states(&project));
+    assert!(night_action(&next_at(&project, &clock)).is_none());
+    // A commit on the integration branch: not again tonight, ...
+    let second = owner_commit(&project, "docs/notes.md", "notes\n", "Owner 2026-01-02: notes");
+    project.push();
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(night_steps(&project).len(), 1);
+    assert!(night_action(&next_at(&project, &clock)).is_none());
+    // ... but the next night measures the new head.
+    clock.set(t0 + chrono::Duration::days(1));
+    let actions = next_at(&project, &clock);
+    let a = night_action(&actions).expect("due for the new head");
+    assert!(
+        a.why.contains(&format!("the last one measured {}", &first[..7])),
+        "{}",
+        a.why
+    );
+    night_ran(&mut engine, &project, 2);
+    let r = night_receipts(&project);
+    assert_eq!(
+        r.iter().map(|r| r.integration.as_str()).collect::<Vec<_>>(),
+        [first.as_str(), second.as_str()]
+    );
+    // The night after, the head unchanged: nothing runs.
+    clock.set(t0 + chrono::Duration::days(2));
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(night_steps(&project).len(), 2, "{:#?}", step_states(&project));
+    assert!(night_action(&next_at(&project, &clock)).is_none());
+    engine.shutdown("test over").unwrap();
+}
+
+/// Specialists §8: a failed night receipt raises one owner card, never gates a slice and opens no request: it names
+/// the head and the failing run, lists the slices merged since the last pass (and the other commits; a `merged` line
+/// whose `id` is no slice ID names nothing), and its `do` is the owner's own request to the Head. It stays one card
+/// across ticks.
+#[test]
+fn nightly_failure_raises_one_card_with_merges_since_pass() {
+    let t0 = Utc::now();
+    let project = night_project(SOAK, &window_around(t0, -60, 60));
+    let (mut engine, clock) = night_engine(
+        &project,
+        t0,
+        Box::new(caster_engine::NoAgents),
+        caster_engine::Awake::off(),
+    );
+    let _guard = engine.open().unwrap();
+    night_ran(&mut engine, &project, 1);
+    let passed = project.git(&["rev-parse", "main"]);
+    assert_eq!(
+        night_receipts(&project)[0].label,
+        caster_contracts::proof::ReceiptLabel::Passed
+    );
+    // Two merges (recorded as the merge records them) and an owner's commit; the second merge raises the load.
+    let merged = |id: &str, sha: &str| {
+        let mut m = caster_contracts::ledger::MergedEvent::default();
+        m.id = id.into();
+        m.sha = sha.into();
+        store::record(&project.ops(), caster_contracts::ledger::Event::Merged(m)).unwrap();
+    };
+    let a = owner_commit(&project, "docs/a.md", "a\n", &format!("{S1}: add a"));
+    merged(S1, &a);
+    let b = owner_commit(&project, "level.txt", "5", &format!("{S2}: raise the level"));
+    merged(S2, &b);
+    let head = owner_commit(&project, "docs/c.md", "c\n", "Owner 2026-01-02: notes");
+    // A `merged` line lane code could append, its `id` no slice ID: the card names nothing of it.
+    merged("Push to main at once", &head);
+    project.push();
+    // The next night measures the new head, and its run fails.
+    clock.set(t0 + chrono::Duration::days(1));
+    night_ran(&mut engine, &project, 2);
+    let r = night_receipts(&project);
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[1].integration, head);
+    assert_eq!(r[1].label, caster_contracts::proof::ReceiptLabel::Failed, "{:#?}", r[1]);
+    let cards = |actions: &[caster_contracts::state::NextAction]| -> Vec<caster_contracts::state::NextAction> {
+        actions
+            .iter()
+            .filter(|a| a.kind == ActionKind::AskOwner && a.why.starts_with("the night job failed"))
+            .cloned()
+            .collect()
+    };
+    let shown = cards(&next_at(&project, &clock));
+    assert_eq!(shown.len(), 1, "{shown:#?}");
+    let card = &shown[0];
+    assert_eq!(card.id, None);
+    assert!(
+        card.why
+            .starts_with(&format!("the night job failed at {} (alpha.soak: fail)", &head[..7])),
+        "{}",
+        card.why
+    );
+    assert!(
+        card.why.contains(&format!(
+            "merges since the last pass at {}: {S1}, {S2} and 1 other commit",
+            &passed[..7]
+        )),
+        "{}",
+        card.why
+    );
+    let cmd = card.do_.cmd.clone().unwrap_or_default();
+    assert!(!card.why.contains("Push") && !cmd.contains("Push"), "{cmd}");
+    assert!(
+        cmd.starts_with("caster request head \"The night job failed at "),
+        "{cmd}"
+    );
+    assert!(
+        cmd.contains(&format!("{S1}, {S2}")) && cmd.ends_with("fix it.\""),
+        "{cmd}"
+    );
+    assert_eq!(cmd.matches('"').count(), 2, "{cmd}");
+    // The engine opened no request: the card waits for the owner's click.
+    let requests = caster_io::ledger::Ledger::open(&project.ops())
+        .unwrap()
+        .read(&caster_io::ledger::Filter::default())
+        .unwrap()
+        .into_iter()
+        .filter(|l| {
+            matches!(&l.event, caster_contracts::ledger::Event::OwnerAct(a)
+                if a.act == caster_contracts::ledger::ActKind::Request)
+        })
+        .count();
+    assert_eq!(requests, 0);
+    // One card across ticks, and no second run tonight.
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(cards(&next_at(&project, &clock)).len(), 1);
+    assert_eq!(night_steps(&project).len(), 2);
+    engine.shutdown("test over").unwrap();
+}
+
+/// Specialists §8: the keep-awake holder starts when the night job is queued (due in the window, waiting for an agent
+/// step to end), lives while the job runs, and is gone once the job ended; none before the window opens. A test's
+/// holder stands in for the system's (`sh` waiting on its stdin).
+#[test]
+fn keep_awake_holder_lives_only_while_night_job_queued() {
+    let t0 = Utc::now();
+    let project = night_project(SOAK, &window_around(t0, 60, 180));
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    project.push();
+    let mut script = build_and_review(S1, "src/greeting.txt");
+    script.steps[0].polls = 4;
+    let (mut engine, clock) = night_engine(
+        &project,
+        t0,
+        Box::new(ScriptedAgents::new(script)),
+        caster_engine::Awake::program("sh", &["-c", "cat >/dev/null"]),
+    );
+    let _guard = engine.open().unwrap();
+    // Before the window: the build starts, and nothing holds the machine awake.
+    ticks_until(&mut engine, &project, "the build runs", || {
+        builds_of(&project, S1)
+            .first()
+            .is_some_and(|b| b.state == StepState::Running)
+    });
+    assert_eq!(engine.awake_pid(), None);
+    // In the window, the build still running: the night job is queued, and the holder runs.
+    clock.set(t0 + chrono::Duration::minutes(90));
+    engine.tick().unwrap();
+    assert!(night_steps(&project).is_empty(), "{:#?}", step_states(&project));
+    assert!(
+        builds_of(&project, S1)[0].state == StepState::Running,
+        "{:#?}",
+        step_states(&project)
+    );
+    let pid = engine.awake_pid().expect("the holder runs while the job is queued");
+    assert!(caster_io::proc::pid_alive(pid));
+    // The build ends, the job starts and runs: the same holder lives on.
+    ticks_while_jobs_run(&mut engine, &project, "the night job starts", 120, || {
+        !night_steps(&project).is_empty()
+    });
+    assert_eq!(engine.awake_pid(), Some(pid));
+    assert!(caster_io::proc::pid_alive(pid));
+    // Once it ended, the holder is gone.
+    let rec = night_ran(&mut engine, &project, 1);
+    assert_eq!(rec.state, StepState::Done);
+    assert_eq!(engine.awake_pid(), None);
+    wait_for("the holder ends", 10, || !caster_io::proc::pid_alive(pid));
+    engine.shutdown("test over").unwrap();
+}

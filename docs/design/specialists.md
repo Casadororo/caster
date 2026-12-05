@@ -1239,6 +1239,30 @@ known-bads from escapes, the Allow card's table, the table in `caster proof show
   with no agent step running. A failure raises one card listing the merges since the last pass and opens a Head
   request. The engine holds a keep-awake request while a night job is queued (`DEP caster-engine keepawake`); the
   owner keeps OS updates out of the night window.
+
+  As built (SP18.d): the night job is a proof step with no slice (`caster_engine::proof::start_night`), its receipt a
+  `proof.ran` line with the reserved `id` `nightly` that measures the integration head itself (lane head, integration
+  head and subject the same commit), its evidence under `@ops/evidence/nightly/<head>/`; it counts only with its done
+  step that has no slice (`caster_state::proof::night_runs`), and no slice's reader ever counts it. It runs every
+  quiet item (`[nightly]`, or `lease = "quiet"`) of the usable exams at the integration head, with the scenes an
+  affected item would run and the sources its judges read (`caster_core::proof::select_nightly`). `[proof] night` is
+  read at the integration head as local wall-clock time (`NightWindow`): a start the clock skips opens the window at
+  the jump, and the hour a clock repeats is the same window. `next` ranks the job first among the proofs while it is
+  due: the window open, a quiet item at the head, the newest night receipt of another head (or none), and none
+  recorded since the window opened (one run a night: a failed attempt with no receipt is tried again, up to
+  `max_attempts`). Due with its leases free (`@machine/quiet` and its runs'), it drains: the engine starts no new
+  agent step and resumes none, and it starts once no agent step runs and the proof job slot is free; under way, no
+  agent step and no merge starts (a merge's gate is the load a quiet item must not measure), a push, a cleanup and
+  a plan's slices go on. A failed newest night receipt shows one owner card in `next` naming the head, the failing
+  runs and the slices whose `merged` commits lie since the last passing night receipt's head (or the first night
+  receipt's, when none passed), only `merged` lines whose `id` is a slice ID of the project's grammar; its `do` is the
+  owner's own `caster request head "..."`, plain words only: the engine opens no request. The keep-awake holder
+  (`caster_engine::awake`) is a child process with no window and its stdin a pipe, while the job is under way (an
+  owner's hold too) or queued with no hold: Windows `powershell -NoProfile -NonInteractive -EncodedCommand` with a
+  fixed script that calls `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` through `Add-Type` and waits
+  on stdin; macOS `caffeinate -i -w <engine pid>`; Linux `systemd-inhibit --what=idle:sleep --mode=block cat`. A
+  release closes its stdin and kills its tree if it has not ended; the engine's stop releases it too. One that cannot
+  start or ends on its own is noted once in the engine's log, and none is tried again in that run.
 - **"Libera a máquina."** A one-click owner act (`machine`) lets queued display or quiet work run now: "<nome> precisa
   da tela por ~6 min. Liberar agora?"
 - **No idle probe.** `GetLastInputInfo` would need `unsafe`, which the workspace forbids (`Cargo.toml:13-14`); the night

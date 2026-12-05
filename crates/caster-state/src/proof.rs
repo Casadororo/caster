@@ -45,7 +45,7 @@ use crate::paths::{git_env, integration_dir};
 use crate::{SliceState, derive::sha7};
 use caster_contracts::config::{ProjectConfig, ProofSection};
 use caster_contracts::ledger::{Event, LedgerLine};
-use caster_contracts::proof::{EvidenceManifest, Exam};
+use caster_contracts::proof::{EvidenceManifest, Exam, ItemResult, Receipt, ReceiptLabel};
 use caster_contracts::state::{EvidenceFileOutput, Flag, ProofShow, ProofShowItem, ProofShowReceipt, Stage};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{Project, is_specialist_id};
@@ -56,7 +56,7 @@ use std::collections::BTreeMap;
 
 pub use caster_core::proof::{
     INSTRUMENT_EXTENSIONS, ProofLine, Reason, RefusedLine, SelectedRun, Selection, Unusable, kill_table_dir, meets,
-    select, threshold_value, threshold_words,
+    select, select_nightly, threshold_value, threshold_words,
 };
 
 /// The directory of every specialist at the root of a project.
@@ -147,6 +147,9 @@ pub struct ProofView {
     /// The machine leases the exams name at each other integration head a proof job under way measures, by that head
     /// ([`leases_at`]): what such a job may hold once the integration head moved (specialists §8).
     pub leases_at: BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// The night job (specialists §8, [`Night`]): its window, whether it is due, what it runs, and the card of a
+    /// failure.
+    pub night: Night,
 }
 
 impl ProofView {
@@ -180,6 +183,303 @@ impl ProofView {
             sha7(&self.integration)
         ))
     }
+
+    /// The `why` of the night job's proof action, while it is due ([`Night::due`]): the integration head, the runs and
+    /// the window's opening, so a new head or a new night is a new action whose attempts count afresh.
+    pub fn night_why(&self) -> Option<String> {
+        let n = &self.night;
+        let opened = n.opened.filter(|_| n.due)?;
+        let runs = n.selection.runs.len();
+        let last = match &n.last {
+            Some(r) => format!("the last one measured {}", sha7(&r.integration)),
+            None => "none recorded yet".to_string(),
+        };
+        Some(format!(
+            "the night job: {runs} quiet {} at {} in the night window {} opened {}; {last}",
+            if runs == 1 { "run" } else { "runs" },
+            sha7(&self.integration),
+            n.window,
+            opened.format("%Y-%m-%d %H:%M")
+        ))
+    }
+}
+
+// ───────────────────────────── the night job (specialists §8)
+
+/// The `id` of a night receipt (`proof.ran`) and the directory of its evidence (`@ops/evidence/nightly/<head>/`): no
+/// slice's. A night receipt counts only with its done proof step that has no slice ([`night_runs`]), and a slice's
+/// receipts only with a step of that slice (`Receipts::index`), so neither reader ever counts the other's.
+pub const NIGHTLY: &str = "nightly";
+
+/// `[proof] night`: a window of the owner's local wall-clock time, `HH:MM-HH:MM`, across midnight when its end is not
+/// after its start. Read in wall-clock time, a daylight-saving change moves it with the clock: a window opens at the
+/// first local time at or after its start (a start the clock skips opens at the jump), and the hour a clock repeats
+/// stays in the same window ([`NightWindow::opened`] gives both passes the same opening).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NightWindow {
+    pub start: chrono::NaiveTime,
+    pub end: chrono::NaiveTime,
+}
+
+impl NightWindow {
+    /// Reads `[proof] night`: `None` for `""` (no night); `HH:MM-HH:MM` with two different times, two digits each,
+    /// else why not.
+    pub fn parse(text: &str) -> Result<Option<Self>, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let bad = || format!("[proof] night = {text:?} does not read: write HH:MM-HH:MM in local time, or \"\"");
+        let time = |t: &str| {
+            let t = t.trim();
+            let shaped = t.len() == 5 && t.as_bytes()[2] == b':' && t.bytes().filter(u8::is_ascii_digit).count() == 4;
+            shaped
+                .then(|| chrono::NaiveTime::parse_from_str(t, "%H:%M").ok())
+                .flatten()
+        };
+        let (a, b) = text.split_once('-').ok_or_else(bad)?;
+        let (Some(start), Some(end)) = (time(a), time(b)) else {
+            return Err(bad());
+        };
+        if start == end {
+            return Err(format!(
+                "[proof] night = {text:?} is an empty window: its start and end are the same"
+            ));
+        }
+        Ok(Some(Self { start, end }))
+    }
+
+    /// When the window that holds the local time `local` opened, as a local time: the start on `local`'s date, or on
+    /// the day before for the part of a window across midnight after it; `None` outside the window.
+    pub fn opened(&self, local: chrono::NaiveDateTime) -> Option<chrono::NaiveDateTime> {
+        let t = local.time();
+        let day = local.date();
+        if self.start < self.end {
+            (self.start <= t && t < self.end).then(|| day.and_time(self.start))
+        } else if t >= self.start {
+            Some(day.and_time(self.start))
+        } else if t < self.end {
+            day.pred_opt().map(|d| d.and_time(self.start))
+        } else {
+            None
+        }
+    }
+}
+
+/// The local wall-clock time of `at` on this machine: the night window's clock (the owner's).
+pub fn local_time(at: chrono::DateTime<chrono::Utc>) -> chrono::NaiveDateTime {
+    at.with_timezone(&chrono::Local).naive_local()
+}
+
+/// One night receipt that counts, with when its proof step started.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct NightRun {
+    pub receipt: caster_contracts::proof::Receipt,
+    pub started: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The night receipts that count, oldest first: each `proof.ran` line whose `id` is [`NIGHTLY`] and whose `step`
+/// names a done proof step record with no slice that measured the line's integration head (its lane head, its
+/// integration head and its subject the same commit) and holds the line's digest. Lane code can append a line (§7.9):
+/// one under a real step's name with other content counts for nothing, as a slice's receipt.
+pub fn night_runs(ledger: &[LedgerLine], steps: &[caster_contracts::engine::StepRecord]) -> Vec<NightRun> {
+    use caster_contracts::engine::{StepKind, StepState};
+    let done: BTreeMap<&str, &caster_contracts::engine::StepRecord> = steps
+        .iter()
+        .filter(|s| s.kind == StepKind::Proof && s.state == StepState::Done && s.slice.is_none())
+        .map(|s| (s.step.as_str(), s))
+        .collect();
+    ledger
+        .iter()
+        .filter_map(|line| {
+            let Event::ProofRan(r) = &line.event else {
+                return None;
+            };
+            let s = done.get(r.step.as_str()).filter(|_| r.id == NIGHTLY)?;
+            let p = s.proof.as_ref()?;
+            let backed = !r.integration.is_empty()
+                && r.lane_head == r.integration
+                && r.subject == r.integration
+                && p.integration == r.integration
+                && p.lane_head == r.lane_head
+                && !p.receipt.is_empty()
+                && p.receipt == receipt_digest(r);
+            backed.then(|| NightRun {
+                receipt: r.clone(),
+                started: s.started_at,
+            })
+        })
+        .collect()
+}
+
+/// Whether a step is the night job, under way.
+pub(crate) fn night_under_way(s: &caster_contracts::engine::StepRecord) -> bool {
+    s.kind == caster_contracts::engine::StepKind::Proof && s.slice.is_none() && crate::next::under_way(s)
+}
+
+/// The night job as `next` and the engine read it (specialists §8).
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Night {
+    /// `[proof] night` as committed at the integration head, trimmed.
+    pub window: String,
+    /// Why it does not read, else empty: no night job runs.
+    pub problem: String,
+    /// When the window open now opened, in local wall-clock time; `None` outside it, or with no window.
+    pub opened: Option<chrono::NaiveDateTime>,
+    /// What the job runs at the integration head ([`select_nightly`] over the usable exams there): read only while
+    /// the window is open, or while it does not read.
+    pub selection: Selection,
+    /// The job is due: the window is open, an exam at the integration head names a quiet item, the newest night
+    /// receipt that counts measured another integration head (or there is none), and no night receipt counts from a
+    /// step started since the window opened (one run a night; a step that failed with no receipt is tried again).
+    pub due: bool,
+    /// The newest night receipt that counts.
+    pub last: Option<caster_contracts::proof::Receipt>,
+    /// The newest night receipt failed: the owner's card ([`NightFailure`]).
+    pub failed: Option<NightFailure>,
+}
+
+/// The card of a failed night receipt: what failed where, and the merges since the last pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NightFailure {
+    /// The integration head the failing receipt measured, a full SHA.
+    pub head: String,
+    /// Each run that did not pass: `<item>[ <key>=<value>]: <result>`.
+    pub failing: Vec<String>,
+    /// The integration head of the newest night receipt that passed; `None` when none did.
+    pub passed_at: Option<String>,
+    /// The slices merged since (their `merged` commits in `<passed_at>..<head>`, or since the first night receipt's
+    /// head when none passed), in ledger order: only the `merged` lines whose `id` is a slice ID of the project's
+    /// grammar, so a line lane code appended names no free text in the owner's request.
+    pub merges: Vec<String>,
+    /// The other commits in that range.
+    pub others: usize,
+    /// Why the range cannot be read, else empty.
+    pub error: String,
+}
+
+/// Whether `[proof] night` reads and its window holds `local`.
+fn night_open(window: &str, local: chrono::NaiveDateTime) -> bool {
+    NightWindow::parse(window)
+        .ok()
+        .flatten()
+        .is_some_and(|w| w.opened(local).is_some())
+}
+
+/// Whether the night job is due (pure, [`Night::due`]): the window opened at `opened`, the integration head `head`,
+/// and the night receipts that count, oldest first, each with its step's local start.
+pub fn night_due(
+    opened: Option<chrono::NaiveDateTime>,
+    head: &str,
+    runs: &[(String, Option<chrono::NaiveDateTime>)],
+) -> bool {
+    let Some(opened) = opened else {
+        return false;
+    };
+    let moved = runs.last().is_none_or(|(at, _)| at != head);
+    let ran_tonight = runs.iter().any(|(_, started)| started.is_some_and(|s| s >= opened));
+    moved && !ran_tonight
+}
+
+/// The night part of the view ([`Night`]), at the integration head `v.integration` with `v`'s `[proof]`, exams and
+/// unusable exams, read at the local time `local`; `ids` reads the slice IDs of the failure card's merges.
+fn night(
+    git: &Git,
+    e: &Evidence,
+    v: &ProofView,
+    runs: &[NightRun],
+    local: chrono::NaiveDateTime,
+    ids: &caster_core::ids::IdGrammar,
+) -> Night {
+    let mut n = Night {
+        window: v.proof.night.trim().to_string(),
+        ..Night::default()
+    };
+    let window = NightWindow::parse(&n.window).unwrap_or_else(|why| {
+        n.problem = why;
+        None
+    });
+    n.opened = window.and_then(|w| w.opened(local));
+    // Read while the window is open, and while it does not read (its card names the quiet items it keeps idle).
+    if n.opened.is_some() || !n.problem.is_empty() {
+        // An exam that cannot be used runs no item at night either.
+        let usable: BTreeMap<String, Exam> = v
+            .exams
+            .iter()
+            .filter(|(id, _)| !v.invalid.contains_key(*id))
+            .map(|(id, x)| (id.clone(), x.clone()))
+            .collect();
+        n.selection = select_nightly(&usable);
+    }
+    let times: Vec<(String, Option<chrono::NaiveDateTime>)> = runs
+        .iter()
+        .map(|r| (r.receipt.integration.clone(), r.started.map(local_time)))
+        .collect();
+    n.due = !n.selection.is_empty() && night_due(n.opened, &v.integration, &times);
+    n.last = runs.last().map(|r| r.receipt.clone());
+    if let Some(r) = runs.last().filter(|r| r.receipt.label == ReceiptLabel::Failed) {
+        n.failed = Some(night_failure(git, e, runs, &r.receipt, ids));
+    }
+    n
+}
+
+/// The card of the failing night receipt `failed` ([`NightFailure`]).
+fn night_failure(
+    git: &Git,
+    e: &Evidence,
+    runs: &[NightRun],
+    failed: &Receipt,
+    ids: &caster_core::ids::IdGrammar,
+) -> NightFailure {
+    let mut f = NightFailure {
+        head: failed.integration.clone(),
+        failing: failed
+            .items
+            .iter()
+            .filter(|i| i.result != ItemResult::Pass)
+            .map(|i| {
+                let args: String = i.args.iter().map(|(k, v)| format!(" {k}={v}")).collect();
+                format!("{}{args}: {}", i.item, i.result.as_str())
+            })
+            .collect(),
+        passed_at: runs
+            .iter()
+            .rev()
+            .find(|r| r.receipt.label == ReceiptLabel::Passed)
+            .map(|r| r.receipt.integration.clone()),
+        ..NightFailure::default()
+    };
+    // Since the last pass, else since the first night run: never the whole history, read on every view.
+    let base = f
+        .passed_at
+        .clone()
+        .or_else(|| runs.first().map(|r| r.receipt.integration.clone()))
+        .unwrap_or_else(|| f.head.clone());
+    if base == f.head {
+        return f;
+    }
+    match git.log(&format!("{base}..{}", f.head), None, None) {
+        Ok(commits) => {
+            let shas: std::collections::BTreeSet<&str> = commits.iter().map(|c| c.sha.as_str()).collect();
+            let mut merged: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            for line in &e.ledger {
+                if let Event::Merged(m) = &line.event
+                    && ids.is_id(&m.id)
+                    && shas.contains(m.sha.as_str())
+                    && merged.insert(m.sha.as_str())
+                    && !f.merges.contains(&m.id)
+                {
+                    f.merges.push(m.id.clone());
+                }
+            }
+            f.others = shas.len().saturating_sub(merged.len());
+        }
+        Err(err) => f.error = format!("{}: {}", err.code.as_str(), err.message),
+    }
+    f
 }
 
 /// The usable exams at `rev`, by specialist ID: the rules of `caster_flow::exam::exam_at` (SP10.c), which this
@@ -400,13 +700,23 @@ fn candidate(s: &SliceState) -> bool {
 /// the reason ([`Due::error`]), never not due. A slice whose work an exam at the integration head that cannot be used
 /// guards is held ([`ProofView::held`]), never due: its items cannot run, and the merge refuses it (`EXAM_INVALID`).
 /// A slice that changes exam data with no kill table for its lane head is due for the table ([`Due::kill`]), even
-/// when nothing is selected or no exam is at the integration head yet (a specialist's first exam).
+/// when nothing is selected or no exam is at the integration head yet (a specialist's first exam). The night job
+/// ([`Night`], specialists §8) is read too, in this machine's local time: the integration head is read when a slice
+/// may need a proof, when the window is open by the working config, when a night job is under way, or when the
+/// newest night receipt failed (its card).
 pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Receipts) -> ProofView {
     let mut v = ProofView::default();
     let Ok(p) = ctx.project() else {
         return v;
     };
-    if e.integration.head.is_empty() || !slices.iter().any(candidate) {
+    let local = local_time(ctx.now());
+    let runs = night_runs(&e.ledger, &e.steps);
+    let night_wanted = night_open(&p.config.proof.night, local)
+        || NightWindow::parse(&p.config.proof.night).is_err()
+        || e.steps.iter().any(night_under_way)
+        || runs.last().is_some_and(|r| r.receipt.label == ReceiptLabel::Failed);
+    let candidates = slices.iter().any(candidate);
+    if e.integration.head.is_empty() || !(candidates || night_wanted) {
         return v;
     }
     let Ok(git) = Git::open_with(&integration_dir(p), git_env(&ctx.env)) else {
@@ -415,9 +725,17 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
     let Ok(head) = git.rev_parse(&format!("refs/heads/{}", p.config.git.integration_branch)) else {
         return v;
     };
+    let ids = caster_core::ids::IdGrammar::from_cfg(&p.config.ids).unwrap_or_default();
     let read = match exams_read_at(&git, &head) {
-        // No exam and no specialist: nothing selects, and no slice can bring exam data the merge would take.
-        Ok(x) if x.is_empty() && p.config.specialists.is_empty() => return v,
+        // No exam and no specialist: nothing selects, and no slice can bring exam data the merge would take; a night
+        // receipt's card may still stand.
+        Ok(x) if x.is_empty() && p.config.specialists.is_empty() => {
+            if !runs.is_empty() {
+                v.integration = head;
+                v.night = night(&git, e, &v, &runs, local, &ids);
+            }
+            return v;
+        }
         Ok(x) => Ok(x),
         Err(e) => Err(format!("{}: {}", e.code.as_str(), e.message)),
     };
@@ -509,6 +827,7 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
     v.integration = head;
     v.proof = cfg.proof.clone();
     v.exams = exams.unwrap_or_default();
+    v.night = night(&git, e, &v, &runs, local, &ids);
     v
 }
 
@@ -887,6 +1206,142 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+
+    fn at(d: (i32, u32, u32), h: u32, m: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(d.0, d.1, d.2)
+            .and_then(|d| d.and_hms_opt(h, m, 0))
+            .expect("a date")
+    }
+
+    fn window(text: &str) -> NightWindow {
+        NightWindow::parse(text).expect("reads").expect("a window")
+    }
+
+    #[test]
+    fn night_window_reads_hh_mm_and_refuses_the_rest() {
+        assert_eq!(NightWindow::parse(""), Ok(None));
+        assert_eq!(NightWindow::parse("  "), Ok(None));
+        let w = window("01:00-07:00");
+        assert_eq!(
+            (w.start, w.end),
+            (
+                NaiveTime::from_hms_opt(1, 0, 0).expect("t"),
+                NaiveTime::from_hms_opt(7, 0, 0).expect("t")
+            )
+        );
+        assert_eq!(window(" 23:30 - 05:00 "), window("23:30-05:00"));
+        for bad in [
+            "1:00-07:00",
+            "01:00",
+            "01:00-07",
+            "25:00-07:00",
+            "01:60-07:00",
+            "01h00-07h00",
+            "night",
+        ] {
+            let e = NightWindow::parse(bad).expect_err(bad);
+            assert!(e.contains("HH:MM-HH:MM"), "{bad}: {e}");
+        }
+        let e = NightWindow::parse("02:00-02:00").expect_err("empty");
+        assert!(e.contains("empty window"), "{e}");
+    }
+
+    #[test]
+    fn night_window_opens_across_midnight() {
+        let d = (2026, 12, 5);
+        let w = window("23:00-02:00");
+        assert_eq!(w.opened(at(d, 22, 59)), None);
+        assert_eq!(w.opened(at(d, 23, 0)), Some(at(d, 23, 0)));
+        assert_eq!(w.opened(at(d, 23, 59)), Some(at(d, 23, 0)));
+        // After midnight the window is still the one that opened the day before.
+        assert_eq!(w.opened(at((2026, 12, 6), 1, 59)), Some(at(d, 23, 0)));
+        assert_eq!(w.opened(at((2026, 12, 6), 2, 0)), None);
+        let w = window("01:00-07:00");
+        assert_eq!(w.opened(at(d, 0, 59)), None);
+        assert_eq!(w.opened(at(d, 1, 0)), Some(at(d, 1, 0)));
+        assert_eq!(w.opened(at(d, 6, 59)), Some(at(d, 1, 0)));
+        assert_eq!(w.opened(at(d, 7, 0)), None);
+    }
+
+    /// The local wall clock, minute by minute, of a zone whose offset from UTC goes from `before` to `after` hours at
+    /// `switch` (UTC): what a daylight-saving change shows the window.
+    fn wall(from: NaiveDateTime, minutes: i64, switch: NaiveDateTime, before: i64, after: i64) -> Vec<NaiveDateTime> {
+        (0..minutes)
+            .map(|m| {
+                let utc = from + chrono::Duration::minutes(m);
+                let off = if utc < switch { before } else { after };
+                utc + chrono::Duration::hours(off)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn night_window_keeps_both_dst_edges() {
+        // Spring forward (02:00 local becomes 03:00, at 01:00 UTC, +1 to +2): a window that starts in the skipped
+        // hour opens at the jump; one that ends in it closes at the jump.
+        let day = (2026, 3, 29);
+        let clock = wall(at(day, 0, 0), 180, at(day, 1, 0), 1, 2);
+        assert!(clock.contains(&at(day, 1, 59)) && clock.contains(&at(day, 3, 0)));
+        assert!(
+            !clock
+                .iter()
+                .any(|t| t.time() >= NaiveTime::from_hms_opt(2, 0, 0).expect("t") && *t < at(day, 3, 0))
+        );
+        let starts_in_gap = window("02:30-06:00");
+        let first = clock
+            .iter()
+            .find(|t| starts_in_gap.opened(**t).is_some())
+            .expect("it opens that night");
+        assert_eq!(*first, at(day, 3, 0));
+        assert_eq!(starts_in_gap.opened(*first), Some(at(day, 2, 30)));
+        let ends_in_gap = window("01:00-02:30");
+        assert_eq!(ends_in_gap.opened(at(day, 1, 59)), Some(at(day, 1, 0)));
+        assert_eq!(ends_in_gap.opened(at(day, 3, 0)), None);
+        // Fall back (03:00 local becomes 02:00, at 01:00 UTC, +2 to +1): the repeated hour opens the same window
+        // twice, with one opening, so a run in its first pass counts for the second.
+        let day = (2026, 10, 25);
+        let clock = wall(at(day, 0, 0), 180, at(day, 1, 0), 2, 1);
+        let w = window("02:00-02:30");
+        let open: Vec<NaiveDateTime> = clock.iter().filter(|t| w.opened(**t).is_some()).copied().collect();
+        assert_eq!(open.len(), 60, "two passes of 30 minutes");
+        assert!(open.iter().all(|t| w.opened(*t) == Some(at(day, 2, 0))));
+        let ran = vec![("a".repeat(40), Some(at(day, 2, 10)))];
+        assert!(
+            !night_due(w.opened(at(day, 2, 5)), &"b".repeat(40), &ran),
+            "the second pass is the same night"
+        );
+        // The window's end in the repeated hour: closed after its first pass, then open again with the opening of the
+        // night before midnight.
+        let w = window("23:00-02:30");
+        let open: Vec<NaiveDateTime> = clock.iter().filter(|t| w.opened(**t).is_some()).copied().collect();
+        assert!(open.iter().all(|t| w.opened(*t) == Some(at((2026, 10, 24), 23, 0))));
+    }
+
+    #[test]
+    fn night_due_needs_a_new_head_and_one_run_a_night() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let opened = Some(at((2026, 12, 5), 1, 0));
+        // No receipt yet: due while the window is open, never outside it.
+        assert!(night_due(opened, &a, &[]));
+        assert!(!night_due(None, &a, &[]));
+        // The newest receipt measured this head: nothing changed, nothing runs.
+        let last_night = Some(at((2026, 12, 4), 1, 5));
+        assert!(!night_due(opened, &a, &[(a.clone(), last_night)]));
+        // The head moved since: due, unless a receipt was already recorded tonight.
+        assert!(night_due(opened, &b, &[(a.clone(), last_night)]));
+        assert!(!night_due(
+            opened,
+            &b,
+            &[(a.clone(), last_night), (a.clone(), Some(at((2026, 12, 5), 1, 30)))]
+        ));
+        // An older receipt of this head does not count: only the newest is compared.
+        assert!(night_due(
+            opened,
+            &a,
+            &[(a.clone(), last_night), (b.clone(), last_night)]
+        ));
+    }
 
     #[test]
     fn evidence_base64_is_the_standard_alphabet_with_padding() {

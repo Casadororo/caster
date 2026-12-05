@@ -58,6 +58,10 @@
 //!   then its runs and its kill table, which covers every specialist with an exam, use the subject's instruments
 //!   ([`ProofJob::allowed`], `caster_flow::proof::Harness::allowed`), each the integration head's or the allowed
 //!   commit's bytes. An exam-data change alone runs the integration head's instruments.
+//! - **The night job** (§8, [`start_night`]). A proof step with no slice runs the quiet items
+//!   (`caster_state::proof::Night`) on the integration head itself, planned as a slice's runs are, under the reserved
+//!   name `nightly` (its receipt's `id`, its evidence directory); every run counts as measured, so its receipt is
+//!   `passed` or `failed`. The engine's plan drains the agent steps for it and keeps the machine quiet while it runs.
 
 use crate::jobs::{self, ItemResult as JobResult, JobItem, JobSpec, JobTask};
 use caster_contracts::config::ProofSection;
@@ -546,6 +550,56 @@ pub(crate) fn start(
         conflicts.clone_from(paths);
     }
     let subject = outcome.ready()?;
+    plan_job(ctx, p, view, ops, step, slice, due, &subject.sha, false)
+}
+
+/// The night job of `view` (specialists §8, [`caster_state::proof::Night`]), for step `step`: the quiet runs of the
+/// usable exams at the integration head, run on the integration head itself (no merge commit: lane head, integration
+/// head and subject are the same commit), planned as a slice's runs are, under the reserved name
+/// [`caster_state::proof::NIGHTLY`] (its receipt's `id` and its evidence directory). Every run counts as measured, so
+/// its receipt is `passed` or `failed`, never `claimed`; it never gates a slice. `NOT_FOUND` when no night job is due.
+pub(crate) fn start_night(
+    ctx: &Ctx,
+    p: &ProjectHandle,
+    view: &ProofView,
+    ops: &Path,
+    step: &str,
+) -> Result<Started, CasterError> {
+    let night = &view.night;
+    if !night.due || night.selection.is_empty() || !full_sha(&view.integration) {
+        return Err(CasterError::new(ErrorCode::NotFound, "no night job is due"));
+    }
+    let mut due = caster_state::proof::Due::default();
+    due.lane_head = view.integration.clone();
+    due.selection = night.selection.clone();
+    plan_job(
+        ctx,
+        p,
+        view,
+        ops,
+        step,
+        caster_state::proof::NIGHTLY,
+        &due,
+        &view.integration,
+        true,
+    )
+}
+
+/// The runs, job items and `job.json` proof part of a proof step that measures `due` on `subject` (module docs): a
+/// slice's, or the night job's (`night`: every run counts as measured, and the job names no slice).
+#[allow(clippy::too_many_arguments)]
+fn plan_job(
+    ctx: &Ctx,
+    p: &ProjectHandle,
+    view: &ProofView,
+    ops: &Path,
+    step: &str,
+    slice: &str,
+    due: &caster_state::proof::Due,
+    subject: &str,
+    night: bool,
+) -> Result<Started, CasterError> {
+    let worktrees = crate::mech::worktrees_dir(p);
     // Report mode (module docs): every run of an item the plan entry rebaselines.
     let report = due.selection.report();
     let mut job = ProofJob {
@@ -555,14 +609,15 @@ pub(crate) fn start(
         ops: slash(ops),
         integration: view.integration.clone(),
         lane_head: due.lane_head.clone(),
-        subject: subject.sha.clone(),
+        subject: subject.to_string(),
         proof: view.proof.clone(),
-        covered: due.selection.runs.iter().any(|r| {
-            !report.contains(&r.item)
-                && r.reasons
-                    .iter()
-                    .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
-        }),
+        covered: night
+            || due.selection.runs.iter().any(|r| {
+                !report.contains(&r.item)
+                    && r.reasons
+                        .iter()
+                        .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
+            }),
         allowed: (!due.instruments.is_empty()).then(|| due.lane_head.clone()),
         ..ProofJob::default()
     };
@@ -888,12 +943,12 @@ pub(crate) fn start(
     let mut proof = StepProof::default();
     proof.lane_head = due.lane_head.clone();
     proof.integration = view.integration.clone();
-    proof.subject = subject.sha;
+    proof.subject = subject.to_string();
     Ok(Started {
         task: JobTask {
             step: step.to_string(),
             kind: StepKind::Proof,
-            slice: Some(slice.to_string()),
+            slice: (!night).then(|| slice.to_string()),
             items,
             keep_going: true,
             proof: Some(job),

@@ -160,6 +160,7 @@ const SPAWN_ALLOWED: &[(&str, &str)] = &[
     ("caster-claude", "src/proc.rs"),
     ("caster-claude", "src/quota.rs"),
     ("caster-core", "src/config.rs"),
+    ("caster-engine", "src/awake.rs"),
     ("caster-engine", "src/jobs.rs"),
     ("caster-io", "src/gatelog.rs"),
     ("caster-io", "src/gitx.rs"),

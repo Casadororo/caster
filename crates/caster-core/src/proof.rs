@@ -624,6 +624,9 @@ pub enum Reason {
     /// The plan entry rebaselines it (docs/design/specialists.md §6.5): it runs whatever the diff touches, and every
     /// run of the item is in report mode ([`Selection::report`]).
     Rebaseline,
+    /// A quiet item of the night job ([`select_nightly`], specialists §8): `[nightly]` lists it, or its lease is
+    /// quiet.
+    Nightly,
 }
 
 /// One run the selection gives: an item and the value of each settable placeholder of its `args`. A receipt's run
@@ -814,6 +817,66 @@ pub fn select(
             })
             .collect(),
         refused,
+    }
+}
+
+/// The runs of the night job (docs/design/specialists.md §8), pure: every quiet item (in `[nightly]`, or `lease =
+/// "quiet"`) of each exam of `exams` (the usable exams at the integration head), with its first scene and each scene
+/// of its exam's `[regression] args` it accepts, as an affected item runs; then the item each selected judge reads
+/// through `from`, down each chain, quiet or not. A `[nightly]` name the exam does not define is listed, and can
+/// only end `missing` (the exam lint refuses it, `EX010`). Empty when no exam names a quiet item.
+pub fn select_nightly(exams: &BTreeMap<String, Exam>) -> Selection {
+    let mut runs = Runs::new();
+    for (specialist, exam) in exams {
+        let regression = exam.regression.args.get(SCENE).map_or(&[][..], Vec::as_slice);
+        let mut names: BTreeSet<&str> = exam.nightly.items.iter().map(|n| n.trim()).collect();
+        names.extend(
+            exam.items
+                .iter()
+                .filter(|(_, i)| i.lease == Some(ExamLease::Quiet))
+                .map(|(n, _)| n.as_str()),
+        );
+        for name in names.into_iter().filter(|n| !n.is_empty()) {
+            let Some(item) = exam.items.get(name) else {
+                runs.add(specialist, name, BTreeMap::new(), Reason::Nightly);
+                continue;
+            };
+            runs.add(specialist, name, first_scene(item), Reason::Nightly);
+            if takes_scene(item) {
+                for scene in regression.iter().filter(|s| item.scenes.contains(s)) {
+                    runs.add(specialist, name, scene_arg(scene), Reason::Nightly);
+                }
+            }
+        }
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut todo: Vec<(String, String)> = runs.0.iter().map(|((i, _), (s, _))| (s.clone(), i.clone())).collect();
+    while let Some((specialist, judge)) = todo.pop() {
+        if !seen.insert(judge.clone()) {
+            continue;
+        }
+        let Some(exam) = exams.get(&specialist) else {
+            continue;
+        };
+        let from = exam.items.get(&judge).map(|i| i.from.trim()).unwrap_or_default();
+        let Some(source) = exam.items.get(from) else {
+            continue;
+        };
+        runs.add(&specialist, from, first_scene(source), Reason::Feeds(judge.clone()));
+        todo.push((specialist, from.to_string()));
+    }
+    Selection {
+        runs: runs
+            .0
+            .into_iter()
+            .map(|((item, args), (specialist, reasons))| SelectedRun {
+                item,
+                specialist,
+                args,
+                reasons: reasons.into_iter().collect(),
+            })
+            .collect(),
+        refused: Vec::new(),
     }
 }
 
@@ -2184,6 +2247,52 @@ args       = "--out {out}"
             .from = "alpha.soak".into();
         let s = sel_with(&cfg(), &ex, &["docs/notes.md"], "core");
         assert!(!quiet(&s), "{s:?}");
+    }
+
+    #[test]
+    fn night_selection_runs_every_quiet_item_and_its_sources() {
+        // `alpha.soak` (quiet lease and in [nightly]) and `alpha.bench` (in [nightly] only); nothing else of alpha's
+        // or of the Head's exam runs at night.
+        let runs = |s: &Selection| -> Vec<(String, Vec<Reason>)> {
+            s.runs.iter().map(|r| (r.item.clone(), r.reasons.clone())).collect()
+        };
+        let s = select_nightly(&exams());
+        assert_eq!(
+            runs(&s),
+            [
+                ("alpha.bench".to_string(), vec![Reason::Nightly]),
+                ("alpha.soak".to_string(), vec![Reason::Nightly])
+            ]
+        );
+        assert!(s.refused.is_empty());
+        // A quiet judge pulls in the item it reads, with its first scene; an item that takes `{scene}` runs its first
+        // scene and each `[regression] args` scene it accepts, as an affected item does.
+        let mut ex = exams();
+        let alpha = ex.get_mut("alpha").expect("alpha");
+        alpha.items.get_mut("alpha.measure").expect("measure").lease = Some(ExamLease::Quiet);
+        alpha.nightly.items.push("alpha.measure".into());
+        let s = select_nightly(&ex);
+        let capture: Vec<&SelectedRun> = s.runs.iter().filter(|r| r.item == "alpha.capture").collect();
+        assert_eq!(capture.len(), 1, "{s:?}");
+        assert_eq!(capture[0].args, scene_arg("one"));
+        assert_eq!(capture[0].reasons, [Reason::Feeds("alpha.measure".into())]);
+        let mut ex = exams();
+        let alpha = ex.get_mut("alpha").expect("alpha");
+        alpha.nightly.items.push("alpha.capture".into());
+        let s = select_nightly(&ex);
+        let scenes: Vec<&str> = s
+            .runs
+            .iter()
+            .filter(|r| r.item == "alpha.capture")
+            .map(|r| r.args.get(SCENE).map_or("", String::as_str))
+            .collect();
+        assert_eq!(scenes, ["one", "two"], "{s:?}");
+        // No quiet item: nothing runs at night.
+        let mut ex = exams();
+        let alpha = ex.get_mut("alpha").expect("alpha");
+        alpha.nightly.items.clear();
+        alpha.items.get_mut("alpha.soak").expect("soak").lease = None;
+        assert!(select_nightly(&ex).is_empty());
     }
 
     #[test]

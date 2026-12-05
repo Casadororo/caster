@@ -439,6 +439,8 @@ pub fn action_fact(a: &NextAction) -> String {
         ActionKind::CheckStalled => format!("{id} is stalled ({}).", a.why),
         ActionKind::Launch => format!("{id} is ready to launch ({}).", a.why),
         ActionKind::Brief => format!("{id} has no brief ({}).", a.why),
+        // The night job names no slice (specialists §8).
+        ActionKind::Proof if a.id.is_none() => format!("The night job is due ({}).", a.why),
         ActionKind::Proof => format!("{id} waits for its proof job ({}).", a.why),
         ActionKind::AskOwner => format!("The owner is needed: {}.", a.why),
         _ => format!("{id}: {}.", a.why),
