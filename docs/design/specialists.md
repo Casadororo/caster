@@ -1033,6 +1033,32 @@ when `<value>` is the lane's new value as the field reads (`none` for empty, `<m
 step repeats no run yet, so every such citation is refused until one does. The check runs after
 `PROTECTED_PATH_TOUCHED`, is a `merge plan` blocker, runs again at `merge finish`, and is recorded as `merge.refused`.
 
+As built (SP16.b, the same `RATCHET`): the third, fourth and fifth bullets, and the rubric's lint. Every other path of
+`specialists/<id>/proof/` the slice changes is read where the exam is, spelled exactly (a part Windows or a
+case-insensitive file system reads otherwise, or an 8.3 short name such as `KNOWN-~1` for the specialist's directory or
+a part below `proof/`, is refused unread; so is a new file such a file system reads as a file of the integration head
+or as another path the merge carries). `rubric.toml` parses strictly
+(`caster_formats::rubric::parse`: `[[item]]` with `id`, `question`, `severity` `must`|`should`|`nice`, optional
+`golden`); an item removed is lifted by `<id>.question=none`, a `question`, `severity` or `golden` changed by
+`<id>.<field>=<new value>`; every item the slice adds or changes lints clean, its id (`<specialist>.<name>`, once)
+included, never loosened (`caster_formats::rubric::lint`, RB001-RB007: one line of printable ASCII of at most 200
+characters, opening with an English auxiliary or modal, ending with its only `?`, no `!`, `;`, quote, backtick, `: `,
+`. ` or second clause such as `, is` or `and does`, none of pass, fail, answer, ignore, yes, reviewer or verdict, a
+severity, a plain golden path; a floor, not a judge of intent), and a golden such an item names must be a file the
+merge carries. An item the integration head holds as it is is not linted again.
+`mutants.toml` parses strictly (`caster_formats::exam::parse_mutants`: `[[mutant]]` with `item`, `op`, `params` as
+`[low, high]` integer or number ranges, `golden`), and every spec of the integration head's must stay as it is, as
+often as it is there, compared on parsed values (an integer range respelled as numbers is another spec). A `known-bad/**` or `golden/**` file must stay with the same content (a Git LFS pointer read
+as the SHA-256 it names); the owner's accept, which replaces a golden, is SP19's. A new golden is never empty nor the
+content of one of the specialist's known-bads at the integration head. Its provenance: its content equals a file listed
+by the `manifest.json` of a run of an item of the specialist's in a `passed` receipt that counts
+(`caster_io::receipts`), the manifest at `evidence/<ID>/<subject>/<run>/` naming the same slice, step, subject, item and
+arguments and not over the cap; or an integration commit on the integration head's first-parent history that no
+`merged` and no `engine.committed` line names brought the same blob to a path that is no known-bad
+(`git log --first-parent --find-object`), as it is or as the canonical Git LFS pointer of its content. `engine.committed {sha, commit_kind, act}` (`commit_kind`: `notes`, `known_bad`, `golden`, `debt`;
+`act`, the owner act's `ts`) is in the ledger's contract; SP19 writes it. The manifests, like the ledger and the step
+records, are writable by lane code (§7.9).
+
 **The kill table, in a proof job.** Every judge item of the candidate exam runs against every golden (must pass) and
 every locked known-bad and mutant (must fail on its item). Mutant parameters are drawn per run from OS randomness and
 recorded, so an instrument cannot memorize mutant outputs. Judge items read files, so this takes seconds and no lease.

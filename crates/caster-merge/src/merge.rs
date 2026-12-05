@@ -612,7 +612,7 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                 )?;
                 if !weak.weak.is_empty() {
                     row.blockers.push(format!(
-                        "weakens an exam (RATCHET): {}",
+                        "weakens an exam or what it is measured against (RATCHET): {}",
                         one_line(&ratchet::summary(&weak.weak), 400)
                     ));
                 }

@@ -10,9 +10,13 @@
 //! fills `{out}`, `{from}`, `{input:N}` and `{seed}`; only `{scene}` takes a value from outside the exam (a brief's
 //! `proof:` line, `[regression] args`), and every such value passes [`arg_value_ok`], the one function the runner
 //! and the brief lint share: no value starts with `-`, so none reads as an option.
+//!
+//! **Mutant specs.** [`parse_mutants`] reads `specialists/<id>/proof/mutants.toml` (§3.3) as strictly: `[[mutant]]`
+//! tables, each an `item`, an operator `op`, the ranges of its `params` and the `golden` it starts from. The merge's
+//! ratchet keeps every spec (§7.6); the kill table runs them (SP17).
 
 use crate::{FormatError, invisible};
-use caster_contracts::proof::{Exam, ExamItem};
+use caster_contracts::proof::{Exam, ExamItem, MutantRange, Mutants};
 
 /// The placeholder keys a value from outside the exam may fill: a brief's `proof:` line and `[regression] args`.
 pub const SETTABLE: &[&str] = &["scene"];
@@ -26,6 +30,11 @@ pub const EXAM_MAX_BYTES: u64 = 256 * 1024;
 /// The path of the specialist `id`'s exam: `specialists/<id>/proof/exam.toml`.
 pub fn exam_path(id: &str) -> String {
     format!("specialists/{id}/proof/exam.toml")
+}
+
+/// The path of the specialist `id`'s mutant specs: `specialists/<id>/proof/mutants.toml`.
+pub fn mutants_path(id: &str) -> String {
+    format!("specialists/{id}/proof/mutants.toml")
 }
 
 /// A placeholder of an item's `args`.
@@ -252,6 +261,58 @@ pub fn grammar(exam: &Exam) -> Vec<String> {
         }
     }
     out
+}
+
+/// Parses mutant specs. A TOML error, an unknown key or a value of the wrong type is [`FormatError::Syntax`] with its
+/// line; then every spec needs an `item`, an `op` named `[a-z0-9][a-z0-9_-]*`, a `golden` that is a plain relative
+/// path (`crate::rubric::golden_ok`), and parameters named `[a-z][a-z0-9_]*` whose ranges are finite with the low
+/// end first, each problem [`FormatError::Invalid`], one per `; `.
+pub fn parse_mutants(text: &str) -> Result<Mutants, FormatError> {
+    let mutants: Mutants = toml::from_str(text).map_err(|e| FormatError::Syntax {
+        line: e.span().map_or(1, |s| line_at(text, s.start)),
+        message: e.message().trim().to_string(),
+    })?;
+    let word = |w: &str, first: fn(u8) -> bool, rest: fn(u8) -> bool| {
+        w.bytes().next().is_some_and(first) && w.bytes().all(rest)
+    };
+    let mut problems = Vec::new();
+    for (n, m) in mutants.mutant.iter().enumerate() {
+        let at = format!("mutant {}", n + 1);
+        if m.item.trim().is_empty() || m.item.chars().any(invisible) {
+            problems.push(format!("{at}: `item` names no exam item"));
+        }
+        let lower_or_digit = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        if !word(&m.op, lower_or_digit, |b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+        }) {
+            problems.push(format!("{at}: `op` is not an operator name ([a-z0-9][a-z0-9_-]*)"));
+        }
+        if !crate::rubric::golden_ok(&m.golden) {
+            problems.push(format!("{at}: `golden` is not a plain relative path"));
+        }
+        for (name, range) in &m.params {
+            if !word(
+                name,
+                |b| b.is_ascii_lowercase(),
+                |b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_',
+            ) {
+                problems.push(format!("{at}: parameter {name:?} is not a name ([a-z][a-z0-9_]*)"));
+            }
+            let ordered = match range {
+                MutantRange::Int([a, b]) => a <= b,
+                MutantRange::Float([a, b]) => a.is_finite() && b.is_finite() && a <= b,
+                _ => false,
+            };
+            if !ordered {
+                problems.push(format!("{at}: parameter {name} is not a finite range, low end first"));
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(mutants)
+    } else {
+        Err(FormatError::Invalid(problems.join("; ")))
+    }
 }
 
 fn line_at(text: &str, offset: usize) -> u32 {

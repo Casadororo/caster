@@ -620,6 +620,11 @@ tests = [
   "ratchet_accepts_loosen_named_by_allow",
   "ratchet_ignores_loosen_of_an_older_allow",
   "noise_floor_citing_zero_variation_refused",
+  "new_golden_must_match_passed_receipt",
+  "golden_from_owner_commit_counts",
+  "ratchet_refuses_rubric_item_change_without_loosen",
+  "ratchet_refuses_known_bad_removal",
+  "rubric_item_with_imperative_is_refused",
 ]
 
 [[rule]]

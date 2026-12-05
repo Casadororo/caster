@@ -41,14 +41,46 @@
 //! lifts a later weakening. A removal, a class or `[regression]` shrink, a threshold's metric or direction, a field
 //! this caster does not know and a noise floor are never loosened: the owner commits such a change on the
 //! integration branch.
+//!
+//! **What the exam is measured against** (§7.6, lock 6 of §7.7), the other files of `specialists/<id>/proof/` the
+//! slice changes, read where the exam is read and spelled exactly (a part read otherwise on Windows or a
+//! case-insensitive file system, or an 8.3 short name for the specialist's directory or a part below `proof/`, is
+//! refused unread, and so is a path such a file system reads as another the merge carries):
+//!
+//! - `rubric.toml` (`caster_formats::rubric`, strict): items may be added; an item removed is lifted only by
+//!   `<id>.question=none`, a `question`, `severity` or `golden` changed only by `<id>.<field>=<new value>`; every
+//!   item the slice adds or changes must lint clean, its id included (one binary question, no imperative, nothing
+//!   that steers the verdict, never loosened; an item the integration head holds as it is is not judged again), and
+//!   a golden such an item names must be a file in what the merge carries;
+//! - `mutants.toml` (`caster_formats::exam::parse_mutants`, strict): every spec of the integration head's stays as it
+//!   is, as often as it is there (removed or retargeted is refused, never loosened); specs may be added;
+//! - `known-bad/**`: every file stays, with the same content; files may be added;
+//! - `golden/**`: every file stays, with the same content (only the owner's accept replaces one, SP19); a new golden
+//!   is never empty nor the content of one of the specialist's known-bads at the integration head, and needs its
+//!   provenance from ledger records, never commit metadata: its content equals a file of the evidence of a passed
+//!   `proof.ran` receipt that counts, of an item of the specialist's (its manifest under the ops dir naming the same
+//!   slice, step, subject, item and arguments as the run), or an integration commit no `merged` and no
+//!   `engine.committed` line names (the owner's own, or anything that commits as the owner in the main checkout,
+//!   §7.9) brought the same blob to a path that is no known-bad, as it is or as the Git LFS pointer of its content.
+//!   A golden or known-bad that is a Git LFS pointer compares by the content it names, never by the pointer's bytes.
+//!   A new file a case-insensitive file system reads as a file of the integration head is refused: it would
+//!   overwrite that one.
+//!
+//! The ledger, the step records and the evidence manifests are all writable by lane code (§7.9): these reads raise
+//! the bar, they do not close it.
 
 use crate::proof::{Carried, Entry, at_commit, exam_path, in_worktree, shown};
 use crate::repo::Repo;
 use caster_contracts::config::ProjectConfig;
-use caster_contracts::proof::{Exam, ExamItem, ExamLease, ExamThreshold, Receipt, ThresholdDirection};
+use caster_contracts::ledger::Event;
+use caster_contracts::proof::{
+    EvidenceManifest, Exam, ExamItem, ExamLease, ExamThreshold, MutantSpec, Receipt, ReceiptLabel, Rubric, RubricItem,
+    ThresholdDirection,
+};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::CharterScope;
 use caster_core::owner::{HEAD, bound_loosen, loosen_well_formed};
+use caster_io::ledger::Filter;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -600,6 +632,819 @@ fn readable(entry: Entry) -> Option<Exam> {
     }
 }
 
+// ───────────────────────────── the rubric, the known-bads, the mutant specs and the goldens (§7.6, lock 6 of §7.7)
+
+/// A file of a specialist's `proof/` directory the ratchet guards besides the exam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Guarded {
+    /// `rubric.toml`: items are added; a change or a removal needs a loosening; each is one binary question.
+    Rubric,
+    /// `mutants.toml`: a spec is never removed or retargeted.
+    Mutants,
+    /// `golden/**`: replaced only by the owner's accept; a new one needs its provenance.
+    Golden,
+    /// `known-bad/**`: never removed or changed.
+    KnownBad,
+}
+
+/// The largest rubric or mutant specs the ratchet reads, as an exam.
+const SPEC_MAX_BYTES: usize = 256 * 1024;
+
+/// The largest golden or known-bad the ratchet reads, held in memory twice at most; a bigger one cannot be judged.
+const ARTIFACT_MAX_BYTES: u64 = 128 * 1024 * 1024;
+
+/// The largest evidence manifest read for a golden's provenance.
+const MANIFEST_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Whether `part` (one path part) is spelled as a Windows 8.3 short name (`KNOWN-~1`, `G2LOOK~1.PNG`): up to six
+/// characters, a `~` and digits, up to eight in all, then an extension of up to three. Such a name may read as
+/// another file than its spelling says; a `~` elsewhere (`hero~v2.png`) is a plain name.
+fn short_name(part: &str) -> bool {
+    let (base, ext) = part.split_once('.').unwrap_or((part, ""));
+    let Some((head, tail)) = base.rsplit_once('~') else {
+        return false;
+    };
+    base.chars().count() <= 8
+        && ext.chars().count() <= 3
+        && !ext.contains('.')
+        && (1..=6).contains(&head.chars().count())
+        && !head.contains('~')
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The guarded proof file `path` (`/`-separated) reads as, read as the charter scope reads it (Windows' reading,
+/// case ignored): its kind, the path spelled exactly (`specialists/<id>/proof/` then `rubric.toml`, `mutants.toml`,
+/// `golden/<rest>` or `known-bad/<rest>`, `<id>` as `caster.toml` writes it, the rest as Windows reads it) and the
+/// specialist. A path with an 8.3 short name ([`short_name`]) for the specialist's directory or a part below `proof/`
+/// gives an empty exact spelling: it may alias another file there (`KNOWN-~1`, `G2LOOK~1.PNG`). `None` for any other
+/// path; an exam, or a short name in its place, is [`exam_path`]'s.
+fn guarded(cfg: &ProjectConfig, scope: &CharterScope, path: &str) -> Option<(Guarded, String, String)> {
+    let read = scope.reading(path)?;
+    let parts: Vec<&str> = read.split('/').collect();
+    let [top, dir, proof, rest @ ..] = parts.as_slice() else {
+        return None;
+    };
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if !is(top, "specialists") || !is(proof, "proof") || dir.is_empty() || rest.is_empty() {
+        return None;
+    }
+    let first = rest[0].to_ascii_lowercase();
+    let (kind, name) = match (first.as_str(), rest.len()) {
+        ("rubric.toml", 1) => (Guarded::Rubric, "rubric.toml"),
+        ("mutants.toml", 1) => (Guarded::Mutants, "mutants.toml"),
+        ("golden", n) if n > 1 => (Guarded::Golden, "golden"),
+        ("known-bad", n) if n > 1 => (Guarded::KnownBad, "known-bad"),
+        // A short name for a directory below `proof/`: which one it reads as is not known, so it is refused.
+        (f, n) if n > 1 && short_name(f) => (Guarded::KnownBad, ""),
+        _ => return None,
+    };
+    let specialist = cfg
+        .specialists
+        .keys()
+        .find(|k| is(k, dir))
+        .map_or_else(|| (*dir).to_string(), Clone::clone);
+    let exact = if name.is_empty() || short_name(dir) || rest.iter().any(|p| short_name(p)) {
+        String::new()
+    } else {
+        let mut spelled = vec![name];
+        spelled.extend_from_slice(&rest[1..]);
+        format!("specialists/{specialist}/proof/{}", spelled.join("/"))
+    };
+    Some((kind, exact, specialist))
+}
+
+/// What a merge would carry, or the integration head holds, at a guarded path.
+enum Blob {
+    /// Nothing.
+    Absent,
+    /// A link, a directory or a submodule.
+    NotFile,
+    /// A regular file over [`ARTIFACT_MAX_BYTES`].
+    TooLarge,
+    /// A regular file: its bytes (empty when not read), the object name it has or `git add` would give it (when
+    /// read), and whether that object holds other bytes than these (a worktree file the path's filters or line-ending
+    /// rules change on the way in).
+    File {
+        bytes: Vec<u8>,
+        oid: Option<String>,
+        filtered: bool,
+    },
+}
+
+/// The entry at `path` in commit `rev`, its bytes read when `read` (git's blob as it is: a Git LFS file reads as its
+/// pointer).
+fn blob_at(repo: &Repo, rev: &str, path: &str, read: bool) -> Result<Blob, CasterError> {
+    let listed = repo.git_text(&[
+        "--literal-pathspecs",
+        "ls-tree",
+        "-l",
+        "-z",
+        "--full-tree",
+        rev,
+        "--",
+        path,
+    ])?;
+    let Some(meta) = listed
+        .split('\0')
+        .filter_map(|e| e.split_once('\t'))
+        .find(|(_, p)| *p == path)
+        .map(|(meta, _)| meta)
+    else {
+        return Ok(Blob::Absent);
+    };
+    match meta.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [mode, "blob", oid, size] if matches!(*mode, "100644" | "100755") => {
+            if !size.parse::<u64>().is_ok_and(|n| n <= ARTIFACT_MAX_BYTES) {
+                return Ok(Blob::TooLarge);
+            }
+            let bytes = if read {
+                repo.git
+                    .show_bytes(rev, path)?
+                    .ok_or_else(|| CasterError::new(ErrorCode::GitFailed, format!("git cannot read {path} at {rev}")))?
+            } else {
+                Vec::new()
+            };
+            Ok(Blob::File {
+                bytes,
+                oid: Some(oid.to_ascii_lowercase()),
+                filtered: false,
+            })
+        }
+        _ => Ok(Blob::NotFile),
+    }
+}
+
+/// The entry at `path` that `merge finish` would commit: the integration worktree's file, as [`in_worktree`] reads
+/// it, its bytes read when `read`, with the object name `git add` would store it under (`git hash-object`, the
+/// path's filters and line-ending rules applied, nothing written): the bytes on disk may be a Git LFS file's content
+/// or text with other line endings than the blob's.
+fn blob_in_worktree(repo: &Repo, path: &str, read: bool) -> Result<Blob, CasterError> {
+    let full = repo.dir.join(path);
+    let io =
+        |e: std::io::Error| CasterError::new(ErrorCode::Io, format!("cannot read {}: {}", full.display(), e.kind()));
+    let meta = match std::fs::symlink_metadata(&full) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Blob::Absent),
+        Err(e) => return Err(io(e)),
+    };
+    if !meta.file_type().is_file() {
+        return Ok(Blob::NotFile);
+    }
+    let indexed = repo.git_text(&["--literal-pathspecs", "ls-files", "-s", "-z", "--", path])?;
+    let kept = indexed
+        .split('\0')
+        .filter_map(|e| e.split_once('\t'))
+        .filter(|(_, p)| *p == path)
+        .any(|(meta, _)| !matches!(meta.split_whitespace().next(), Some("100644" | "100755")));
+    if kept {
+        return Ok(Blob::NotFile);
+    }
+    if meta.len() > ARTIFACT_MAX_BYTES {
+        return Ok(Blob::TooLarge);
+    }
+    if !read {
+        return Ok(Blob::File {
+            bytes: Vec::new(),
+            oid: None,
+            filtered: false,
+        });
+    }
+    let bytes = std::fs::read(&full).map_err(io)?;
+    let oid = repo.git_text(&["hash-object", "--", path])?.trim().to_ascii_lowercase();
+    if oid.is_empty() || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CasterError::new(
+            ErrorCode::GitFailed,
+            format!("git hash-object gave no object name for {path}"),
+        ));
+    }
+    let filtered = repo.blob_name(&bytes)? != oid;
+    Ok(Blob::File {
+        bytes,
+        oid: Some(oid),
+        filtered,
+    })
+}
+
+/// Whether two files of a guarded path hold the same content: the same object (a worktree file's as `git add` would
+/// store it, its filters and line-ending rules applied), or the same [`content`], so a Git LFS pointer and the file
+/// it names compare alike.
+fn same_content(was: (&[u8], Option<&str>), now: (&[u8], Option<&str>)) -> bool {
+    (was.1.is_some() && was.1 == now.1) || content(was.0).0 == content(now.0).0
+}
+
+/// The contents `bytes` may stand for ([`content`]): as they are, and, for a worktree file its filters change on the
+/// way in (`filtered`) that holds `\r\n`, with each read as `\n` (text a checkout wrote with other line endings than
+/// its blob's).
+fn contents(bytes: &[u8], filtered: bool) -> Vec<(String, u64)> {
+    let mut out = vec![content(bytes)];
+    if filtered && bytes.windows(2).any(|w| w == b"\r\n") {
+        let mut lf = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 1;
+                continue;
+            }
+            lf.push(bytes[i]);
+            i += 1;
+        }
+        out.push(content(&lf));
+    }
+    out
+}
+
+/// The entry at `path` a merge would carry, read `at` the lane head or in the integration worktree.
+fn carried(repo: &Repo, at: Carried<'_>, path: &str, read: bool) -> Result<Blob, CasterError> {
+    match at {
+        Carried::Commit(rev) => blob_at(repo, rev, path, read),
+        Carried::Worktree => blob_in_worktree(repo, path, read),
+    }
+}
+
+/// A Git LFS pointer's content: the SHA-256 its `oid` line names and its `size`, when `bytes` are one.
+fn lfs_pointer(bytes: &[u8]) -> Option<(String, u64)> {
+    if bytes.len() > 1024 {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !text.starts_with("version https://git-lfs.github.com/spec/")
+        && !text.starts_with("version https://hawser.github.com/spec/")
+    {
+        return None;
+    }
+    let oid = text
+        .lines()
+        .find_map(|l| l.strip_prefix("oid sha256:"))
+        .map(str::trim)
+        .filter(|o| o.len() == 64 && o.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))?;
+    let size = text
+        .lines()
+        .find_map(|l| l.strip_prefix("size "))?
+        .trim()
+        .parse()
+        .ok()?;
+    Some((oid.to_string(), size))
+}
+
+/// The content of a file as git holds it, `(SHA-256, bytes)`: a Git LFS pointer by the content it names, never by
+/// its own bytes, so a golden compares alike as a pointer and as the file (§7.6).
+fn content(bytes: &[u8]) -> (String, u64) {
+    lfs_pointer(bytes).unwrap_or_else(|| (caster_io::fsx::sha256_hex(bytes), bytes.len() as u64))
+}
+
+/// A rubric or mutant specs as read, or why they cannot be: absent reads as empty.
+fn spec_text(blob: Blob) -> Result<String, String> {
+    match blob {
+        Blob::Absent => Ok(String::new()),
+        Blob::NotFile => Err("is not a regular file: a link, a directory or a submodule".into()),
+        Blob::TooLarge => Err(format!("is larger than {} KiB", SPEC_MAX_BYTES / 1024)),
+        Blob::File { bytes, .. } if bytes.len() > SPEC_MAX_BYTES => {
+            Err(format!("is larger than {} KiB", SPEC_MAX_BYTES / 1024))
+        }
+        Blob::File { bytes, .. } => String::from_utf8(bytes).map_err(|_| "is not UTF-8 text".to_string()),
+    }
+}
+
+/// The weakenings of a changed rubric, `path` of `specialist`: an item removed (lifted by `<id>.question=none`), an
+/// item's `question`, `severity` or `golden` changed (lifted by `<id>.<field>=<new value>`), and, never lifted, the
+/// lint's findings on every item the slice adds or changes (`caster_formats::rubric`: its id, unique, and what it
+/// says), and a golden such an item names that is no file in what the merge carries.
+fn rubric(repo: &Repo, at: Carried<'_>, head: &str, path: &str, specialist: &str) -> Result<Found, CasterError> {
+    use caster_formats::rubric::{golden_ok, lint_ids, lint_item, parse};
+    let mut out = Found::new();
+    let read = |blob: Blob| spec_text(blob).and_then(|t| parse(&t).map_err(|e| format!("does not parse: {e}")));
+    let old = match read(blob_at(repo, head, path, true)?) {
+        Ok(r) => r,
+        Err(why) => {
+            out.push((
+                format!(
+                    "the integration head's rubric {why}, so no change to it can be judged; the owner fixes it on \
+                     the integration branch"
+                ),
+                None,
+            ));
+            return Ok(out);
+        }
+    };
+    let new = match read(carried(repo, at, path, true)?) {
+        Ok(r) => r,
+        Err(why) => {
+            out.push((format!("the rubric the merge would carry {why}"), None));
+            return Ok(out);
+        }
+    };
+    let find = |r: &'_ Rubric, id: &str| r.item.iter().find(|i| i.id.trim() == id).cloned();
+    let severity = |i: &RubricItem| i.severity.map(|s| s.as_str().to_string()).unwrap_or_default();
+    for o in &old.item {
+        let id = o.id.trim();
+        let lift = |field: &'static str, value: &str| {
+            Some(Lift {
+                item: id.to_string(),
+                field,
+                value: Value::Text(value.trim().to_string()),
+            })
+        };
+        let Some(n) = find(&new, id) else {
+            out.push((format!("rubric item {id} is removed"), lift("question", "")));
+            continue;
+        };
+        if o.question.trim() != n.question.trim() {
+            out.push((
+                format!("rubric item {id}: its question changes"),
+                lift("question", &n.question),
+            ));
+        }
+        for (field, was, now) in [
+            ("severity", severity(o), severity(&n)),
+            ("golden", o.golden.trim().to_string(), n.golden.trim().to_string()),
+        ] {
+            if was != now {
+                out.push((
+                    format!(
+                        "rubric item {id}: {field} changes from {} to {}",
+                        Value::Text(was).text(),
+                        Value::Text(now.clone()).text()
+                    ),
+                    lift(field, &now),
+                ));
+            }
+        }
+    }
+    // The items the integration head holds as they are, each matched once: the lint judges only what the slice adds
+    // or changes, so an item the owner wrote earlier never blocks a merge; an id is judged again when an item of it
+    // is added or changed.
+    let mut pool: Vec<&RubricItem> = old.item.iter().collect();
+    let kept: BTreeSet<usize> = new
+        .item
+        .iter()
+        .enumerate()
+        .filter_map(|(n, item)| {
+            let at = pool.iter().position(|o| *o == item)?;
+            pool.swap_remove(at);
+            Some(n)
+        })
+        .collect();
+    let touched = |n: usize| {
+        let id = new.item[n].id.trim();
+        (0..new.item.len()).any(|m| !kept.contains(&m) && new.item[m].id.trim() == id)
+    };
+    for f in lint_ids(&new, specialist).into_iter().filter(|f| touched(f.index)) {
+        out.push((format!("rubric {f}"), None));
+    }
+    for (n, item) in new.item.iter().enumerate() {
+        if kept.contains(&n) {
+            continue;
+        }
+        for f in lint_item(n, item) {
+            out.push((format!("rubric {f}"), None));
+        }
+        let golden = item.golden.trim();
+        if !golden.is_empty() && golden_ok(golden) {
+            let file = format!("specialists/{specialist}/proof/{golden}");
+            if !matches!(carried(repo, at, &file, false)?, Blob::File { .. }) {
+                out.push((
+                    format!(
+                        "rubric item {}: its golden {golden} is no file in what the merge carries",
+                        item.id.trim()
+                    ),
+                    None,
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The weakenings of changed mutant specs, `path`: each spec of the integration head's that the merge would not carry
+/// as it is (removed, or its item, operator, parameters or golden changed), never lifted. Specs may be added.
+fn mutants(repo: &Repo, at: Carried<'_>, head: &str, path: &str) -> Result<Found, CasterError> {
+    let mut out = Found::new();
+    let read = |blob: Blob| {
+        spec_text(blob)
+            .and_then(|t| caster_formats::exam::parse_mutants(&t).map_err(|e| format!("does not parse: {e}")))
+    };
+    let old = match read(blob_at(repo, head, path, true)?) {
+        Ok(m) => m,
+        Err(why) => {
+            out.push((
+                format!(
+                    "the integration head's mutant specs {why}, so no change to them can be judged; the owner fixes \
+                     them on the integration branch"
+                ),
+                None,
+            ));
+            return Ok(out);
+        }
+    };
+    let new = match read(carried(repo, at, path, true)?) {
+        Ok(m) => m,
+        Err(why) => {
+            out.push((format!("the mutant specs the merge would carry {why}"), None));
+            return Ok(out);
+        }
+    };
+    // Compared on parsed values (the parameters sorted by name, a range as its numbers), each spec as often as the
+    // integration head holds it: a repeated spec dropped once is a spec removed.
+    let key = |m: &MutantSpec| serde_json::to_string(m).unwrap_or_default();
+    let mut kept: BTreeMap<String, usize> = BTreeMap::new();
+    for m in &new.mutant {
+        *kept.entry(key(m)).or_default() += 1;
+    }
+    for (n, m) in old.mutant.iter().enumerate() {
+        let left = kept.get_mut(&key(m)).filter(|c| **c > 0);
+        if let Some(c) = left {
+            *c -= 1;
+        } else {
+            out.push((
+                format!(
+                    "mutant spec {} ({} by {} from {}) is removed or retargeted; a mutant spec never changes",
+                    n + 1,
+                    m.item.trim(),
+                    m.op.trim(),
+                    m.golden.trim()
+                ),
+                None,
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// A known-bad at the integration head: its path, its object name and the SHA-256 of its [`content`] (none over the
+/// cap).
+type KnownBad = (String, String, Option<String>);
+
+/// What the guarded artifacts read, each read once: the evidence files of the passed receipts, the integration
+/// commits a `merged` or `engine.committed` line names, the integration head's paths, and each specialist's
+/// known-bads there.
+#[derive(Default)]
+struct Provenance {
+    evidence: Option<Vec<(String, String)>>,
+    named: Option<Vec<String>>,
+    paths: Option<BTreeMap<String, Vec<String>>>,
+    known_bad: BTreeMap<String, Vec<KnownBad>>,
+}
+
+impl Provenance {
+    /// `(item, SHA-256)` of every file the evidence manifests of the passed receipts that count list
+    /// (`caster_io::receipts`: backed by a done proof step record), with the item the run measured: for each run with
+    /// evidence, the manifest of its directory `evidence/<ID>/<subject>/<run>/` under the ops dir, when it names the
+    /// same slice, step, subject, item and arguments as the run and was not over the cap. A `claimed` or `failed`
+    /// receipt gives none.
+    fn evidence(&mut self, repo: &Repo) -> Result<&[(String, String)], CasterError> {
+        if self.evidence.is_none() {
+            let mut out = Vec::new();
+            for r in repo.receipts()?.all().filter(|r| r.label == ReceiptLabel::Passed) {
+                for run in &r.items {
+                    out.extend(manifest_hashes(repo, r, run).into_iter().map(|h| (run.item.clone(), h)));
+                }
+            }
+            self.evidence = Some(out);
+        }
+        Ok(self.evidence.as_deref().unwrap_or_default())
+    }
+
+    /// The integration commits a `merged` or `engine.committed` ledger line names, lower case, each a prefix of the
+    /// commit it names: a short one names more commits, never fewer.
+    fn named(&mut self, repo: &Repo) -> Result<&[String], CasterError> {
+        if self.named.is_none() {
+            let mut f = Filter::default();
+            f.kinds = vec!["merged".into(), "engine.committed".into()];
+            let shas = repo
+                .events(&f)?
+                .into_iter()
+                .filter_map(|l| match l.event {
+                    Event::Merged(m) => Some(m.sha),
+                    Event::EngineCommitted(c) => Some(c.sha),
+                    _ => None,
+                })
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            self.named = Some(shas);
+        }
+        Ok(self.named.as_deref().unwrap_or_default())
+    }
+
+    /// The integration head's paths other than `path` that a case-insensitive file system reads as `path`.
+    fn alike(&mut self, repo: &Repo, head: &str, path: &str) -> Result<Vec<String>, CasterError> {
+        if self.paths.is_none() {
+            let listed = repo.git_text(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", head])?;
+            let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for p in listed.split('\0').filter(|p| !p.is_empty()) {
+                paths.entry(p.to_lowercase()).or_default().push(p.to_string());
+            }
+            self.paths = Some(paths);
+        }
+        Ok(self
+            .paths
+            .as_ref()
+            .and_then(|m| m.get(&path.to_lowercase()))
+            .map_or_else(Vec::new, |v| v.iter().filter(|p| *p != path).cloned().collect()))
+    }
+
+    /// Each known-bad of `specialist` at the integration head `head`: its path, its object name and the SHA-256 of
+    /// its [`content`] (none over the cap).
+    fn known_bads(&mut self, repo: &Repo, head: &str, specialist: &str) -> Result<&[KnownBad], CasterError> {
+        if !self.known_bad.contains_key(specialist) {
+            let dir = format!("specialists/{specialist}/proof/known-bad/");
+            let listed = repo.git_text(&[
+                "--literal-pathspecs",
+                "ls-tree",
+                "-r",
+                "-l",
+                "-z",
+                "--full-tree",
+                head,
+                "--",
+                &dir,
+            ])?;
+            let mut out = Vec::new();
+            for (meta, p) in listed.split('\0').filter_map(|e| e.split_once('\t')) {
+                let [mode, "blob", oid, size] = meta.split_whitespace().collect::<Vec<_>>()[..] else {
+                    continue;
+                };
+                if !matches!(mode, "100644" | "100755") {
+                    continue;
+                }
+                let hash = if size.parse::<u64>().is_ok_and(|n| n <= ARTIFACT_MAX_BYTES) {
+                    repo.git.show_bytes(head, p)?.map(|b| content(&b).0)
+                } else {
+                    None
+                };
+                out.push((p.to_string(), oid.to_ascii_lowercase(), hash));
+            }
+            self.known_bad.insert(specialist.to_string(), out);
+        }
+        Ok(self.known_bad.get(specialist).map_or(&[][..], Vec::as_slice))
+    }
+}
+
+/// The SHA-256 of each file the evidence manifest of `run`, a run of the receipt `r`, lists; none when the run kept
+/// no evidence, its directory is not `evidence/<ID>/<subject>/<run>` of the receipt, its manifest is not a regular
+/// file that reads, names another slice, step, subject, item or arguments, or was over the cap.
+fn manifest_hashes(repo: &Repo, r: &Receipt, run: &caster_contracts::proof::ReceiptItem) -> Vec<String> {
+    let parts: Vec<&str> = run.evidence.split('/').collect();
+    let plain = |p: &&str| !p.is_empty() && *p != "." && *p != ".." && !p.contains(['\\', ':']);
+    if parts.len() < 4
+        || !parts.iter().all(plain)
+        || parts[0] != "evidence"
+        || parts[1] != r.id.trim()
+        || parts[2] != r.subject.trim()
+    {
+        return Vec::new();
+    }
+    let file = parts
+        .iter()
+        .fold(repo.ops_dir().to_path_buf(), |p, s| p.join(s))
+        .join("manifest.json");
+    let fits = std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MANIFEST_MAX_BYTES);
+    let Some(m) = fits
+        .then(|| std::fs::read(&file).ok())
+        .flatten()
+        .and_then(|b| serde_json::from_slice::<EvidenceManifest>(&b).ok())
+    else {
+        return Vec::new();
+    };
+    if m.over_cap
+        || m.id != r.id
+        || m.step != r.step
+        || m.subject != r.subject
+        || m.item != run.item
+        || m.args != run.args
+    {
+        return Vec::new();
+    }
+    m.files
+        .iter()
+        .map(|f| f.sha256.trim().to_ascii_lowercase())
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect()
+}
+
+/// The commits on the integration head `head`'s first-parent history that bring the blob `oid` (its count grows
+/// against the first parent: added, or copied to another path) to a path that is no known-bad, newest first. A
+/// known-bad the owner committed is no golden's provenance.
+fn bringing(repo: &Repo, head: &str, oid: &str) -> Result<Vec<String>, CasterError> {
+    let find = format!("--find-object={oid}");
+    let out = repo.git_text(&[
+        "log",
+        "--first-parent",
+        "-m",
+        "--no-renames",
+        "--no-textconv",
+        "--no-ext-diff",
+        "--raw",
+        "--no-abbrev",
+        "--format=commit %H",
+        &find,
+        head,
+        "--",
+    ])?;
+    let mut commit: Option<&str> = None;
+    let mut found: Vec<String> = Vec::new();
+    for line in out.lines() {
+        if let Some(c) = line.strip_prefix("commit ") {
+            commit = Some(c.trim());
+        } else if let Some((raw, to)) = line.strip_prefix(':').and_then(|l| l.split_once('\t'))
+            && raw
+                .split_whitespace()
+                .nth(3)
+                .is_some_and(|n| n.eq_ignore_ascii_case(oid))
+            && !to.to_lowercase().contains("/proof/known-bad/")
+            && let Some(c) = commit
+            && !found.iter().any(|f| f == c)
+        {
+            found.push(c.to_ascii_lowercase());
+        }
+    }
+    Ok(found)
+}
+
+/// Why a new golden of `specialist` holding `bytes` (with the object name `oid` the merge carries it under;
+/// `filtered` when that object holds other bytes, [`Blob::File`]) cannot be one (§7.6, lock 6 of §7.7), or `None`
+/// when it can. It cannot when it is empty, or holds the content of one of the specialist's known-bads at the
+/// integration head. Otherwise it needs its provenance: its content equals a file of the evidence of a passed
+/// receipt the engine recorded for an item of the specialist's, or an integration commit no `merged` and no
+/// `engine.committed` line names (the owner's own) brought the same blob to a path that is no known-bad, as it is or
+/// as the Git LFS pointer of its content. Ledger records only: an author, a committer or a trailer is never read. The
+/// owner's accept (`caster baseline accept`) writes its goldens in the merge commit, later.
+fn golden_problem(
+    repo: &Repo,
+    head: &str,
+    specialist: &str,
+    (bytes, oid, filtered): (&[u8], Option<&str>, bool),
+    seen: &mut Provenance,
+) -> Result<Option<String>, CasterError> {
+    let read = contents(bytes, filtered);
+    if read.iter().all(|(_, size)| *size == 0) {
+        return Ok(Some("a new golden that is empty".into()));
+    }
+    let mut blobs: Vec<String> = match oid {
+        Some(o) => vec![o.to_string()],
+        None => vec![repo.blob_name(bytes)?],
+    };
+    for (hash, size) in &read {
+        let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize {size}\n");
+        let canonical = repo.blob_name(pointer.as_bytes())?;
+        if !blobs.contains(&canonical) {
+            blobs.push(canonical);
+        }
+    }
+    let same = |h: &str| read.iter().any(|(r, _)| r == h);
+    if let Some((bad, _, _)) = seen
+        .known_bads(repo, head, specialist)?
+        .iter()
+        .find(|(_, o, h)| blobs.contains(o) || h.as_deref().is_some_and(same))
+    {
+        return Ok(Some(format!(
+            "a new golden with the content of the known-bad {bad}: what is known bad is never golden"
+        )));
+    }
+    let measured = format!("{specialist}.");
+    if seen
+        .evidence(repo)?
+        .iter()
+        .any(|(item, h)| item.starts_with(&measured) && same(h))
+    {
+        return Ok(None);
+    }
+    for blob in &blobs {
+        let brought = bringing(repo, head, blob)?;
+        let named = seen.named(repo)?;
+        if brought.iter().any(|c| !named.iter().any(|n| c.starts_with(n.as_str()))) {
+            return Ok(None);
+        }
+    }
+    let hash = &read[0].0;
+    Ok(Some(format!(
+        "a new golden whose content (SHA-256 {}) is no evidence file of a passed proof.ran receipt the engine \
+         recorded for an item of {specialist}'s, and no file an owner's own commit brought to the integration branch",
+        &hash[..hash.len().min(12)]
+    )))
+}
+
+/// The weakenings of a changed golden or known-bad of `specialist`, `path`, of `kind`: one the integration head holds
+/// that the merge would remove, replace or change (compared by content, a Git LFS pointer by the content it names),
+/// never lifted; a new one a case-insensitive file system reads as another file of the integration head; and a new
+/// golden that cannot be one ([`golden_problem`]). A known-bad may be added.
+fn artifact(
+    repo: &Repo,
+    at: Carried<'_>,
+    head: &str,
+    (path, kind, specialist): (&str, Guarded, &str),
+    seen: &mut Provenance,
+) -> Result<Found, CasterError> {
+    let noun = if kind == Guarded::Golden { "golden" } else { "known-bad" };
+    let never = if kind == Guarded::Golden {
+        "a golden changes only by the owner's accept"
+    } else {
+        "a known-bad never changes"
+    };
+    let mut out = Found::new();
+    let old = blob_at(repo, head, path, true)?;
+    let new = carried(repo, at, path, true)?;
+    match (old, new) {
+        (Blob::Absent, Blob::Absent) => {}
+        (Blob::TooLarge, _) | (_, Blob::TooLarge) => out.push((
+            format!(
+                "the {noun} is larger than {} MiB, so its change cannot be judged",
+                ARTIFACT_MAX_BYTES / 1024 / 1024
+            ),
+            None,
+        )),
+        (Blob::NotFile, _) => out.push((
+            format!("the integration head's {noun} is not a regular file, so no change to it can be judged"),
+            None,
+        )),
+        (
+            Blob::File {
+                bytes: was, oid: wo, ..
+            },
+            Blob::File {
+                bytes: now, oid: no, ..
+            },
+        ) => {
+            if !same_content((&was, wo.as_deref()), (&now, no.as_deref())) {
+                out.push((format!("the {noun} is replaced: {never}"), None));
+            }
+        }
+        (Blob::File { .. }, Blob::Absent) => out.push((format!("the {noun} is removed: {never}"), None)),
+        (Blob::File { .. }, Blob::NotFile) => out.push((
+            format!("the {noun} is replaced by a link, a directory or a submodule: {never}"),
+            None,
+        )),
+        (Blob::Absent, Blob::NotFile) => {
+            out.push((format!("a new {noun} that is not a regular file"), None));
+        }
+        (Blob::Absent, Blob::File { bytes, oid, filtered }) => {
+            if let Some(other) = seen.alike(repo, head, path)?.first() {
+                out.push((
+                    format!("reads as {other} on a case-insensitive file system, which it would overwrite: {never}"),
+                    None,
+                ));
+            } else if kind == Guarded::Golden
+                && let Some(problem) = golden_problem(repo, head, specialist, (&bytes, oid.as_deref(), filtered), seen)?
+            {
+                out.push((problem, None));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The weakenings of the guarded proof files of `others` (each the path as git names it, its kind, its exact
+/// spelling and its specialist, [`guarded`]) that a merge would carry changed, read `at` the lane head or in the
+/// integration worktree, against the integration head `head`. A path spelled otherwise than exactly, or that a
+/// case-insensitive file system reads as another path the merge carries, is refused unread.
+fn guarded_weakenings(
+    repo: &Repo,
+    at: Carried<'_>,
+    head: &str,
+    others: &[(String, Guarded, String, String)],
+) -> Result<Vec<Weakening>, CasterError> {
+    let mut out = Vec::new();
+    let mut seen = Provenance::default();
+    let mut carried: BTreeMap<String, &str> = BTreeMap::new();
+    for (path, kind, exact, specialist) in others {
+        let alike = carried.get(&path.to_lowercase()).copied();
+        let found = if exact.is_empty() {
+            vec![(
+                "holds an 8.3 short name (a `~` and digits) for the specialist's directory or a part below proof/, \
+                 which may read as another proof file; a proof file is spelled exactly"
+                    .to_string(),
+                None,
+            )]
+        } else if let Some(other) = alike {
+            vec![(
+                format!("reads as {other}, which the merge also carries, on a case-insensitive file system"),
+                None,
+            )]
+        } else if path != exact {
+            vec![(
+                format!(
+                    "reads as {exact} on Windows or a case-insensitive file system; a proof file is spelled exactly so"
+                ),
+                None,
+            )]
+        } else {
+            match kind {
+                Guarded::Rubric => rubric(repo, at, head, path, specialist)?,
+                Guarded::Mutants => mutants(repo, at, head, path)?,
+                Guarded::Golden | Guarded::KnownBad => artifact(repo, at, head, (path, *kind, specialist), &mut seen)?,
+            }
+        };
+        carried.entry(path.to_lowercase()).or_insert(path);
+        out.extend(found.into_iter().map(|(what, lift)| Weakening {
+            path: path.clone(),
+            what,
+            lift,
+        }));
+    }
+    Ok(out)
+}
+
 /// One loosening of the owner's Allow, split: `<item>.<field>=<value>`.
 struct Loosening {
     item: String,
@@ -645,9 +1490,15 @@ pub(crate) fn weakenings(
     let mut found: Vec<Weakening> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut receipts: Option<Vec<Receipt>> = None;
+    let mut others: Vec<(String, Guarded, String, String)> = Vec::new();
     for p in paths {
         let path = p.trim_start_matches("./").to_string();
         let Some((exact, specialist)) = exam_path(cfg, &scope, &path.replace('\\', "/")) else {
+            if let Some((kind, exact, specialist)) = guarded(cfg, &scope, &path.replace('\\', "/"))
+                && seen.insert(path.clone())
+            {
+                others.push((path, kind, exact, specialist));
+            }
             continue;
         };
         if path != exact || !seen.insert(path.clone()) {
@@ -702,6 +1553,7 @@ pub(crate) fn weakenings(
             }
         }
     }
+    found.extend(guarded_weakenings(repo, at, head, &others)?);
     if found.is_empty() {
         return Ok(Ratchet::default());
     }
@@ -818,20 +1670,25 @@ fn loosen_command(id: &str, sha: &str, weak: &[Weakening]) -> Option<String> {
 pub(crate) fn refusal(id: &str, sha: &str, r: &Ratchet) -> CasterError {
     let sha8 = sha.get(..8).unwrap_or(sha);
     let mut message = format!(
-        "{id} at {sha8} weakens an exam against the integration branch's head (R-PROOF-01): {}.",
+        "{id} at {sha8} weakens a specialist's exam or what it is measured against, against the integration \
+         branch's head (R-PROOF-01): {}.",
         summary(&r.weak)
     );
     if r.weak.iter().all(|w| w.lift.is_some()) {
         message.push_str(&format!(
-            " Only the owner can loosen an exam, for that commit: an allow-protected act at {sha8} naming each \
-             change as --loosen <item>.<field>=<value>, the value the exam now holds"
+            " Only the owner can loosen an exam or a rubric, for that commit: an allow-protected act at {sha8} \
+             naming each change as --loosen <item>.<field>=<value> (a rubric item by its id), the value the file \
+             now holds"
         ));
     } else {
         message.push_str(&format!(
             " An item removed or renamed, a class, its required or fail_to_pass, or [regression] shrunk, a \
              threshold's metric or direction changed or a bound dropped, a noise floor no engine receipt measured, \
-             and a field this caster does not know are never loosened: drop that change from {id}, or the owner \
-             commits it on the integration branch"
+             a field this caster does not know, a rubric item that is not one binary question, a known-bad or a \
+             mutant spec removed or changed, a golden replaced or removed, a new golden that is empty, holds a \
+             known-bad's content or is neither engine evidence of a passed receipt nor the owner's own commit, and a \
+             proof file not spelled exactly are never loosened: drop that change from {id}, or the owner commits it \
+             on the integration branch"
         ));
     }
     if !r.idle.is_empty() {
@@ -1028,6 +1885,119 @@ mod tests {
             receipt("A1-S1", &other, &[("a.x", 0.5), ("a.x", 0.7)]),
         ];
         assert!(problem("A1-S1@abcdef12", "a.x", &two).contains("begins more than one lane head"));
+    }
+
+    /// The guarded proof files are read as the charter scope reads them: a respelling Windows or a case-insensitive
+    /// file system reads as one gives the exact spelling it reads as, which differs, and a `~` below `proof/` gives
+    /// none; anything else under the specialist's directory is not guarded here (the exam is `exam_path`'s).
+    #[test]
+    fn ratchet_guarded_files_are_spelled_exactly() {
+        use caster_contracts::config::SpecialistSection;
+        let mut cfg = ProjectConfig::default();
+        cfg.schema = 2;
+        for (id, charter) in [("head", "CORE0"), ("alpha", "DOC0")] {
+            let mut sec = SpecialistSection::default();
+            sec.charter = charter.into();
+            cfg.specialists.insert(id.into(), sec);
+        }
+        let scope = CharterScope::of(&cfg).unwrap();
+        let read = |p: &str| guarded(&cfg, &scope, p);
+        let exact = |p: &str| read(p).map(|(_, e, _)| e);
+        for p in [
+            "specialists/alpha/proof/rubric.toml",
+            "specialists/alpha/proof/mutants.toml",
+            "specialists/alpha/proof/golden/g1.png",
+            "specialists/alpha/proof/golden/sub/G2.PNG",
+            "specialists/alpha/proof/known-bad/alpha.edge/thin.png",
+        ] {
+            assert_eq!(exact(p).as_deref(), Some(p), "{p}");
+        }
+        assert_eq!(
+            read("specialists/alpha/proof/golden/g1.png").unwrap().0,
+            Guarded::Golden
+        );
+        assert_eq!(
+            read("specialists/alpha/proof/known-bad/x/y.png").unwrap().0,
+            Guarded::KnownBad
+        );
+        assert_eq!(read("specialists/alpha/proof/rubric.toml").unwrap().0, Guarded::Rubric);
+        for (p, reads) in [
+            (
+                "specialists/alpha/proof/Golden/g1.png",
+                "specialists/alpha/proof/golden/g1.png",
+            ),
+            (
+                "Specialists/ALPHA/proof/rubric.toml",
+                "specialists/alpha/proof/rubric.toml",
+            ),
+            (
+                "specialists/alpha/proof/RUBRIC.TOML",
+                "specialists/alpha/proof/rubric.toml",
+            ),
+            (
+                "specialists/alpha/proof/mutants.toml.",
+                "specialists/alpha/proof/mutants.toml",
+            ),
+            (
+                "specialists/alpha/proof/known-bad./x.png",
+                "specialists/alpha/proof/known-bad/x.png",
+            ),
+            (
+                "specialists/alpha/proof/golden/g1.png::$DATA",
+                "specialists/alpha/proof/golden/g1.png",
+            ),
+        ] {
+            assert_eq!(exact(p).as_deref(), Some(reads), "{p}");
+        }
+        for p in [
+            "specialists/alpha/proof/KNOWN-~1/x.png",
+            "specialists/alpha/proof/golden/G1LOOK~1.PNG",
+            "specialists/ALPHA~1/proof/golden/g1.png",
+            "specialists/alpha/proof/GOLDEN~1/g1.png",
+        ] {
+            assert_eq!(exact(p).as_deref(), Some(""), "{p}");
+        }
+        // A `~` that no 8.3 short name holds is a plain name.
+        for p in [
+            "specialists/alpha/proof/golden/hero~v2.png",
+            "specialists/alpha/proof/known-bad/a~b/edge~thin.png",
+        ] {
+            assert_eq!(exact(p).as_deref(), Some(p), "{p}");
+        }
+        for (name, short) in [
+            ("KNOWN-~1", true),
+            ("ABCDE~10", true),
+            ("AB~3.P", true),
+            ("hero~v2.png", false),
+            ("~1", false),
+            ("ABCDEFG~1", false),
+            ("AB~1.PNGS", false),
+            ("AB~1.P.Q", false),
+        ] {
+            assert_eq!(short_name(name), short, "{name}");
+        }
+        for p in [
+            "specialists/alpha/proof/exam.toml",
+            "specialists/alpha/proof/golden",
+            "specialists/alpha/proof/data/palette.toml",
+            "specialists/alpha/canon/charter.md",
+            "docs/golden/g1.png",
+        ] {
+            assert_eq!(read(p), None, "{p}");
+        }
+    }
+
+    /// A Git LFS pointer reads as the content it names, so a golden compares alike as the file and as its pointer.
+    #[test]
+    fn ratchet_lfs_pointer_compares_by_its_content() {
+        let file = b"the accepted look\n";
+        let hash = caster_io::fsx::sha256_hex(file);
+        let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize 18\n");
+        assert_eq!(content(file), (hash.clone(), 18));
+        assert_eq!(content(pointer.as_bytes()), (hash.clone(), 18));
+        let upper = pointer.replace(&hash, &hash.to_ascii_uppercase());
+        assert_ne!(content(upper.as_bytes()).0, hash, "an oid is lower-case hex");
+        assert_eq!(lfs_pointer(b"version 1\noid sha256:00\n"), None);
     }
 
     #[test]

@@ -295,6 +295,9 @@ pub enum Event {
     /// A proof step's receipt (`caster.receipt/1`, docs/design/specialists.md §7.3 step 9).
     #[serde(rename = "proof.ran")]
     ProofRan(crate::proof::Receipt),
+    /// A commit the engine made on the integration branch from an owner act (docs/design/specialists.md §3.4, §7.6).
+    #[serde(rename = "engine.committed")]
+    EngineCommitted(EngineCommitted),
     /// A line without a kind, or of a kind this version does not know.
     #[default]
     #[serde(rename = "other", other)]
@@ -333,6 +336,7 @@ impl Event {
             Self::RequestPlanned(_) => "request.planned",
             Self::RequestAnswered(_) => "request.answered",
             Self::ProofRan(_) => "proof.ran",
+            Self::EngineCommitted(_) => "engine.committed",
             Self::Other => "other",
         }
     }
@@ -536,6 +540,41 @@ pub struct RequestAnswered {
     pub summary: String,
     /// The answer, at most 15 lines.
     pub answer: Vec<String>,
+}
+
+/// `engine.committed`: a commit the engine made on the integration branch from an owner act (docs/design/specialists.md
+/// §3.4): a specialist's `notes.md`, an escape's known-bad, an accepted golden, `debt.toml`. Golden provenance reads
+/// it (§7.6): an integration commit no `merged` and no `engine.committed` line names is the owner's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EngineCommitted {
+    /// The commit, a full SHA.
+    pub sha: String,
+    /// What it commits (`kind` is the line's own tag).
+    pub commit_kind: EngineCommitKind,
+    /// The `ts` of the owner act it carries out.
+    pub act: String,
+}
+
+/// What an engine commit writes (`engine.committed`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum EngineCommitKind {
+    /// A specialist's `canon/notes.md`.
+    #[default]
+    Notes,
+    /// An escape's known-bad artifact, under `proof/known-bad/`.
+    KnownBad,
+    /// Goldens the owner accepted, under `proof/golden/`.
+    Golden,
+    /// A specialist's `proof/debt.toml`.
+    Debt,
+    /// A kind this version does not know, read so the line still names its commit: golden provenance must never
+    /// take an engine commit for the owner's because a newer caster wrote it.
+    #[serde(other)]
+    Other,
 }
 
 /// `pushed`.

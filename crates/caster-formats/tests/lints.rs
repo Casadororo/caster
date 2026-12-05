@@ -7,6 +7,7 @@ use caster_contracts::ErrorCode;
 use caster_contracts::flow::{PlannedSlice, ReviewPacket};
 use caster_contracts::locale::Locale;
 use caster_contracts::owner::{DecisionEntry, NewQuestion, StatusEntry};
+use caster_contracts::proof::MutantRange;
 use caster_contracts::review::{Decision, DecisionValue, Finding, Review};
 use caster_formats::exam::{self, Placeholder};
 use caster_formats::secrets::{self, SecretHit};
@@ -318,6 +319,46 @@ args = { seed = ["1"], scene = ["--all"] }
     };
     assert!(msg.contains("{input:1} names no input (the item has 1)"), "{msg}");
     assert!(msg.contains("{from} needs the item's `from`"), "{msg}");
+}
+
+/// Mutant specs (`proof/mutants.toml`, specialists §3.3) parse as strictly as the exam: an unknown key is an error
+/// with its line, and each spec needs an item, an operator name, a plain golden path and ordered finite ranges; an
+/// integer range stays integers, a range with a non-integer end reads as numbers.
+#[test]
+fn mutants_parse_is_strict() {
+    let ok = concat!(
+        "[[mutant]]\nitem = \"alpha.outline\"\nop = \"line_erode\"\n",
+        "params = { px = [1, 3], blur = [0.5, 2] }\ngolden = \"golden/g2.png\"\n",
+    );
+    let m = exam::parse_mutants(ok).expect("a spec parses");
+    assert_eq!(m.mutant.len(), 1);
+    assert_eq!(m.mutant[0].params["px"], MutantRange::Int([1, 3]));
+    assert_eq!(m.mutant[0].params["blur"], MutantRange::Float([0.5, 2.0]));
+    assert!(exam::parse_mutants("").unwrap().mutant.is_empty());
+    for (text, line) in [
+        (format!("{ok}seed = 3\n"), 6),
+        ("[[mutant]]\nitem = \"a.b\"\nparams = { px = [1] }\n".to_string(), 3),
+        ("[mutant]\nitem = \"a.b\"\n".to_string(), 1),
+    ] {
+        match exam::parse_mutants(&text) {
+            Err(FormatError::Syntax { line: l, message }) => assert_eq!(l, line, "{text}: {message}"),
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+    let bad = "[[mutant]]\nop = \"Erode!\"\nparams = { Px = [3, 1], f = [2.0, 1.5] }\ngolden = \"../canon/x.md\"\n";
+    let Err(FormatError::Invalid(msg)) = exam::parse_mutants(bad) else {
+        panic!("{bad} parsed");
+    };
+    for want in [
+        "mutant 1: `item` names no exam item",
+        "`op` is not an operator name",
+        "`golden` is not a plain relative path",
+        "parameter \"Px\" is not a name",
+        "parameter Px is not a finite range",
+        "parameter f is not a finite range",
+    ] {
+        assert!(msg.contains(want), "{want} in {msg}");
+    }
 }
 
 /// The argument grammar (§7.3 step 5, BR011): a value is `[a-z0-9][a-z0-9._=-]*`, so none reads as an option, a

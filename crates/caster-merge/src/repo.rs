@@ -285,6 +285,22 @@ impl<'a> Repo<'a> {
     /// `core.quotePath=false`, `LC_ALL=C`, no terminal prompt) and the context's git environment. A nonzero exit
     /// is not an error here; a git that cannot start is `GIT_FAILED`.
     pub fn git_raw(&self, args: &[&str]) -> Result<Output, CasterError> {
+        self.git_run(args, None)
+    }
+
+    /// The object name git gives `bytes` as a blob, as they are (`git hash-object --no-filters --stdin`, nothing
+    /// written).
+    pub fn blob_name(&self, bytes: &[u8]) -> Result<String, CasterError> {
+        let out = self.git_run(&["hash-object", "--no-filters", "--stdin"], Some(bytes.to_vec()))?;
+        let name = out.stdout.trim();
+        if !out.success() || name.is_empty() || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(CasterError::new(ErrorCode::GitFailed, "git hash-object failed"));
+        }
+        Ok(name.to_ascii_lowercase())
+    }
+
+    /// [`Repo::git_raw`] with `stdin` written to git's input.
+    fn git_run(&self, args: &[&str], stdin: Option<Vec<u8>>) -> Result<Output, CasterError> {
         let mut full: Vec<&str> = vec!["--no-optional-locks", "-c", "core.quotePath=false"];
         full.extend_from_slice(args);
         let (mut set, remove) = git_overlay(self.ctx);
@@ -295,7 +311,7 @@ impl<'a> Repo<'a> {
             cwd: Some(self.dir.clone()),
             timeout: Some(GIT_TIMEOUT),
             env: EnvPolicy::Overlay { set, remove },
-            stdin: None,
+            stdin,
         };
         proc::run("git", &full, &opts).map_err(|e| CasterError::new(ErrorCode::GitFailed, e.message))
     }

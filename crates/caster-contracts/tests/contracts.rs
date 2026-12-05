@@ -252,6 +252,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         PushedEvent,
         AskAdded,
         CharterOpened,
+        EngineCommitted,
         RequestPlanned,
         RequestAnswered,
         UserPromptProvenance,
@@ -309,6 +310,10 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         ExamClass,
         ExamRegression,
         ExamNightly,
+        Rubric,
+        RubricItem,
+        Mutants,
+        MutantSpec,
         Receipt,
         ReceiptItem,
         EvidenceManifest,
@@ -1565,6 +1570,48 @@ fn charter_opened_event_round_trips() {
         }
         other => panic!("unexpected event {other:?}"),
     }
+}
+
+/// `engine.committed` (specialists §3.4, §7.6): a commit the engine made from an owner act names its full SHA, what it
+/// commits (`commit_kind`, since `kind` is the line's tag) and the act's `ts`, and validates against the ledger's
+/// schema. Golden provenance reads it: an integration commit no `merged` and no `engine.committed` line names is the
+/// owner's own.
+#[test]
+fn engine_committed_line_round_trips() {
+    let sha = "e".repeat(40);
+    let line = json!({"v":1,"ts":"2026-12-05T10:00:00Z","src":{"engine":true},"kind":"engine.committed",
+        "sha":sha,"commit_kind":"known_bad","act":"2026-12-05T09:59:00Z"});
+    let parsed: ledger::LedgerLine = serde_json::from_value(line.clone()).unwrap();
+    assert_eq!(parsed.event.kind(), "engine.committed");
+    let ledger::Event::EngineCommitted(c) = &parsed.event else {
+        panic!("unexpected event {:?}", parsed.event)
+    };
+    assert_eq!(
+        (c.sha.as_str(), c.commit_kind, c.act.as_str()),
+        (sha.as_str(), ledger::EngineCommitKind::KnownBad, "2026-12-05T09:59:00Z")
+    );
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), line, "written back as read");
+    let ledger_schema = jsonschema::validator_for(schema::schema("caster.ledger/1").unwrap().as_value()).unwrap();
+    assert!(ledger_schema.is_valid(&line));
+    for (k, word) in [
+        (ledger::EngineCommitKind::Notes, "notes"),
+        (ledger::EngineCommitKind::KnownBad, "known_bad"),
+        (ledger::EngineCommitKind::Golden, "golden"),
+        (ledger::EngineCommitKind::Debt, "debt"),
+    ] {
+        assert_eq!(serde_json::to_value(k).unwrap(), word);
+    }
+    // A kind this version does not know still reads, as `other`, so the line keeps naming its commit: a newer
+    // caster's engine commit never passes for the owner's own.
+    let newer: ledger::LedgerLine =
+        serde_json::from_value(json!({"kind":"engine.committed","sha":sha,"commit_kind":"accepted_baseline"})).unwrap();
+    let ledger::Event::EngineCommitted(c) = &newer.event else {
+        panic!("unexpected event {:?}", newer.event)
+    };
+    assert_eq!(
+        (c.sha.as_str(), c.commit_kind),
+        (sha.as_str(), ledger::EngineCommitKind::Other)
+    );
 }
 
 /// `request.planned` and `request.answered` (specialists §5.1, §9.1): an intake outcome names its request and the

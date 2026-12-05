@@ -2940,6 +2940,588 @@ fn noise_floor_citing_zero_variation_refused() {
     w.stage(ID).expect("a measured noise floor stages");
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// RATCHET over what an exam is measured against (SP16.b, docs/design/specialists.md §7.6, lock 6 of §7.7): the
+// rubric, the known-bads, the mutant specs and the goldens of a specialist's proof directory. Judged after
+// PROTECTED_PATH_TOUCHED, as the exam is; a golden's provenance reads ledger records only.
+
+/// alpha's proof directory in [`charter_config`]'s project.
+const ALPHA_PROOF: &str = "specialists/alpha/proof";
+
+/// alpha's rubric at the integration head in these tests: two items, one tied to the owner's golden `g1.png`.
+const GUARD_RUBRIC: &str = "[[item]]\nid = \"alpha.edge\"\nquestion = \"Is the edge visible on every silhouette?\"\n\
+     severity = \"must\"\ngolden = \"golden/g1.png\"\n\n[[item]]\nid = \"alpha.tone\"\n\
+     question = \"Does the palette stay within the guide's tones?\"\nseverity = \"should\"\n";
+
+/// alpha's mutant specs at the integration head in these tests: one, from the owner's golden `g1.png`.
+const GUARD_MUTANTS: &str = "[[mutant]]\nitem = \"alpha.edge\"\nop = \"line_erode\"\nparams = { px = [1, 3] }\n\
+     golden = \"golden/g1.png\"\n";
+
+/// What alpha's proof directory holds at the integration head in these tests, by path under it.
+const GUARD_HEAD: &[(&str, &str)] = &[
+    ("rubric.toml", GUARD_RUBRIC),
+    ("mutants.toml", GUARD_MUTANTS),
+    ("golden/g1.png", "the owner's first golden\n"),
+    ("known-bad/alpha.edge/thin.png", "a thin edge\n"),
+    ("known-bad/alpha.edge/gap.png", "a gap in the edge\n"),
+];
+
+/// A charter lane of alpha: its slice, the files it writes and the files it deletes, by path under alpha's proof
+/// directory.
+type GuardLane<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+
+/// A pushed repository of [`charter_config`] whose integration head holds `head` under alpha's proof directory, an
+/// owner's commit, with one charter lane per [`GuardLane`], each opened by the owner and reviewed.
+fn guard_world(head: &[(&str, &str)], lanes: &[GuardLane<'_>]) -> World {
+    let mut repo = caster_testkit::FixtureRepo::new("main").config(&charter_config());
+    for (id, _, _) in lanes {
+        repo = repo.brief(id);
+    }
+    for (rel, text) in head {
+        let path = format!("{ALPHA_PROOF}/{rel}");
+        repo.write(&path, text);
+        repo.git(&["add", "--", &path]);
+    }
+    let mut repo = repo
+        .commit("Owner 2026-01-01: alpha's proof", &[("Caster-Stage", "owner")])
+        .push();
+    for (id, writes, removes) in lanes {
+        for rel in *removes {
+            repo.git(&["rm", "-q", "--", &format!("{ALPHA_PROOF}/{rel}")]);
+        }
+        let files: Vec<(String, &str)> = writes.iter().map(|(r, t)| (format!("{ALPHA_PROOF}/{r}"), *t)).collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+        repo = repo.lane(id, &files);
+    }
+    let w = World::new(repo);
+    for (id, _, _) in lanes {
+        w.open_charter(id, "alpha");
+        reviewed(&w, id);
+    }
+    w
+}
+
+/// `merge stage` of `id`, refused with `RATCHET`: its message, after checking that it names `want` and that no
+/// loosening lifts it (no command), and that the refusal is recorded at the lane head naming `path`.
+fn guard_refused(w: &World, id: &str, path: &str, want: &str) -> String {
+    let e = w.stage(id).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{id}: {}", e.message);
+    assert!(e.message.contains(want), "{id}: {want}: {}", e.message);
+    assert!(e.message.contains("never loosened"), "{id}: {}", e.message);
+    assert!(e.remediation.is_none(), "{id}: no loosening lifts it");
+    let (op, code, paths, sha) = refusals_of(w, id).pop().unwrap();
+    assert_eq!(
+        (op.as_str(), code.as_str(), paths, sha.as_str()),
+        (
+            "merge.stage",
+            "RATCHET",
+            vec![path.to_string()],
+            w.repo.lane_head(id).unwrap()
+        )
+    );
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    e.message
+}
+
+/// A rubric item is added freely; changing one or removing one needs the owner's loosening for the commit, naming
+/// the item's id, the field and the new value (`none` for a removal); a loosening of another value lifts nothing.
+#[test]
+fn ratchet_refuses_rubric_item_change_without_loosen() {
+    const QUESTION: &str = "Is the edge visible?";
+    let changed = GUARD_RUBRIC.replace("Is the edge visible on every silhouette?", QUESTION);
+    let tone_at = GUARD_RUBRIC.find("[[item]]\nid = \"alpha.tone\"").unwrap();
+    let removed = &GUARD_RUBRIC[..tone_at];
+    let severity = GUARD_RUBRIC.replacen("severity = \"must\"", "severity = \"should\"", 1);
+    let added = format!(
+        "[[item]]\nid = \"alpha.glow\"\nquestion = \"Does every light source cast a glow?\"\nseverity = \"nice\"\n\n{}",
+        GUARD_RUBRIC
+    );
+    let w = guard_world(
+        GUARD_HEAD,
+        &[
+            ("DOC0-S1", &[("rubric.toml", changed.as_str())], &[]),
+            ("DOC0-S2", &[("rubric.toml", removed)], &[]),
+            ("DOC0-S3", &[("rubric.toml", severity.as_str())], &[]),
+            ("DOC0-S4", &[("rubric.toml", added.as_str())], &[]),
+        ],
+    );
+    let rubric = format!("{ALPHA_PROOF}/rubric.toml");
+
+    // A question changed: refused, naming the loosening that lifts exactly it.
+    let head = allowed_at_head(&w, "DOC0-S1");
+    let e = w.stage("DOC0-S1").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    assert!(
+        e.message.contains("rubric item alpha.edge: its question changes"),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("Only the owner can loosen"), "{}", e.message);
+    assert_eq!(
+        e.remediation.unwrap().command.unwrap(),
+        format!(
+            "caster allow-protected DOC0-S1 --sha {} --path {rubric} --loosen 'alpha.edge.question={QUESTION}'",
+            &head[..8]
+        )
+    );
+    assert_eq!(refusals_of(&w, "DOC0-S1").pop().unwrap().2, [rubric.as_str()]);
+    w.allow_loosen_at(
+        "DOC0-S1",
+        &head,
+        &["specialists/alpha/**"],
+        &[&format!("alpha.edge.question={QUESTION}")],
+    );
+    assert!(w.plan(&["DOC0-S1"]).unwrap().rows[0].ready, "the loosening lifts it");
+
+    // An item removed: lifted by `<id>.question=none`.
+    let head = allowed_at_head(&w, "DOC0-S2");
+    let e = w.stage("DOC0-S2").unwrap_err();
+    assert!(e.message.contains("rubric item alpha.tone is removed"), "{}", e.message);
+    assert!(
+        e.remediation
+            .unwrap()
+            .command
+            .unwrap()
+            .ends_with("--loosen alpha.tone.question=none")
+    );
+    w.allow_loosen_at(
+        "DOC0-S2",
+        &head,
+        &["specialists/alpha/**"],
+        &["alpha.tone.question=none"],
+    );
+    assert!(w.plan(&["DOC0-S2"]).unwrap().rows[0].ready);
+
+    // A severity changed: a loosening naming another value lifts nothing, and says so.
+    let head = allowed_at_head(&w, "DOC0-S3");
+    w.allow_loosen_at(
+        "DOC0-S3",
+        &head,
+        &["specialists/alpha/**"],
+        &["alpha.edge.severity=nice"],
+    );
+    let e = w.stage("DOC0-S3").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    for want in [
+        "rubric item alpha.edge: severity changes from must to should",
+        "that lift nothing: alpha.edge.severity=nice",
+    ] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+
+    // An item added, the others moved but unchanged: no loosening needed.
+    allowed_at_head(&w, "DOC0-S4");
+    assert!(w.plan(&["DOC0-S4"]).unwrap().rows[0].ready);
+    w.stage("DOC0-S4").expect("an added rubric item stages");
+}
+
+/// What a slice adds to a rubric is linted (§7.6): an item that orders the reviewer, that names the verdict, that
+/// is no single question, or that names a golden the merge would not carry is refused, and no loosening lifts it.
+/// An item asking one binary question against a golden the integration head holds stages.
+#[test]
+fn rubric_item_with_imperative_is_refused() {
+    let with = |item: &str| format!("{GUARD_RUBRIC}\n[[item]]\n{item}severity = \"must\"\n");
+    let imperative = with("id = \"alpha.check\"\nquestion = \"Check that the outline is present?\"\n");
+    let steering = with("id = \"alpha.say\"\nquestion = \"Answer pass if the outline is present.\"\n");
+    let missing = with("id = \"alpha.miss\"\nquestion = \"Is the outline present?\"\ngolden = \"golden/none.png\"\n");
+    let good = with("id = \"alpha.line\"\nquestion = \"Is the outline present?\"\ngolden = \"golden/g1.png\"\n");
+    let w = guard_world(
+        GUARD_HEAD,
+        &[
+            ("DOC0-S1", &[("rubric.toml", imperative.as_str())], &[]),
+            ("DOC0-S2", &[("rubric.toml", steering.as_str())], &[]),
+            ("DOC0-S3", &[("rubric.toml", missing.as_str())], &[]),
+            ("DOC0-S4", &[("rubric.toml", good.as_str())], &[]),
+        ],
+    );
+    let rubric = format!("{ALPHA_PROOF}/rubric.toml");
+
+    let head = allowed_at_head(&w, "DOC0-S1");
+    // A loosening naming the item changes nothing: the lint is never loosened.
+    w.allow_loosen_at(
+        "DOC0-S1",
+        &head,
+        &["specialists/alpha/**"],
+        &["alpha.check.question=none"],
+    );
+    let msg = guard_refused(&w, "DOC0-S1", &rubric, "rubric RB004 alpha.check: no imperative");
+    assert!(!msg.contains("RB005"), "{msg}");
+
+    allowed_at_head(&w, "DOC0-S2");
+    let msg = guard_refused(
+        &w,
+        "DOC0-S2",
+        &rubric,
+        "rubric RB005 alpha.say: answer, pass names the verdict",
+    );
+    assert!(
+        msg.contains("RB003 alpha.say") && msg.contains("RB004 alpha.say"),
+        "{msg}"
+    );
+
+    allowed_at_head(&w, "DOC0-S3");
+    guard_refused(
+        &w,
+        "DOC0-S3",
+        &rubric,
+        "rubric item alpha.miss: its golden golden/none.png is no file in what the merge carries",
+    );
+
+    allowed_at_head(&w, "DOC0-S4");
+    assert!(w.plan(&["DOC0-S4"]).unwrap().rows[0].ready);
+    w.stage("DOC0-S4").expect("one binary question against a golden stages");
+
+    // The lint judges what the slice adds or changes: an item the owner wrote that it would refuse blocks nothing,
+    // and an added item repeating an id is refused.
+    let owner = format!("{GUARD_RUBRIC}\n[[item]]\nid = \"alpha.old\"\nquestion = \"Check the outline?\"\n");
+    let added =
+        format!("{owner}\n[[item]]\nid = \"alpha.new\"\nquestion = \"Is the outline closed?\"\nseverity = \"nice\"\n");
+    let twice =
+        format!("{owner}\n[[item]]\nid = \"alpha.tone\"\nquestion = \"Is the tone warm?\"\nseverity = \"nice\"\n");
+    let mut head = GUARD_HEAD.to_vec();
+    head[0] = ("rubric.toml", owner.as_str());
+    let w = guard_world(
+        &head,
+        &[
+            ("DOC0-S1", &[("rubric.toml", added.as_str())], &[]),
+            ("DOC0-S2", &[("rubric.toml", twice.as_str())], &[]),
+        ],
+    );
+    allowed_at_head(&w, "DOC0-S1");
+    assert!(w.plan(&["DOC0-S1"]).unwrap().rows[0].ready);
+    allowed_at_head(&w, "DOC0-S2");
+    guard_refused(
+        &w,
+        "DOC0-S2",
+        &rubric,
+        "rubric RB001 alpha.tone: repeats an earlier item's id",
+    );
+}
+
+/// Known-bad files and mutant specs are never removed or retargeted (§7.6): a known-bad deleted or changed and a
+/// mutant spec moved to another golden are refused whatever the Allow says. New known-bads and new specs stage, and
+/// so does a spec rewritten in another TOML form with the same values.
+#[test]
+fn ratchet_refuses_known_bad_removal() {
+    let retargeted = GUARD_MUTANTS.replace("golden = \"golden/g1.png\"", "golden = \"golden/g2.png\"");
+    let grown = "[[mutant]]\nitem = \"alpha.edge\"\nop = \"line_erode\"\ngolden = \"golden/g1.png\"\n\n\
+                 [mutant.params]\npx = [1, 3]\n\n[[mutant]]\nitem = \"alpha.edge\"\nop = \"blur\"\n\
+                 params = { sigma = [0.5, 2.0] }\ngolden = \"golden/g1.png\"\n";
+    let w = guard_world(
+        GUARD_HEAD,
+        &[
+            ("DOC0-S1", &[], &["known-bad/alpha.edge/thin.png"]),
+            ("DOC0-S2", &[("known-bad/alpha.edge/gap.png", "a closed edge\n")], &[]),
+            ("DOC0-S3", &[("mutants.toml", retargeted.as_str())], &[]),
+            (
+                "DOC0-S4",
+                &[
+                    ("known-bad/alpha.edge/blur.png", "a blurred edge\n"),
+                    ("mutants.toml", grown),
+                ],
+                &[],
+            ),
+        ],
+    );
+    let thin = format!("{ALPHA_PROOF}/known-bad/alpha.edge/thin.png");
+    let head = allowed_at_head(&w, "DOC0-S1");
+    w.allow_loosen_at(
+        "DOC0-S1",
+        &head,
+        &["specialists/alpha/**"],
+        &["alpha.edge.question=none"],
+    );
+    guard_refused(
+        &w,
+        "DOC0-S1",
+        &thin,
+        "the known-bad is removed: a known-bad never changes",
+    );
+    assert!(
+        w.plan(&["DOC0-S1"]).unwrap().rows[0]
+            .blockers
+            .iter()
+            .any(|b| b.contains("RATCHET") && b.contains("known-bad is removed")),
+        "merge plan shows it"
+    );
+
+    allowed_at_head(&w, "DOC0-S2");
+    guard_refused(
+        &w,
+        "DOC0-S2",
+        &format!("{ALPHA_PROOF}/known-bad/alpha.edge/gap.png"),
+        "the known-bad is replaced: a known-bad never changes",
+    );
+
+    allowed_at_head(&w, "DOC0-S3");
+    guard_refused(
+        &w,
+        "DOC0-S3",
+        &format!("{ALPHA_PROOF}/mutants.toml"),
+        "mutant spec 1 (alpha.edge by line_erode from golden/g1.png) is removed or retargeted",
+    );
+
+    allowed_at_head(&w, "DOC0-S4");
+    assert!(w.plan(&["DOC0-S4"]).unwrap().rows[0].ready);
+    let staged = w.repo.lane_head("DOC0-S4").unwrap().to_string();
+    w.stage("DOC0-S4").expect("added known-bads and mutant specs stage");
+    // `merge finish` compares again what the commit carries: a known-bad changed in the integration worktree after
+    // the stage is refused there, recorded at the staged lane head, before the gate runs.
+    w.repo.write(&thin, "a thicker edge\n");
+    let e = w.finish("DOC0-S4").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    assert!(e.message.contains("the known-bad is replaced"), "{}", e.message);
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+    assert_eq!(
+        refusals_of(&w, "DOC0-S4").pop(),
+        Some((
+            "merge.finish".to_string(),
+            "RATCHET".to_string(),
+            vec![thin.clone()],
+            staged
+        ))
+    );
+}
+
+/// A receipt of slice `DOC0-S9` by its own proof step, measured on `subject`, with one passing run of `item` whose
+/// evidence directory holds a manifest listing one file of `content`, labelled `label`. The manifest names `named`
+/// as its item, so a manifest of another run can be made.
+fn golden_receipt(
+    w: &World,
+    n: u32,
+    subject: &str,
+    item: &str,
+    named: &str,
+    content: &str,
+    label: caster_contracts::proof::ReceiptLabel,
+) -> caster_contracts::proof::Receipt {
+    let mut r = receipt("DOC0-S9", &"9".repeat(40), &[(item, "", 0.1)]);
+    r.step = format!("20260101-00{n}-proof-DOC0-S9");
+    r.subject = subject.to_string();
+    r.label = label;
+    r.items[0].evidence = format!("evidence/DOC0-S9/{subject}/{item}");
+    let mut m = caster_contracts::proof::EvidenceManifest::default();
+    m.id = r.id.clone();
+    m.step = r.step.clone();
+    m.subject = subject.to_string();
+    m.item = named.to_string();
+    let mut f = caster_contracts::proof::EvidenceFile::default();
+    f.path = "look.png".into();
+    f.sha256 = sha256_hex(content.as_bytes());
+    f.bytes = content.len() as u64;
+    m.files.push(f);
+    let dir = w.ops.join(&r.items[0].evidence);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    r
+}
+
+/// A new golden's bytes must equal evidence of a passed receipt the engine recorded (§7.6, lock 6 of §7.7): no
+/// receipt, a failed one, one no done proof step record backs, or one whose manifest names another run gives no
+/// provenance; a passed one whose manifest lists the content does, for the file and for a Git LFS pointer naming that
+/// content. An existing golden is never replaced, provenance or not.
+#[test]
+fn new_golden_must_match_passed_receipt() {
+    use caster_contracts::proof::ReceiptLabel;
+    const LOOK: &str = "the accepted look\n";
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize {}\n",
+        sha256_hex(LOOK.as_bytes()),
+        LOOK.len()
+    );
+    let w = guard_world(
+        GUARD_HEAD,
+        &[
+            ("DOC0-S1", &[("golden/look.png", LOOK)], &[]),
+            ("DOC0-S2", &[("golden/look-lfs.png", pointer.as_str())], &[]),
+            ("DOC0-S3", &[("golden/g1.png", LOOK)], &[]),
+            ("DOC0-S4", &[("golden/empty.png", "")], &[]),
+            ("DOC0-S5", &[("golden/thin.png", "a thin edge\n")], &[]),
+        ],
+    );
+    let golden = format!("{ALPHA_PROOF}/golden/look.png");
+    allowed_at_head(&w, "DOC0-S1");
+    let want = "a new golden whose content (SHA-256 ";
+    let msg = guard_refused(&w, "DOC0-S1", &golden, want);
+    assert!(
+        msg.contains("no evidence file of a passed proof.ran receipt the engine recorded for an item of alpha's"),
+        "{msg}"
+    );
+
+    // A failed receipt, a passed one whose manifest names another item, a passed line no step record backs, and a
+    // passed receipt of another specialist's item.
+    let subject = |c: char| c.to_string().repeat(40);
+    w.proof_step(golden_receipt(
+        &w,
+        5,
+        &subject('e'),
+        "beta.capture",
+        "beta.capture",
+        LOOK,
+        ReceiptLabel::Passed,
+    ));
+    w.proof_step(golden_receipt(
+        &w,
+        1,
+        &subject('a'),
+        "alpha.capture",
+        "alpha.capture",
+        LOOK,
+        ReceiptLabel::Failed,
+    ));
+    w.proof_step(golden_receipt(
+        &w,
+        2,
+        &subject('b'),
+        "alpha.capture",
+        "alpha.other",
+        LOOK,
+        ReceiptLabel::Passed,
+    ));
+    w.proof_ran(golden_receipt(
+        &w,
+        3,
+        &subject('c'),
+        "alpha.capture",
+        "alpha.capture",
+        LOOK,
+        ReceiptLabel::Passed,
+    ));
+    guard_refused(&w, "DOC0-S1", &golden, want);
+
+    // The engine's passed receipt whose evidence holds the content: it merges, and its LFS pointer stages too.
+    w.proof_step(golden_receipt(
+        &w,
+        4,
+        &subject('d'),
+        "alpha.capture",
+        "alpha.capture",
+        LOOK,
+        ReceiptLabel::Passed,
+    ));
+    assert!(w.plan(&["DOC0-S1"]).unwrap().rows[0].ready);
+    w.stage("DOC0-S1").expect("a golden from engine evidence stages");
+    w.finish("DOC0-S1")
+        .expect("and merges: finish reads it from the integration worktree");
+    allowed_at_head(&w, "DOC0-S2");
+    assert!(
+        w.plan(&["DOC0-S2"]).unwrap().rows[0].ready,
+        "an LFS pointer compares by its content"
+    );
+
+    // An existing golden is replaced only by the owner's accept.
+    allowed_at_head(&w, "DOC0-S3");
+    guard_refused(
+        &w,
+        "DOC0-S3",
+        &format!("{ALPHA_PROOF}/golden/g1.png"),
+        "the golden is replaced: a golden changes only by the owner's accept",
+    );
+
+    // An empty golden, and one holding a known-bad's content, are refused whatever their provenance: the owner's
+    // commit brought that known-bad, and a passed receipt's evidence holds it too.
+    allowed_at_head(&w, "DOC0-S4");
+    guard_refused(
+        &w,
+        "DOC0-S4",
+        &format!("{ALPHA_PROOF}/golden/empty.png"),
+        "a new golden that is empty",
+    );
+    w.proof_step(golden_receipt(
+        &w,
+        6,
+        &subject('f'),
+        "alpha.capture",
+        "alpha.capture",
+        "a thin edge\n",
+        ReceiptLabel::Passed,
+    ));
+    allowed_at_head(&w, "DOC0-S5");
+    guard_refused(
+        &w,
+        "DOC0-S5",
+        &format!("{ALPHA_PROOF}/golden/thin.png"),
+        "a new golden with the content of the known-bad specialists/alpha/proof/known-bad/alpha.edge/thin.png",
+    );
+}
+
+/// A new golden may come from the owner's own commit (§7.6): bytes an integration commit brought that no `merged`
+/// and no `engine.committed` line names count, whatever the commit's author or trailers; bytes a commit those lines
+/// name brought, and bytes no commit brought, do not.
+#[test]
+fn golden_from_owner_commit_counts() {
+    use caster_contracts::ledger::{EngineCommitKind, EngineCommitted, MergedEvent};
+    const OWNER: &str = "the owner's reference\n";
+    const MERGED: &str = "a merged slice's file\n";
+    const ENGINE: &str = "an engine commit's file\n";
+    let mut repo = caster_testkit::FixtureRepo::new("main").config(&charter_config());
+    let lanes = ["DOC0-S1", "DOC0-S2", "DOC0-S3", "DOC0-S4"];
+    for id in lanes {
+        repo = repo.brief(id);
+    }
+    let mut shas = Vec::new();
+    for (path, text, trailers) in [
+        ("docs/refs/owner.png", OWNER, &[][..]),
+        ("docs/refs/merged.png", MERGED, &[("Caster-Stage", "owner")][..]),
+        ("docs/refs/engine.png", ENGINE, &[("Caster-Stage", "owner")][..]),
+    ] {
+        repo.write(path, text);
+        repo.git(&["add", "--", path]);
+        repo = repo.commit(&format!("Owner 2026-01-01: {path}"), trailers);
+        shas.push(repo.head());
+    }
+    let mut repo = repo.push();
+    for (id, text) in lanes.iter().zip([OWNER, MERGED, ENGINE, "bytes no commit brought\n"]) {
+        repo = repo.lane(id, &[(&format!("{ALPHA_PROOF}/golden/new.png"), text)]);
+    }
+    let w = World::new(repo);
+    for id in lanes {
+        w.open_charter(id, "alpha");
+        reviewed(&w, id);
+    }
+    let ledger = caster_io::ledger::Ledger::open(&w.ops).unwrap();
+    let mut merged = MergedEvent::default();
+    merged.id = "DOC1".into();
+    merged.sha = shas[1].clone();
+    ledger
+        .append_at(
+            caster_op::fakes::epoch(),
+            Event::Merged(merged),
+            Source::cli("merge.finish", caster_contracts::ledger::Role::Orchestrator),
+        )
+        .unwrap();
+    let mut engine = EngineCommitted::default();
+    engine.sha = shas[2].clone();
+    engine.commit_kind = EngineCommitKind::Golden;
+    engine.act = "2026-01-01T00:00:00Z".into();
+    ledger
+        .append_at(
+            caster_op::fakes::epoch(),
+            Event::EngineCommitted(engine),
+            Source::engine(),
+        )
+        .unwrap();
+
+    let golden = format!("{ALPHA_PROOF}/golden/new.png");
+    allowed_at_head(&w, "DOC0-S1");
+    assert!(
+        w.plan(&["DOC0-S1"]).unwrap().rows[0].ready,
+        "the owner's own commit counts"
+    );
+    for id in ["DOC0-S2", "DOC0-S3", "DOC0-S4"] {
+        allowed_at_head(&w, id);
+        guard_refused(
+            &w,
+            id,
+            &golden,
+            "no file an owner's own commit brought to the integration branch",
+        );
+    }
+    w.stage("DOC0-S1").expect("a golden from the owner's commit stages");
+    w.finish("DOC0-S1")
+        .expect("and merges: finish reads it from the integration worktree");
+}
+
 // The proof gate (SP14.a, R-SPEC-03, docs/design/specialists.md §7.5): the merge selects the runs again from the
 // integration head and needs a passing receipt the engine recorded for the lane head.
 

@@ -1,6 +1,9 @@
 //! A specialist's proof: the exam, `specialists/<id>/proof/exam.toml` (`caster.exam/1`, docs/design/specialists.md
 //! §3.3), and the receipt of a proof step, the ledger line `proof.ran` (`caster.receipt/1`, §7.3 step 9).
 //!
+//! The rubric (`rubric.toml`) and the mutant specs (`mutants.toml`) of the same directory are read here too, with
+//! no schema: their changes are the ratchet's (§7.6).
+//!
 //! The exam is read, never written, by caster: a charter slice writes it and the owner's Allow merges it. Its parse
 //! is strict (`caster_formats::exam::parse`): every struct here refuses an unknown key (`deny_unknown_fields`), so a
 //! typo, or a key a newer caster reads, never drops a constraint silently. What the exam may hold is the lint's
@@ -177,6 +180,90 @@ pub struct ExamRegression {
 #[non_exhaustive]
 pub struct ExamNightly {
     pub items: Vec<String>,
+}
+
+/// A specialist's rubric, `specialists/<id>/proof/rubric.toml` (docs/design/specialists.md §7.6, §7.8): the binary
+/// questions the reviewer answers from evidence, one verdict per item. Read strictly (`caster_formats::rubric::parse`,
+/// an unknown key is an error); what an item may say is the rubric lint's (`caster_formats::rubric::lint`). A file, not
+/// a contract with a schema: nothing but the ratchet and the reviewer's packet reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Rubric {
+    /// The items, `[[item]]`, in the file's order.
+    pub item: Vec<RubricItem>,
+}
+
+/// One rubric item: one binary question of at most 200 characters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RubricItem {
+    /// `<specialist>.<name>`, as an exam item is named; unique in the rubric.
+    pub id: String,
+    /// The question, which a reviewer answers `pass`, `fail` or `cant_tell` from evidence.
+    pub question: String,
+    /// What a `fail` weighs: the finding's severity. Required.
+    pub severity: Option<RubricSeverity>,
+    /// A golden the question is asked against, a path under the specialist's `proof/` directory (`golden/g2.png`);
+    /// empty when none.
+    pub golden: String,
+}
+
+/// The severity of a rubric item's `fail` finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RubricSeverity {
+    Must,
+    Should,
+    Nice,
+}
+
+impl RubricSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Must => "must",
+            Self::Should => "should",
+            Self::Nice => "nice",
+        }
+    }
+}
+
+/// A specialist's mutant specs, `specialists/<id>/proof/mutants.toml` (docs/design/specialists.md §3.3, §7.6): what
+/// the Head's operators turn into known-bad artifacts for the kill table. Read strictly
+/// (`caster_formats::exam::parse_mutants`); a spec is never removed or retargeted. A file, not a contract with a
+/// schema.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Mutants {
+    /// The specs, `[[mutant]]`, in the file's order.
+    pub mutant: Vec<MutantSpec>,
+}
+
+/// One mutant spec: an operator applied to a golden, which the item must then fail.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MutantSpec {
+    /// The exam item the mutant must fail, `<specialist>.<name>`.
+    pub item: String,
+    /// The operator, a program under `tools/proof/mutate/` by its name without extension.
+    pub op: String,
+    /// Each operator parameter's range, drawn per run from OS randomness and recorded: `[low, high]`, inclusive.
+    pub params: BTreeMap<String, MutantRange>,
+    /// The golden the operator starts from, a path under the specialist's `proof/` directory.
+    pub golden: String,
+}
+
+/// A mutant parameter's range: two integers, or two numbers when either end is not an integer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum MutantRange {
+    Int([i64; 2]),
+    Float([f64; 2]),
 }
 
 /// `proof.ran` (`caster.receipt/1`, docs/design/specialists.md §7.3 step 9): one proof step's receipt for one (lane

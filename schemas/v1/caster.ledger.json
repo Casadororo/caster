@@ -389,6 +389,20 @@
       ]
     },
     {
+      "description": "A commit the engine made on the integration branch from an owner act (docs/design/specialists.md §3.4, §7.6).",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "engine.committed"
+        }
+      },
+      "$ref": "#/$defs/EngineCommitted",
+      "required": [
+        "kind"
+      ]
+    },
+    {
       "description": "A line without a kind, or of a kind this version does not know.",
       "type": "object",
       "properties": {
@@ -2233,6 +2247,62 @@
         "variation",
         "fingerprint",
         "label"
+      ]
+    },
+    "EngineCommitKind": {
+      "description": "What an engine commit writes (`engine.committed`).",
+      "oneOf": [
+        {
+          "description": "A specialist's `canon/notes.md`.",
+          "type": "string",
+          "const": "notes"
+        },
+        {
+          "description": "An escape's known-bad artifact, under `proof/known-bad/`.",
+          "type": "string",
+          "const": "known_bad"
+        },
+        {
+          "description": "Goldens the owner accepted, under `proof/golden/`.",
+          "type": "string",
+          "const": "golden"
+        },
+        {
+          "description": "A specialist's `proof/debt.toml`.",
+          "type": "string",
+          "const": "debt"
+        },
+        {
+          "description": "A kind this version does not know, read so the line still names its commit: golden provenance must never\ntake an engine commit for the owner's because a newer caster wrote it.",
+          "type": "string",
+          "const": "other"
+        }
+      ]
+    },
+    "EngineCommitted": {
+      "description": "`engine.committed`: a commit the engine made on the integration branch from an owner act (docs/design/specialists.md\n§3.4): a specialist's `notes.md`, an escape's known-bad, an accepted golden, `debt.toml`. Golden provenance reads\nit (§7.6): an integration commit no `merged` and no `engine.committed` line names is the owner's own.",
+      "type": "object",
+      "properties": {
+        "sha": {
+          "description": "The commit, a full SHA.",
+          "type": "string",
+          "default": ""
+        },
+        "commit_kind": {
+          "description": "What it commits (`kind` is the line's own tag).",
+          "$ref": "#/$defs/EngineCommitKind",
+          "default": "notes"
+        },
+        "act": {
+          "description": "The `ts` of the owner act it carries out.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "sha",
+        "commit_kind",
+        "act"
       ]
     }
   }

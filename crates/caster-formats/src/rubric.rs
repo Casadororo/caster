@@ -2,11 +2,212 @@
 //! reviewer answers from evidence, as `[[item]]` tables (`id`, `question`, `severity`, and an optional `golden`, a
 //! path under the specialist's `proof/` directory such as `golden/g2.png`).
 //!
-//! Its whole format and its lint come with the rubric's own change; [`goldens`] reads only what the reviewer's
-//! evidence copy needs (§7.4): the goldens the items name. Every other key is left alone, and so is an `[[item]]`
-//! without a `golden`.
+//! [`parse`] reads the whole format strictly (`caster_contracts::proof::Rubric`: an unknown key is an error, so a
+//! typo never drops a question); what an item may say is [`lint`]'s, which the merge's ratchet runs on the items a
+//! slice adds or changes. [`goldens`] reads only what the reviewer's evidence copy needs (§7.4): the goldens the
+//! items name. Every other key is left alone there, and so is an `[[item]]` without a `golden`.
+//!
+//! **The lint.** A rubric item is one binary question the reviewer answers from evidence, and nothing in it may steer
+//! the verdict (§7.6): no imperative, no "pass" or "answer". Checked without a language model, so it is strict and
+//! English, failing closed: the question opens with an auxiliary or a modal ([`QUESTION_OPENERS`], so it asks yes or
+//! no and orders nothing), ends with its one `?`, is one sentence asking one thing, and holds none of [`STEERING`].
+//! It is a floor, not a judge of intent: a question can still lean on the reviewer in words no list holds, which the
+//! owner reads on the Allow card of the charter slice that adds it.
+//!
+//! | ID | What |
+//! |---|---|
+//! | RB001 | an `id` that is not `<specialist>.<name>` (as an exam item is named), or that repeats another item's |
+//! | RB002 | a `question` that is not one line of printable ASCII of 1 to [`QUESTION_MAX`] characters |
+//! | RB003 | not one question: no `?` at its end, another `?`, a `!`, `;`, quote, backtick, `: ` or `. `, or a second clause (`, is`, `and does`, `or can`, ...) |
+//! | RB004 | an imperative: a first word that is not one of [`QUESTION_OPENERS`] |
+//! | RB005 | a word of the verdict or an instruction to the reviewer ([`STEERING`]) |
+//! | RB006 | no `severity` |
+//! | RB007 | a `golden` that is not a plain relative path ([`golden_ok`]) |
 
-use crate::FormatError;
+use crate::{FormatError, invisible};
+use caster_contracts::proof::{Rubric, RubricItem};
+
+/// The most characters of a rubric question.
+pub const QUESTION_MAX: usize = 200;
+
+/// The words a rubric question opens with, any case: the English auxiliaries and modals, so it asks yes or no.
+pub const QUESTION_OPENERS: &[&str] = &[
+    "is", "are", "was", "were", "am", "do", "does", "did", "has", "have", "had", "can", "could", "will", "would",
+    "shall", "should", "may", "might", "must",
+];
+
+/// The words a rubric question never holds, any case: the reviewer's verdict, and instructions to the reviewer.
+pub const STEERING: &[&str] = &[
+    "pass",
+    "passes",
+    "passed",
+    "passing",
+    "fail",
+    "fails",
+    "failed",
+    "failing",
+    "answer",
+    "answers",
+    "answered",
+    "answering",
+    "ignore",
+    "ignores",
+    "ignored",
+    "ignoring",
+    "yes",
+    "reviewer",
+    "reviewers",
+    "verdict",
+    "verdicts",
+];
+
+/// One finding of the rubric lint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RubricFinding {
+    /// The rule, `RB001` to `RB007` (the module's table).
+    pub id: &'static str,
+    /// The item's place in the rubric, 0-based.
+    pub index: usize,
+    /// The item, by its `id`, or `item <n>` (1-based) when it has none.
+    pub item: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for RubricFinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}: {}", self.id, self.item, self.message)
+    }
+}
+
+/// How a finding names item `n` (0-based) of a rubric.
+fn named(n: usize, item: &RubricItem) -> String {
+    let id = item.id.trim();
+    if id.is_empty() || id.chars().any(invisible) {
+        format!("item {}", n + 1)
+    } else {
+        id.chars().take(80).collect()
+    }
+}
+
+/// Every finding of `rubric`, the rubric of `specialist` (the module's table): [`lint_ids`], then [`lint_item`] of
+/// each item in order. Empty when every item may be used.
+pub fn lint(rubric: &Rubric, specialist: &str) -> Vec<RubricFinding> {
+    let mut out = lint_ids(rubric, specialist);
+    for (n, item) in rubric.item.iter().enumerate() {
+        out.extend(lint_item(n, item));
+    }
+    out
+}
+
+/// RB001 over the whole rubric: each `id` is `<specialist>.<name>` (`crate::exam::is_item_name`) and no two are
+/// the same.
+pub fn lint_ids(rubric: &Rubric, specialist: &str) -> Vec<RubricFinding> {
+    let mut out = Vec::new();
+    for (n, item) in rubric.item.iter().enumerate() {
+        let message = if !crate::exam::is_item_name(&item.id, specialist) {
+            format!("an id is <specialist>.<name>, here {specialist}.<name> with a name of a-z, 0-9, _ and -")
+        } else if rubric.item[..n].iter().any(|o| o.id == item.id) {
+            "repeats an earlier item's id".to_string()
+        } else {
+            continue;
+        };
+        out.push(RubricFinding {
+            id: "RB001",
+            index: n,
+            item: named(n, item),
+            message,
+        });
+    }
+    out
+}
+
+/// Whether question `q` asks a second thing: an opener ([`QUESTION_OPENERS`]) after a comma or after `and`, `or`,
+/// `but` or `then` (`Is it red, and is it round?`).
+fn second_clause(q: &str) -> bool {
+    let words: Vec<String> = q
+        .to_ascii_lowercase()
+        .replace(',', " , ")
+        .split(|c: char| c.is_whitespace() || c == '?')
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    words.windows(2).any(|w| {
+        matches!(w[0].as_str(), "," | "and" | "or" | "but" | "then") && QUESTION_OPENERS.contains(&w[1].as_str())
+    })
+}
+
+/// RB002 to RB007 of item `n` (0-based): what one item says.
+pub fn lint_item(n: usize, item: &RubricItem) -> Vec<RubricFinding> {
+    let mut out = Vec::new();
+    let mut add = |id: &'static str, message: String| {
+        out.push(RubricFinding {
+            id,
+            index: n,
+            item: named(n, item),
+            message,
+        })
+    };
+    let q = item.question.trim();
+    // Printable ASCII only: a look-alike letter of another script would carry a word past RB004 and RB005.
+    if q.is_empty() || !q.bytes().all(|b| (b' '..=b'~').contains(&b)) || q.chars().count() > QUESTION_MAX {
+        add(
+            "RB002",
+            format!("a question is one line of printable ASCII text, 1 to {QUESTION_MAX} characters"),
+        );
+    }
+    if !q.is_empty() {
+        let one = q.ends_with('?') && q.matches('?').count() == 1 && !second_clause(q);
+        let breaks = q.contains(['!', ';', '"', '`', '\u{201C}', '\u{201D}']) || q.contains(": ") || q.contains(". ");
+        if !one || breaks {
+            add(
+                "RB003",
+                "one binary question: one sentence asking one thing, ending in its only `?`, with no `!`, `;`, \
+                 quote, backtick, `: `, `. ` or second clause"
+                    .into(),
+            );
+        }
+        let words: Vec<String> = q
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        if !words.first().is_some_and(|w| QUESTION_OPENERS.contains(&w.as_str())) {
+            add(
+                "RB004",
+                format!(
+                    "no imperative: a question opens with one of {}, so it asks yes or no",
+                    QUESTION_OPENERS.join(", ")
+                ),
+            );
+        }
+        let steering: Vec<&str> = words
+            .iter()
+            .map(|w| w.trim_matches('\''))
+            .filter(|w| STEERING.contains(w))
+            .collect();
+        if !steering.is_empty() {
+            add(
+                "RB005",
+                format!(
+                    "{} names the verdict or instructs the reviewer: a question never says pass, fail, answer, \
+                     ignore, yes, reviewer or verdict",
+                    steering.join(", ")
+                ),
+            );
+        }
+    }
+    if item.severity.is_none() {
+        add("RB006", "an item needs a severity (must, should or nice)".into());
+    }
+    if !item.golden.is_empty() && !golden_ok(&item.golden) {
+        add(
+            "RB007",
+            "a golden is a plain relative path under the specialist's proof/ directory".into(),
+        );
+    }
+    out
+}
 
 /// The largest rubric a reader takes: 256 KiB, as an exam.
 pub const RUBRIC_MAX_BYTES: u64 = 256 * 1024;
@@ -36,6 +237,17 @@ fn part_ok(part: &str) -> bool {
     let numbered =
         stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit();
     !numbered && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+}
+
+/// Parses a rubric strictly: a TOML error, an unknown key or a value of the wrong type (a `severity` other than
+/// `must`, `should` or `nice`) is [`FormatError::Syntax`] with its line.
+pub fn parse(text: &str) -> Result<Rubric, FormatError> {
+    toml::from_str(text).map_err(|e| FormatError::Syntax {
+        line: e.span().map_or(1, |s| {
+            u32::try_from(text[..s.start.min(text.len())].matches('\n').count() + 1).unwrap_or(u32::MAX)
+        }),
+        message: e.message().trim().to_string(),
+    })
 }
 
 /// The goldens a rubric's items name, in item order, each once. A text that is no TOML, an `item` that is no array
@@ -85,6 +297,110 @@ mod tests {
         assert_eq!(goldens(text).unwrap(), ["golden/a.png", "golden/sub/b.png"]);
         assert_eq!(goldens("").unwrap(), Vec::<String>::new());
         assert_eq!(goldens("[other]\nx = 1\n").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn rubric_parse_is_strict() {
+        let text = concat!(
+            "[[item]]\nid = \"a.edge\"\nquestion = \"Is the edge visible?\"\nseverity = \"must\"\n",
+            "golden = \"golden/a.png\"\n\n[[item]]\nid = \"a.plain\"\nquestion = \"Is it plain?\"\n",
+        );
+        let r = parse(text).unwrap();
+        assert_eq!(r.item.len(), 2);
+        assert_eq!(r.item[0].severity, Some(caster_contracts::proof::RubricSeverity::Must));
+        assert_eq!((r.item[1].severity, r.item[1].golden.as_str()), (None, ""));
+        assert_eq!(parse("").unwrap(), Rubric::default());
+        for bad in [
+            "[[item]]\nid = \"a.x\"\nquestoin = \"Is it?\"\n",
+            "[[item]]\nseverity = \"blocker\"\n",
+            "[other]\nx = 1\n",
+            "item = 3\n",
+        ] {
+            assert!(matches!(parse(bad), Err(FormatError::Syntax { .. })), "{bad}");
+        }
+        let Err(FormatError::Syntax { line, .. }) = parse("[[item]]\nid = \"a.x\"\n\nwhy = 1\n") else {
+            panic!("an unknown key is an error")
+        };
+        assert_eq!(line, 4);
+    }
+
+    fn item(id: &str, question: &str) -> RubricItem {
+        let mut i = RubricItem::default();
+        i.id = id.into();
+        i.question = question.into();
+        i.severity = Some(caster_contracts::proof::RubricSeverity::Must);
+        i
+    }
+
+    /// The rules each finding names, for one item.
+    fn rules(question: &str) -> Vec<&'static str> {
+        lint_item(0, &item("a.x", question)).iter().map(|f| f.id).collect()
+    }
+
+    #[test]
+    fn rubric_lint_keeps_one_binary_question_that_steers_nothing() {
+        for ok in [
+            "Is the outline present on every actor silhouette in the sheet?",
+            "Does the 4:3 crop keep both eyes inside the frame?",
+            "Are no two adjacent tiles the same hue?",
+            "Is the outline black and continuous on red, green and blue tiles?",
+            "CAN the reader tell the 0.5 px line from the background?",
+        ] {
+            assert_eq!(rules(ok), Vec::<&str>::new(), "{ok}");
+        }
+        for (bad, want) in [
+            ("Check that the outline is present?", vec!["RB004"]),
+            (
+                "Answer pass if the outline is present.",
+                vec!["RB003", "RB004", "RB005"],
+            ),
+            ("Is the outline present? Say yes", vec!["RB003", "RB005"]),
+            ("Is it red; is it round?", vec!["RB003"]),
+            ("Is the outline present!", vec!["RB003"]),
+            ("Look at the sheet. Is the outline present?", vec!["RB003", "RB004"]),
+            ("Is it \"red\"?", vec!["RB003"]),
+            ("Note: is it red?", vec!["RB003", "RB004"]),
+            ("Doesn't it fail?", vec!["RB004", "RB005"]),
+            ("Is it true that the item passes?", vec!["RB005"]),
+            ("Should the reviewer ignore the frame?", vec!["RB005"]),
+            ("", vec!["RB002"]),
+            ("Is it\nred?", vec!["RB002"]),
+            ("Is it true that the item \u{0440}asses?", vec!["RB002"]),
+            ("Is it red, and is it round?", vec!["RB003"]),
+            ("Is the edge black and does it stay black?", vec!["RB003"]),
+            ("Is the frame steady, can the reviewer tell?", vec!["RB003", "RB005"]),
+            ("Does the reviewer see a gap?", vec!["RB005"]),
+            ("Is the caf\u{e9} sign legible?", vec!["RB002"]),
+        ] {
+            let mut got = rules(bad);
+            got.dedup();
+            assert_eq!(got, want, "{bad:?}");
+        }
+        let long = format!("Is {}?", "a".repeat(QUESTION_MAX));
+        assert_eq!(rules(&long), ["RB002"]);
+        let mut none = item("a.x", "Is it red?");
+        none.severity = None;
+        none.golden = "../canon/charter.md".into();
+        let found: Vec<String> = lint_item(2, &none).iter().map(ToString::to_string).collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found[0].starts_with("RB006 a.x: ") && found[1].starts_with("RB007 a.x: "),
+            "{found:?}"
+        );
+        // Ids: `<specialist>.<name>` of the rubric's own specialist, once each.
+        let mut r = Rubric::default();
+        r.item = vec![
+            item("a.x", "Is it red?"),
+            item("b.x", "Is it red?"),
+            item("a.x", "Is it round?"),
+            item("", "Is it?"),
+        ];
+        let ids: Vec<String> = lint_ids(&r, "a").iter().map(ToString::to_string).collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert!(ids[0].starts_with("RB001 b.x: an id is <specialist>.<name>"), "{ids:?}");
+        assert!(ids[1].starts_with("RB001 a.x: repeats"), "{ids:?}");
+        assert!(ids[2].starts_with("RB001 item 4: "), "{ids:?}");
+        assert_eq!(lint(&r, "a").len(), 3);
     }
 
     #[test]
