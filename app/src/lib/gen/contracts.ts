@@ -86,7 +86,7 @@ export interface ActionDo {
 }
 
 /** The kind of a `next` action (architecture §6.4). */
-export type ActionKind = 'push' | 'merge' | 'decide' | 'review' | 'resume' | 'relaunch' | 'check_stalled' | 'launch' | 'brief' | 'ask_owner';
+export type ActionKind = 'push' | 'merge' | 'decide' | 'review' | 'resume' | 'relaunch' | 'check_stalled' | 'launch' | 'brief' | 'proof' | 'ask_owner';
 
 export interface AdoptStep {
   step: AdoptStepKind;
@@ -1366,7 +1366,7 @@ export interface StepJob {
 }
 
 /** What a step does (engine §3). */
-export type StepKind = 'push' | 'merge' | 'worktree' | 'cleanup' | 'brief' | 'build' | 'review' | 'plan' | 'decide' | 'fix' | 'slices';
+export type StepKind = 'push' | 'merge' | 'worktree' | 'cleanup' | 'brief' | 'build' | 'review' | 'plan' | 'decide' | 'fix' | 'slices' | 'proof';
 
 /** `@ops/engine/steps/<step>.json`: one unit of the engine's work (engine §3). */
 export interface StepRecord {

@@ -67,6 +67,7 @@ pub(crate) fn action_fact(a: &NextAction) -> String {
         ActionKind::CheckStalled => format!("{id} is stalled ({why})."),
         ActionKind::Launch => format!("{id} is ready to launch ({why})."),
         ActionKind::Brief => format!("{id} has no brief yet ({why})."),
+        ActionKind::Proof => format!("{id} waits for its proof job ({why})."),
         ActionKind::AskOwner => format!("The owner is needed: {why}."),
         _ => format!("{id}: {why}."),
     }

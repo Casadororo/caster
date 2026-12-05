@@ -2141,6 +2141,7 @@
             "check_stalled",
             "launch",
             "brief",
+            "proof",
             "ask_owner"
           ]
         },
@@ -2336,6 +2337,11 @@
               "description": "Mechanical: the slices a plan step returned, added to the plan with `slice new --commit`, one by one (E3).",
               "type": "string",
               "const": "slices"
+            },
+            {
+              "description": "A job, not an agent: the exam items a slice's selection gives, run on its would-be merge commit by a worker\nprocess outside the tick, which ends with the step's receipt, `proof.ran` (docs/design/specialists.md §7.3).\nIt has no role.",
+              "type": "string",
+              "const": "proof"
             }
           ]
         },
@@ -3214,6 +3220,7 @@
             "check_stalled",
             "launch",
             "brief",
+            "proof",
             "ask_owner"
           ]
         },
@@ -3409,6 +3416,11 @@
               "description": "Mechanical: the slices a plan step returned, added to the plan with `slice new --commit`, one by one (E3).",
               "type": "string",
               "const": "slices"
+            },
+            {
+              "description": "A job, not an agent: the exam items a slice's selection gives, run on its would-be merge commit by a worker\nprocess outside the tick, which ends with the step's receipt, `proof.ran` (docs/design/specialists.md §7.3).\nIt has no role.",
+              "type": "string",
+              "const": "proof"
             }
           ]
         },

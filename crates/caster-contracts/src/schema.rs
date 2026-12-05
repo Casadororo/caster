@@ -31,13 +31,15 @@ pub type SchemaFn = fn() -> Schema;
 
 /// Every data contract and the function that builds its schema. One entry per contract; the names are the
 /// `DATA_CONTRACT` of the ops of architecture §8.2, plus the envelope, the error, the ledger line, the review
-/// record and the exam (`specialists/<id>/proof/exam.toml`, docs/design/specialists.md §3.3).
+/// record, the exam (`specialists/<id>/proof/exam.toml`, docs/design/specialists.md §3.3) and the receipt (the
+/// ledger line `proof.ran`, §7.3 step 9).
 pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster/1", s::<envelope::Envelope>),
     ("caster.error/1", s::<error::CasterError>),
     ("caster.ledger/1", s::<ledger::LedgerLine>),
     ("caster.review/1", input::<review::Review>),
     ("caster.exam/1", input::<proof::Exam>),
+    ("caster.receipt/1", s::<proof::Receipt>),
     // adopt
     ("caster.init/1", s::<adopt::InitOutput>),
     ("caster.setup/1", s::<adopt::SetupOutput>),

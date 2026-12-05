@@ -115,6 +115,10 @@ pub enum StepKind {
     Fix,
     /// Mechanical: the slices a plan step returned, added to the plan with `slice new --commit`, one by one (E3).
     Slices,
+    /// A job, not an agent: the exam items a slice's selection gives, run on its would-be merge commit by a worker
+    /// process outside the tick, which ends with the step's receipt, `proof.ran` (docs/design/specialists.md §7.3).
+    /// It has no role.
+    Proof,
 }
 
 impl StepKind {
@@ -131,6 +135,7 @@ impl StepKind {
             Self::Decide => "decide",
             Self::Fix => "fix",
             Self::Slices => "slices",
+            Self::Proof => "proof",
         }
     }
 

@@ -1,10 +1,14 @@
 //! A specialist's proof: the exam, `specialists/<id>/proof/exam.toml` (`caster.exam/1`, docs/design/specialists.md
-//! §3.3).
+//! §3.3), and the receipt of a proof step, the ledger line `proof.ran` (`caster.receipt/1`, §7.3 step 9).
 //!
 //! The exam is read, never written, by caster: a charter slice writes it and the owner's Allow merges it. Its parse
 //! is strict (`caster_formats::exam::parse`): every struct here refuses an unknown key (`deny_unknown_fields`), so a
 //! typo, or a key a newer caster reads, never drops a constraint silently. What the exam may hold is the lint's
 //! (`caster_core::proof::lint`), against the trusted config of the integration head.
+//!
+//! The receipt is the engine's, never an agent's: what ran on a slice's would-be merge commit, how each run ended,
+//! and the label. A line missing a field reads with the field's default, which never passes: an item's `result`
+//! defaults to `missing`, the label to `failed`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -12,6 +16,9 @@ use std::collections::BTreeMap;
 
 /// The contract name of the exam file.
 pub const EXAM_CONTRACT: &str = "caster.exam/1";
+
+/// The contract name of a receipt, the ledger line `proof.ran`.
+pub const RECEIPT_CONTRACT: &str = "caster.receipt/1";
 
 /// An exam: its items, the class memberships, the regression run and the nightly items.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -170,4 +177,144 @@ pub struct ExamRegression {
 #[non_exhaustive]
 pub struct ExamNightly {
     pub items: Vec<String>,
+}
+
+/// `proof.ran` (`caster.receipt/1`, docs/design/specialists.md §7.3 step 9): one proof step's receipt for one (lane
+/// head, integration head) pair. The items ran on the would-be merge commit (`subject`) with their definitions, the
+/// trusted paths and the thresholds read at the integration head; the engine compared each value with its threshold
+/// itself. Lane code can append a line to the ledger (§7.9), so a receipt counts only with a done `proof` step
+/// record of the same slice and lane head, which `step` names.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Receipt {
+    /// The slice.
+    pub id: String,
+    /// The proof step that ran it, by step ID.
+    pub step: String,
+    /// The lane head measured, a full SHA.
+    pub lane_head: String,
+    /// The integration head the items were read at, a full SHA.
+    pub integration: String,
+    /// The would-be merge commit the items ran on, a full SHA: no ref names it, and the same pair makes it again.
+    pub subject: String,
+    /// Each run, in the selection's order (`caster_core::proof::select`): an item can run more than once, with
+    /// other arguments.
+    pub items: Vec<ReceiptItem>,
+    /// What the engine drew for the step.
+    pub variation: ProofVariation,
+    /// The environment the items ran in.
+    pub fingerprint: Fingerprint,
+    pub label: ReceiptLabel,
+}
+
+/// One run of an item and how it ended.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReceiptItem {
+    /// The item, `<specialist>.<name>`.
+    pub item: String,
+    /// The value each settable placeholder of its `args` took (`scene`), by key: the run's identity besides the
+    /// item. Empty when it takes none.
+    pub args: BTreeMap<String, String>,
+    /// The value its `result.json` gave, when one was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    pub result: ItemResult,
+    /// Its evidence directory under the ops dir, `/`-separated; empty when it left none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub evidence: String,
+}
+
+/// How a run ended (§7.1): only `pass` passes; a timeout, crash, missing result or unarmed item is a failure.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ItemResult {
+    /// Its value met the integration head's threshold.
+    Pass,
+    /// Its value missed the threshold.
+    Fail,
+    /// Its process tree was killed at its timeout.
+    Timeout,
+    /// It ended with another code than 0, or was killed.
+    Crash,
+    /// No usable result: no `result.json`, a file it needs still a Git LFS pointer, or no run at all. The default,
+    /// so a run recorded without a result never passes.
+    #[default]
+    Missing,
+    /// Nothing ran: the item cannot pass yet (no arguments, no threshold, or `{scene}` with no scenes).
+    NotArmed,
+}
+
+impl ItemResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Timeout => "timeout",
+            Self::Crash => "crash",
+            Self::Missing => "missing",
+            Self::NotArmed => "not_armed",
+        }
+    }
+}
+
+/// A receipt's label (§7.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ReceiptLabel {
+    /// Every selected run passed.
+    Passed,
+    /// A run did not pass. The default, so a receipt without a label never passes.
+    #[default]
+    Failed,
+    /// No exam covers the touched paths: a display label, which proves nothing.
+    Claimed,
+}
+
+impl ReceiptLabel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Claimed => "claimed",
+        }
+    }
+}
+
+/// What the engine drew for a proof step from OS randomness and recorded (§7.3 step 6). No exam field gives a range,
+/// so there is no camera jitter: an item opts in to variation with a `{seed}` placeholder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProofVariation {
+    /// The seed every run whose `args` take `{seed}` got; absent when none does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+/// The environment a receipt was measured in (§7.3 step 6): the OS build and each `[proof] fingerprint` command's
+/// output. `caster_flow::proof::ProofTrees::fingerprint` records it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Fingerprint {
+    /// The OS name, kernel version and architecture (`caster_io::proc::os_build`).
+    pub os: String,
+    /// Each command, in the config's order.
+    pub commands: Vec<FingerprintLine>,
+}
+
+/// One `[proof] fingerprint` command and what it gave: its output (stdout and stderr, trimmed, secrets redacted, at
+/// most 1,000 characters), after `exit <n>: ` when it did not exit 0; `timed out`, or `not found on the proof PATH`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct FingerprintLine {
+    /// The command as the config writes it.
+    pub command: String,
+    pub output: String,
 }

@@ -82,6 +82,7 @@
         "check_stalled",
         "launch",
         "brief",
+        "proof",
         "ask_owner"
       ]
     },

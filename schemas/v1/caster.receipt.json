@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Receipt",
+  "description": "`proof.ran` (`caster.receipt/1`, docs/design/specialists.md §7.3 step 9): one proof step's receipt for one (lane\nhead, integration head) pair. The items ran on the would-be merge commit (`subject`) with their definitions, the\ntrusted paths and the thresholds read at the integration head; the engine compared each value with its threshold\nitself. Lane code can append a line to the ledger (§7.9), so a receipt counts only with a done `proof` step\nrecord of the same slice and lane head, which `step` names.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "description": "The slice.",
+      "type": "string",
+      "default": ""
+    },
+    "step": {
+      "description": "The proof step that ran it, by step ID.",
+      "type": "string",
+      "default": ""
+    },
+    "lane_head": {
+      "description": "The lane head measured, a full SHA.",
+      "type": "string",
+      "default": ""
+    },
+    "integration": {
+      "description": "The integration head the items were read at, a full SHA.",
+      "type": "string",
+      "default": ""
+    },
+    "subject": {
+      "description": "The would-be merge commit the items ran on, a full SHA: no ref names it, and the same pair makes it again.",
+      "type": "string",
+      "default": ""
+    },
+    "items": {
+      "description": "Each run, in the selection's order (`caster_core::proof::select`): an item can run more than once, with\nother arguments.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReceiptItem"
+      },
+      "default": []
+    },
+    "variation": {
+      "description": "What the engine drew for the step.",
+      "$ref": "#/$defs/ProofVariation",
+      "default": {}
+    },
+    "fingerprint": {
+      "description": "The environment the items ran in.",
+      "$ref": "#/$defs/Fingerprint",
+      "default": {
+        "os": "",
+        "commands": []
+      }
+    },
+    "label": {
+      "$ref": "#/$defs/ReceiptLabel",
+      "default": "failed"
+    }
+  },
+  "required": [
+    "id",
+    "step",
+    "lane_head",
+    "integration",
+    "subject",
+    "items",
+    "variation",
+    "fingerprint",
+    "label"
+  ],
+  "$defs": {
+    "ReceiptItem": {
+      "description": "One run of an item and how it ended.",
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "The item, `<specialist>.<name>`.",
+          "type": "string",
+          "default": ""
+        },
+        "args": {
+          "description": "The value each settable placeholder of its `args` took (`scene`), by key: the run's identity besides the\nitem. Empty when it takes none.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "value": {
+          "description": "The value its `result.json` gave, when one was read.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "result": {
+          "$ref": "#/$defs/ItemResult",
+          "default": "missing"
+        },
+        "evidence": {
+          "description": "Its evidence directory under the ops dir, `/`-separated; empty when it left none.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "args",
+        "result"
+      ]
+    },
+    "ItemResult": {
+      "description": "How a run ended (§7.1): only `pass` passes; a timeout, crash, missing result or unarmed item is a failure.",
+      "oneOf": [
+        {
+          "description": "Its value met the integration head's threshold.",
+          "type": "string",
+          "const": "pass"
+        },
+        {
+          "description": "Its value missed the threshold.",
+          "type": "string",
+          "const": "fail"
+        },
+        {
+          "description": "Its process tree was killed at its timeout.",
+          "type": "string",
+          "const": "timeout"
+        },
+        {
+          "description": "It ended with another code than 0, or was killed.",
+          "type": "string",
+          "const": "crash"
+        },
+        {
+          "description": "No usable result: no `result.json`, a file it needs still a Git LFS pointer, or no run at all. The default,\nso a run recorded without a result never passes.",
+          "type": "string",
+          "const": "missing"
+        },
+        {
+          "description": "Nothing ran: the item cannot pass yet (no arguments, no threshold, or `{scene}` with no scenes).",
+          "type": "string",
+          "const": "not_armed"
+        }
+      ]
+    },
+    "ProofVariation": {
+      "description": "What the engine drew for a proof step from OS randomness and recorded (§7.3 step 6). No exam field gives a range,\nso there is no camera jitter: an item opts in to variation with a `{seed}` placeholder.",
+      "type": "object",
+      "properties": {
+        "seed": {
+          "description": "The seed every run whose `args` take `{seed}` got; absent when none does.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      }
+    },
+    "Fingerprint": {
+      "description": "The environment a receipt was measured in (§7.3 step 6): the OS build and each `[proof] fingerprint` command's\noutput. `caster_flow::proof::ProofTrees::fingerprint` records it.",
+      "type": "object",
+      "properties": {
+        "os": {
+          "description": "The OS name, kernel version and architecture (`caster_io::proc::os_build`).",
+          "type": "string",
+          "default": ""
+        },
+        "commands": {
+          "description": "Each command, in the config's order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FingerprintLine"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "os",
+        "commands"
+      ]
+    },
+    "FingerprintLine": {
+      "description": "One `[proof] fingerprint` command and what it gave: its output (stdout and stderr, trimmed, secrets redacted, at\nmost 1,000 characters), after `exit <n>: ` when it did not exit 0; `timed out`, or `not found on the proof PATH`.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The command as the config writes it.",
+          "type": "string",
+          "default": ""
+        },
+        "output": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "command",
+        "output"
+      ]
+    },
+    "ReceiptLabel": {
+      "description": "A receipt's label (§7.1).",
+      "oneOf": [
+        {
+          "description": "Every selected run passed.",
+          "type": "string",
+          "const": "passed"
+        },
+        {
+          "description": "A run did not pass. The default, so a receipt without a label never passes.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "No exam covers the touched paths: a display label, which proves nothing.",
+          "type": "string",
+          "const": "claimed"
+        }
+      ]
+    }
+  }
+}

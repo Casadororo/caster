@@ -216,14 +216,16 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         ));
     }
 
-    // A specialist that starts nothing gets no action that starts an agent on its slices (R-SPEC-05): no launch,
-    // brief, review, decision, or resume or relaunch of its cut lane. Its merges, the stalled checks and the owner's
-    // questions stay.
+    // A specialist that starts nothing gets no action that starts an agent or a proof job on its slices (R-SPEC-05):
+    // no launch, brief, proof, review, decision, or resume or relaunch of its cut lane. Its merges, the stalled checks
+    // and the owner's questions stay (a merge that waits for a receipt waits for the go too); its items still run in
+    // other slices' proof jobs.
     out.retain(|a| {
         let starts_an_agent = matches!(
             a.kind,
             ActionKind::Launch
                 | ActionKind::Brief
+                | ActionKind::Proof
                 | ActionKind::Review
                 | ActionKind::Decide
                 | ActionKind::Resume

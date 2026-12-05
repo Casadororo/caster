@@ -637,6 +637,21 @@ result. The worker is no registry op, so no agent can call it, and a run the eng
    whose `affected_by` the diff touches, with its `[regression]` arguments; the brief's `proof:` lines. Definitions
    come from the integration head. The planner's class is only a lower bound, so a VFX change classed `pipeline` still
    runs the VFX items.
+
+   As built (SP13.a, `caster_core::proof::select`): one pure function, which the engine (to run) and the merge (to
+   check a receipt covers it) call with the same inputs: the integration head's exams that parse (by specialist) and
+   `caster.toml`, every path of the slice's diff, the plan entry's class and the brief's `proof:` lines as data. It
+   gives one run per (item, arguments), each with its reasons: the required items of every exam class whose `paths`
+   in `caster.toml` the diff touches and of every exam class named as the planner's class (a required name the exam
+   does not define is still listed, and can only end `missing`); every item whose `affected_by` the diff touches,
+   whoever owns it (empty: its specialist's `owns` and the Head's; any path when `caster.toml` lacks the
+   specialist), with each scene of its exam's `[regression] args` that its `scenes` accept (`[regression] items`
+   does not narrow this: R-SPEC-03 says every affected item); each `proof:` line, a line naming no item, a quiet
+   item, a key other than `scene` or a scene the item does not accept being refused (the engine records it
+   `missing`); and the item each selected judge's `from` names, down the chain, so the artifacts it reads exist. A quiet item never runs. An item that takes `{scene}` always runs with its
+   first scene too; one that takes none runs once with no value. Paths match as the charter scope matches (case
+   ignored, read as Windows reads them), a glob ending in `/` as `/**`, and a glob that does not compile matches
+   every path.
 4. **Tree.** Two persistent engine-owned worktrees, `<worktrees>/.proof/display` and `.proof/headless`, gitignored
    and outside every path the project's tools scan. Each run:
    - every git command runs with `-c core.hooksPath=<an empty engine dir> -c core.fsmonitor=false`, since the
@@ -739,6 +754,15 @@ result. The worker is no registry op, so no agent can call it, and a run the eng
 8. **Fail-to-pass.** Flagged items run on the integration head too and must fail there; base results are cached by
    (item, args, integration sha).
 9. **Receipt.** `proof.ran {id, lane_head, integration, subject, items, variation, fingerprint, label}`.
+
+   As built (SP13.a, `caster_contracts::proof::Receipt`, contract `caster.receipt/1`): `proof.ran {id, step,
+   lane_head, integration, subject, items: [{item, args, value, result, evidence}], variation: {seed}, fingerprint:
+   {os, commands: [{command, output}]}, label}`. `step` names the proof step, so a receipt counts only with that
+   step's done record of the same slice and lane head; `args` are the run's settable values (`scene`), its identity
+   besides the item; `result` is `pass`, `fail`, `timeout`, `crash`, `missing` or `not_armed`; `variation.seed` is
+   the one seed the step drew for every `{seed}`; `label` is `passed`, `failed` or `claimed`. A field a line lacks
+   reads with a default that never passes (`missing`, `failed`). The fingerprint is caster-flow's, now this contract
+   type. `StepKind::Proof` (no role, not an agent) and `ActionKind::Proof` exist; nothing ranks or runs them yet.
 
 `lane setup` moves onto the same runner (it runs inside the tick today, `crates/caster-engine/src/mech.rs:443-481`),
 so a lane's first long import or build never freezes the loop.

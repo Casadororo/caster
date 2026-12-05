@@ -28,11 +28,11 @@
 //! | EX013 | a class of the specialist in `caster.toml` with no `[classes.<name>]` in the exam |
 //! | EX014 | the exam's specialist is not in `caster.toml` |
 
-use crate::config::{path_inside, paths_overlap, protected_paths};
+use crate::config::{PathScope, path_inside, paths_overlap, protected_paths};
 use crate::ids::IdGrammar;
 use caster_contracts::config::{ProjectConfig, SpecialistSection};
 use caster_contracts::proof::{Exam, ExamItem, ExamLease, ExamThreshold};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The instrument extensions the runner starts, and how: `.py` with `python -I`, `.ps1` with PowerShell, `.sh` with
 /// `sh`, `.exe` directly. Any other is refused: an extensionless file does not run on Windows, and `.cmd` and
@@ -591,6 +591,294 @@ fn names_items(exam: &Exam, list: &[String], k: &str, add: &mut dyn FnMut(&'stat
     }
 }
 
+// ───────────────────────────── item selection
+
+/// The one placeholder a value from outside the exam fills (`caster_formats::exam::SETTABLE`): a brief's `proof:`
+/// line or `[regression] args` gives `{scene}` its value.
+pub const SCENE: &str = "scene";
+
+/// A brief's `proof:` line as plain data, `proof: <item> [<key>=<value>]...` (docs/design/specialists.md §7.3 step
+/// 3): an item to run, and the values of its settable placeholders by key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProofLine {
+    pub item: String,
+    pub values: BTreeMap<String, String>,
+}
+
+/// Why a run is selected.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Reason {
+    /// A required item of this class of its exam, whose `paths` in `caster.toml` the diff touches.
+    Class(String),
+    /// A required item of the plan entry's class, which is a lower bound: it runs whatever the diff touches.
+    Planned(String),
+    /// The diff touches its `affected_by` (undeclared: its specialist's `owns` and the Head's), whoever owns it.
+    Affected,
+    /// A brief's `proof:` line asks for it.
+    Brief,
+    /// A selected judge reads its artifacts through `from` (this judge, by name), so it runs first.
+    Feeds(String),
+}
+
+/// One run the selection gives: an item and the value of each settable placeholder of its `args`. A receipt's run
+/// (`caster_contracts::proof::ReceiptItem`) covers it when it names the same item and arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SelectedRun {
+    /// The item, `<specialist>.<name>`. A class may require a name its exam does not define (`EX010`): the run is
+    /// still listed, and it can only end `missing`.
+    pub item: String,
+    /// The specialist whose exam names it.
+    pub specialist: String,
+    /// The value of each settable placeholder its `args` take (`scene`); empty when it takes none, or when it takes
+    /// `{scene}` and has no scenes (it is not armed).
+    pub args: BTreeMap<String, String>,
+    /// Why it runs, sorted, at least one.
+    pub reasons: Vec<Reason>,
+}
+
+/// A brief's `proof:` line no exam at the integration head accepts, and why. The engine records it as a run that
+/// ended `missing`, so a check the brief asked for is never dropped silently (BR011 refuses it at brief lint).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RefusedLine {
+    pub line: ProofLine,
+    pub why: String,
+}
+
+/// What a slice's proof step runs ([`select`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Selection {
+    /// Every run, one per item and arguments, sorted by item, then by arguments.
+    pub runs: Vec<SelectedRun>,
+    /// The `proof:` lines it could not honour, in the brief's order.
+    pub refused: Vec<RefusedLine>,
+}
+
+impl Selection {
+    /// Whether nothing is selected: then the slice has no proof step and needs no receipt.
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty() && self.refused.is_empty()
+    }
+}
+
+/// The runs of a slice's proof step (docs/design/specialists.md §7.3 step 3, §5.3), pure: from the integration
+/// head's exams (`exams`, by specialist ID: those that parse there) and trusted config (`cfg`), every path the
+/// slice's diff touches (both sides of a rename), the plan entry's class (`""` for none) and the brief's `proof:`
+/// lines. R-SPEC-03 measures a receipt against it, so the engine (to run) and the merge (to check that a receipt
+/// covers it) both call it with the same integration-head inputs.
+///
+/// - The required items of every exam class whose `paths` (the specialist's class in `caster.toml`) the diff
+///   touches, and of every exam class named as the planner's class, whatever the diff touches: the planner's class
+///   is a lower bound, never a replacement.
+/// - Every item whose `affected_by` the diff touches, whoever owns it, with its exam's `[regression] args`: one run
+///   for each of its scenes they list. An item with no `affected_by` is affected by its specialist's `owns` and the
+///   Head's (by any path, when `caster.toml` has no such specialist).
+/// - Each `proof:` line, with its values; a line naming no item of an exam, a quiet item, a key other than
+///   [`SCENE`], or a scene the item does not accept is refused ([`Selection::refused`]).
+/// - The item each selected judge reads through `from`, and so on down the chain, so the artifacts it reads exist.
+/// - Never a quiet item (`lease = "quiet"`, or in `[nightly]`): those run on the integration head at night.
+///
+/// An item that takes `{scene}` always runs with its first scene too; one with no scenes runs once with no value and
+/// is not armed, so it fails. An item that takes no `{scene}` runs once, with no value. A path matches a glob as the
+/// merge's charter scope matches one (`PathScope`: case ignored, the path read as Windows reads it); a glob ending in
+/// `/` reads as `/**`, as an `owns` glob does, and a glob that does not compile matches every path, so a broken glob
+/// runs more, never less.
+pub fn select(
+    cfg: &ProjectConfig,
+    exams: &BTreeMap<String, Exam>,
+    paths: &[String],
+    class: &str,
+    lines: &[ProofLine],
+) -> Selection {
+    let mut runs = Runs::new();
+    let planned = class.trim();
+    let head_owns: &[String] = cfg.specialists.get(crate::owner::HEAD).map_or(&[], |s| &s.owns);
+    for (specialist, exam) in exams {
+        let section = cfg.specialists.get(specialist);
+        let quiet = |name: &str| is_quiet(exam, name);
+        for (name, c) in &exam.classes {
+            let mut why = Vec::new();
+            if section
+                .and_then(|s| s.classes.get(name))
+                .is_some_and(|k| touches(&k.paths, paths))
+            {
+                why.push(Reason::Class(name.clone()));
+            }
+            if !planned.is_empty() && name == planned {
+                why.push(Reason::Planned(name.clone()));
+            }
+            for item in c.required.iter().filter(|i| !quiet(i)) {
+                let args = exam.items.get(item).map(first_scene).unwrap_or_default();
+                for w in &why {
+                    runs.add(specialist, item, args.clone(), w.clone());
+                }
+            }
+        }
+        // `[regression] args` give every affected item its scenes; `[regression] items` does not narrow the affected
+        // set (R-SPEC-03: every affected item), it names what a first exam over existing work measures (§6.2).
+        let regression = exam.regression.args.get(SCENE).map_or(&[][..], Vec::as_slice);
+        for (name, item) in exam.items.iter().filter(|(n, _)| !quiet(n)) {
+            let affected = if item.affected_by.iter().any(|g| !g.trim().is_empty()) {
+                touches(&item.affected_by, paths)
+            } else {
+                match section {
+                    Some(s) => touches(&s.owns, paths) || touches(head_owns, paths),
+                    // An exam of no configured specialist (`EX014`) has no `owns` to default to: any change moves it.
+                    None => !paths.is_empty(),
+                }
+            };
+            if !affected {
+                continue;
+            }
+            runs.add(specialist, name, first_scene(item), Reason::Affected);
+            if takes_scene(item) {
+                for scene in regression.iter().filter(|s| item.scenes.contains(s)) {
+                    runs.add(specialist, name, scene_arg(scene), Reason::Affected);
+                }
+            }
+        }
+    }
+    let mut refused = Vec::new();
+    for line in lines {
+        match brief_runs(exams, line) {
+            Ok((specialist, all)) => {
+                for args in all {
+                    runs.add(&specialist, line.item.trim(), args, Reason::Brief);
+                }
+            }
+            Err(why) => refused.push(RefusedLine {
+                line: line.clone(),
+                why,
+            }),
+        }
+    }
+    // The items selected judges read, down each `from` chain (`EX012` refuses a cycle; a seen set all the same).
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut todo: Vec<(String, String)> = runs.0.iter().map(|((i, _), (s, _))| (s.clone(), i.clone())).collect();
+    while let Some((specialist, judge)) = todo.pop() {
+        if !seen.insert(judge.clone()) {
+            continue;
+        }
+        let Some(exam) = exams.get(&specialist) else {
+            continue;
+        };
+        let from = exam.items.get(&judge).map(|i| i.from.trim()).unwrap_or_default();
+        let Some(source) = exam.items.get(from).filter(|_| !is_quiet(exam, from)) else {
+            continue;
+        };
+        runs.add(&specialist, from, first_scene(source), Reason::Feeds(judge.clone()));
+        todo.push((specialist, from.to_string()));
+    }
+    Selection {
+        runs: runs
+            .0
+            .into_iter()
+            .map(|((item, args), (specialist, reasons))| SelectedRun {
+                item,
+                specialist,
+                args,
+                reasons: reasons.into_iter().collect(),
+            })
+            .collect(),
+        refused,
+    }
+}
+
+/// A run's identity: its item and its arguments.
+type RunKey = (String, BTreeMap<String, String>);
+
+/// The runs being selected, by item and arguments, each with its specialist and reasons.
+struct Runs(BTreeMap<RunKey, (String, BTreeSet<Reason>)>);
+
+impl Runs {
+    fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn add(&mut self, specialist: &str, item: &str, args: BTreeMap<String, String>, why: Reason) {
+        self.0
+            .entry((item.to_string(), args))
+            .or_insert_with(|| (specialist.to_string(), BTreeSet::new()))
+            .1
+            .insert(why);
+    }
+}
+
+/// Whether `name` is a quiet item of `exam`: `lease = "quiet"`, or listed in `[nightly]`.
+fn is_quiet(exam: &Exam, name: &str) -> bool {
+    exam.nightly.items.iter().any(|n| n.trim() == name)
+        || exam.items.get(name).is_some_and(|i| i.lease == Some(ExamLease::Quiet))
+}
+
+/// Whether `item`'s `args` take `{scene}`. The parse refused an exam whose placeholders do not read, so the text
+/// says it exactly.
+fn takes_scene(item: &ExamItem) -> bool {
+    item.args.contains("{scene}")
+}
+
+fn scene_arg(scene: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([(SCENE.to_string(), scene.to_string())])
+}
+
+/// The arguments every selection of `item` runs with: its first scene when it takes `{scene}` and has one; none
+/// otherwise.
+fn first_scene(item: &ExamItem) -> BTreeMap<String, String> {
+    match item.scenes.first() {
+        Some(s) if takes_scene(item) => scene_arg(s),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// The specialist and the runs of a `proof:` line (its first scene, and the scene it names), or why no exam at the
+/// integration head accepts it.
+fn brief_runs(
+    exams: &BTreeMap<String, Exam>,
+    line: &ProofLine,
+) -> Result<(String, Vec<BTreeMap<String, String>>), String> {
+    let name = line.item.trim();
+    let found = name
+        .split_once('.')
+        .and_then(|(s, _)| exams.get_key_value(s))
+        .and_then(|(s, exam)| exam.items.get(name).map(|i| (s, exam, i)));
+    let Some((specialist, exam, item)) = found else {
+        return Err(format!("{name:?} is no item of an exam at the integration head"));
+    };
+    if is_quiet(exam, name) {
+        return Err(format!("{name:?} is a quiet item: it runs at night, never per slice"));
+    }
+    let mut runs = vec![first_scene(item)];
+    for (key, value) in &line.values {
+        if key != SCENE {
+            return Err(format!("{key:?} takes no value: only {SCENE:?} does"));
+        }
+        if !takes_scene(item) {
+            return Err(format!("{name:?} takes no {{scene}}"));
+        }
+        if !item.scenes.contains(value) {
+            return Err(format!("{value:?} is not one of the scenes of {name:?}"));
+        }
+        runs.push(scene_arg(value));
+    }
+    Ok((specialist.clone(), runs))
+}
+
+/// Whether the diff's `paths` touch one of `globs` ([`select`]'s matching).
+fn touches(globs: &[String], paths: &[String]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    globs.iter().map(|g| g.trim()).filter(|g| !g.is_empty()).any(|g| {
+        let glob = match g.strip_suffix('/') {
+            Some(dir) => format!("{dir}/**"),
+            None => g.to_string(),
+        };
+        PathScope::new(&[glob]).map_or(true, |scope| paths.iter().any(|p| scope.holds(p)))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1094,5 +1382,355 @@ required = ["alpha.capture", "alpha.golden"]
             "EX004",
             key,
         );
+    }
+
+    // ───────────────────────────── item selection
+
+    /// `alpha`'s exam for the selection: a producer with three scenes on alpha's paths, a judge of it with no
+    /// `affected_by`, a judge on the Head's stats, and two quiet items; class `core` requires the first two.
+    const SEL: &str = r#"
+[items."alpha.capture"]
+kind        = "producer"
+tier        = "baseline"
+instrument  = "tools/proof/capture.py"
+args        = "--scene {scene} --out {out}"
+scenes      = ["one", "two", "three"]
+affected_by = ["src/alpha/**"]
+threshold   = { mean_max = { value = 0.06, direction = "lower_is_tighter" } }
+
+[items."alpha.measure"]
+kind        = "judge"
+tier        = "metric"
+instrument  = "tools/proof/measure.py"
+from        = "alpha.capture"
+args        = "--in {from}/frame.png"
+threshold   = { delta = { min = 0.5, max = 2.0 } }
+
+[items."alpha.stats"]
+kind        = "judge"
+tier        = "static"
+instrument  = "tools/proof/stats.py"
+args        = "--out {out}"
+affected_by = ["src/core/stats/**"]
+threshold   = { dps = { value = 100.0, direction = "higher_is_tighter" } }
+
+[items."alpha.soak"]
+kind        = "producer"
+tier        = "simulation"
+instrument  = "tools/proof/soak.ps1"
+lease       = "quiet"
+
+[items."alpha.bench"]
+kind        = "producer"
+tier        = "simulation"
+instrument  = "tools/proof/bench.py"
+affected_by = ["src/alpha/**"]
+
+[classes.core]
+required = ["alpha.capture", "alpha.measure"]
+
+[regression]
+items = ["alpha.capture"]
+args  = { scene = ["two", "nine"] }
+
+[nightly]
+items = ["alpha.soak", "alpha.bench"]
+"#;
+
+    /// The Head's exam: one item with no `affected_by`.
+    const HEAD_EXAM: &str = r#"
+[items."head.check"]
+kind       = "judge"
+tier       = "static"
+instrument = "tools/proof/check.exe"
+args       = "--out {out}"
+"#;
+
+    fn exams() -> BTreeMap<String, Exam> {
+        BTreeMap::from([("alpha".to_string(), exam(SEL)), ("head".to_string(), exam(HEAD_EXAM))])
+    }
+
+    fn sel_with(c: &ProjectConfig, ex: &BTreeMap<String, Exam>, paths: &[&str], class: &str) -> Selection {
+        let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+        select(c, ex, &paths, class, &[])
+    }
+
+    fn sel(paths: &[&str], class: &str) -> Selection {
+        sel_with(&cfg(), &exams(), paths, class)
+    }
+
+    /// Each run as `(item, scene or "", reasons)`.
+    fn runs(s: &Selection) -> Vec<(&str, &str, Vec<Reason>)> {
+        s.runs
+            .iter()
+            .map(|r| {
+                let scene = r.args.get(SCENE).map_or("", String::as_str);
+                (r.item.as_str(), scene, r.reasons.clone())
+            })
+            .collect()
+    }
+
+    fn line(item: &str, values: &[(&str, &str)]) -> ProofLine {
+        ProofLine {
+            item: item.into(),
+            values: values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        }
+    }
+
+    #[test]
+    fn affected_item_runs_for_foreign_owner() {
+        // A change to the Head's paths runs alpha's item that declares them, as alpha's, and alpha's item that
+        // declares nothing (the Head's owns are in its default), with the producer it reads; nothing of alpha's
+        // class. The Head's own item runs by its default `affected_by`.
+        let s = sel(&["src/core/stats/dps.rs"], "");
+        assert_eq!(
+            runs(&s),
+            [
+                ("alpha.capture", "one", vec![Reason::Feeds("alpha.measure".into())]),
+                ("alpha.measure", "", vec![Reason::Affected]),
+                ("alpha.stats", "", vec![Reason::Affected]),
+                ("head.check", "", vec![Reason::Affected]),
+            ]
+        );
+        let stats = &s.runs[2];
+        assert_eq!(stats.specialist, "alpha");
+        assert!(stats.args.is_empty() && s.refused.is_empty());
+        // The path as Windows reads it, in any case: a trailing dot or a stream suffix changes nothing.
+        for p in [
+            "SRC/Core/Stats./dps.rs",
+            "src/core/stats::$DATA/dps.rs",
+            r"src\core\stats\dps.rs",
+        ] {
+            assert!(sel(&[p], "").runs.iter().any(|r| r.item == "alpha.stats"), "{p}");
+        }
+        // Outside every glob: nothing runs, and an empty diff runs nothing either.
+        assert!(sel(&["docs/notes.md"], "").is_empty());
+        assert!(sel(&[], "").is_empty());
+        // A glob that does not compile runs its item for any diff, never none.
+        let mut ex = exams();
+        ex.get_mut("alpha")
+            .expect("alpha")
+            .items
+            .get_mut("alpha.stats")
+            .expect("stats")
+            .affected_by = vec!["src/[core".into()];
+        assert!(
+            sel_with(&cfg(), &ex, &["docs/notes.md"], "")
+                .runs
+                .iter()
+                .any(|r| r.item == "alpha.stats")
+        );
+    }
+
+    #[test]
+    fn planner_class_is_a_lower_bound_on_items() {
+        let required = |why: Reason| {
+            vec![
+                (
+                    "alpha.capture",
+                    "one",
+                    vec![why.clone(), Reason::Feeds("alpha.measure".into())],
+                ),
+                ("alpha.measure", "", vec![why]),
+            ]
+        };
+        // The planner's class runs its required items whatever the diff touches.
+        assert_eq!(
+            runs(&sel(&["docs/notes.md"], "core")),
+            required(Reason::Planned("core".into()))
+        );
+        // A class whose paths the diff touches runs whatever the planner's class says.
+        let core = Reason::Class("core".into());
+        let touched = sel(&["src/alpha/core/x.rs"], "other");
+        for item in ["alpha.capture", "alpha.measure"] {
+            let run = touched.runs.iter().find(|r| r.item == item).expect("selected");
+            assert!(run.reasons.contains(&core), "{run:?}");
+            assert!(!run.reasons.iter().any(|w| matches!(w, Reason::Planned(_))), "{run:?}");
+        }
+        // Both, when both hold (alpha's own paths move the item too).
+        let both = sel(&["src/alpha/core/x.rs"], "core");
+        let measure = both.runs.iter().find(|r| r.item == "alpha.measure").expect("measure");
+        assert_eq!(
+            measure.reasons,
+            [core, Reason::Planned("core".into()), Reason::Affected]
+        );
+        // A class no exam has, or no exam at all, selects nothing: a project without exams has no proof step.
+        assert!(sel(&["docs/notes.md"], "other").is_empty());
+        assert!(sel_with(&cfg(), &BTreeMap::new(), &["src/alpha/core/x.rs"], "core").is_empty());
+        // A class's required item the exam does not define is still listed, to end missing.
+        let mut ex = exams();
+        let class = ex
+            .get_mut("alpha")
+            .expect("alpha")
+            .classes
+            .get_mut("core")
+            .expect("core");
+        class.required.push("alpha.gone".into());
+        let s = sel_with(&cfg(), &ex, &["docs/notes.md"], "core");
+        assert!(s.runs.iter().any(|r| r.item == "alpha.gone" && r.args.is_empty()));
+    }
+
+    #[test]
+    fn regression_args_apply_to_affected_items() {
+        // Affected (alpha's paths, not its class's): the first scene and each regression scene the item accepts.
+        let s = sel(&["src/alpha/ui/x.rs"], "");
+        let capture: Vec<_> = runs(&s).into_iter().filter(|r| r.0 == "alpha.capture").collect();
+        assert_eq!(
+            capture,
+            [
+                (
+                    "alpha.capture",
+                    "one",
+                    vec![Reason::Affected, Reason::Feeds("alpha.measure".into())]
+                ),
+                ("alpha.capture", "two", vec![Reason::Affected]),
+            ]
+        );
+        // Required only (the planner's class, nothing touched): the first scene alone.
+        let s = sel(&["docs/notes.md"], "core");
+        assert!(
+            s.runs.iter().all(|r| r.args.get(SCENE).is_none_or(|v| v == "one")),
+            "{s:?}"
+        );
+        // An item that takes no scene runs once, with no value.
+        let s = sel(&["src/alpha/ui/x.rs"], "");
+        let measure: Vec<_> = s.runs.iter().filter(|r| r.item == "alpha.measure").collect();
+        assert_eq!(measure.len(), 1);
+        assert!(measure[0].args.is_empty());
+        // An item that takes {scene} and has none yet runs once with no value: not armed, it fails.
+        let mut ex = exams();
+        ex.get_mut("alpha")
+            .expect("alpha")
+            .items
+            .get_mut("alpha.capture")
+            .expect("capture")
+            .scenes
+            .clear();
+        let s = sel_with(&cfg(), &ex, &["src/alpha/ui/x.rs"], "");
+        let capture: Vec<_> = s.runs.iter().filter(|r| r.item == "alpha.capture").collect();
+        assert_eq!(capture.len(), 1);
+        assert!(capture[0].args.is_empty());
+    }
+
+    #[test]
+    fn nightly_items_never_run_per_slice() {
+        // `alpha.soak` (quiet, by default affected by alpha's owns) and `alpha.bench` (in [nightly], affected by
+        // alpha's paths): neither runs on a diff that touches them, nor when a class or a brief names them.
+        let quiet = |s: &Selection| s.runs.iter().any(|r| r.item == "alpha.soak" || r.item == "alpha.bench");
+        assert!(!quiet(&sel(&["src/alpha/ui/x.rs"], "")));
+        let mut ex = exams();
+        let class = ex
+            .get_mut("alpha")
+            .expect("alpha")
+            .classes
+            .get_mut("core")
+            .expect("core");
+        class
+            .required
+            .extend(["alpha.soak".to_string(), "alpha.bench".to_string()]);
+        let paths = vec!["src/alpha/core/x.rs".to_string()];
+        let lines = [line("alpha.soak", &[]), line("alpha.bench", &[])];
+        let s = select(&cfg(), &ex, &paths, "core", &lines);
+        assert!(!quiet(&s), "{s:?}");
+        assert_eq!(s.refused.len(), 2);
+        assert!(
+            s.refused.iter().all(|r| r.why.contains("quiet item")),
+            "{:?}",
+            s.refused
+        );
+        // A judge reading a quiet item's artifacts does not pull it in.
+        let mut ex = exams();
+        ex.get_mut("alpha")
+            .expect("alpha")
+            .items
+            .get_mut("alpha.measure")
+            .expect("measure")
+            .from = "alpha.soak".into();
+        let s = sel_with(&cfg(), &ex, &["docs/notes.md"], "core");
+        assert!(!quiet(&s), "{s:?}");
+    }
+
+    #[test]
+    fn undeclared_affected_by_defaults_to_owns_and_head() {
+        // `alpha.measure` declares no affected_by: alpha's owns or the Head's move it, nothing else does.
+        let measure = |paths: &[&str]| sel(paths, "").runs.iter().any(|r| r.item == "alpha.measure");
+        assert!(measure(&["src/alpha/ui/x.rs"]));
+        assert!(measure(&["src/core/x.rs"]));
+        assert!(!measure(&["docs/notes.md"]));
+        // The Head's item: its owns, twice over.
+        let check = |paths: &[&str]| sel(paths, "").runs.iter().any(|r| r.item == "head.check");
+        assert!(check(&["src/core/x.rs"]));
+        assert!(!check(&["src/alpha/ui/x.rs"]));
+        // An owns glob ending in `/` reads as `/**`, as it does everywhere else.
+        let mut c = cfg();
+        c.specialists.get_mut("alpha").expect("alpha").owns = vec!["src/alpha/".into()];
+        let s = sel_with(&c, &exams(), &["src/alpha/deep/x.rs"], "");
+        assert!(s.runs.iter().any(|r| r.item == "alpha.measure"));
+        // An exam of a specialist `caster.toml` does not have: any change moves its undeclared items.
+        let mut ex = exams();
+        let orphan = ex.remove("alpha").expect("alpha");
+        ex.insert("gamma".into(), orphan);
+        let s = sel_with(&cfg(), &ex, &["docs/notes.md"], "");
+        assert!(
+            s.runs
+                .iter()
+                .any(|r| r.item == "alpha.measure" && r.specialist == "gamma"),
+            "{s:?}"
+        );
+        // Declared, the default no longer applies.
+        let mut ex = exams();
+        ex.get_mut("alpha")
+            .expect("alpha")
+            .items
+            .get_mut("alpha.measure")
+            .expect("measure")
+            .affected_by = vec!["assets/**".into()];
+        let s = sel_with(&cfg(), &ex, &["src/core/x.rs"], "");
+        assert!(!s.runs.iter().any(|r| r.item == "alpha.measure"), "{s:?}");
+        // A declared glob ending in `/` reads as `/**` too.
+        ex.get_mut("alpha")
+            .expect("alpha")
+            .items
+            .get_mut("alpha.measure")
+            .expect("measure")
+            .affected_by = vec!["assets/".into()];
+        let s = sel_with(&cfg(), &ex, &["assets/deep/x.png"], "");
+        assert!(s.runs.iter().any(|r| r.item == "alpha.measure"), "{s:?}");
+    }
+
+    #[test]
+    fn proof_lines_add_runs_and_refuse_what_no_exam_accepts() {
+        let paths: Vec<String> = Vec::new();
+        let lines = [
+            line("alpha.capture", &[("scene", "three")]),
+            line("alpha.stats", &[]),
+            line("alpha.nothing", &[]),
+            line("beta.capture", &[]),
+            line("alpha.capture", &[("camera", "two")]),
+            line("alpha.capture", &[("scene", "nine")]),
+            line("alpha.stats", &[("scene", "one")]),
+        ];
+        let s = select(&cfg(), &exams(), &paths, "", &lines);
+        // A line runs its scene and the first one; an item that feeds a judge is not pulled in by the judge alone.
+        assert_eq!(
+            runs(&s),
+            [
+                ("alpha.capture", "one", vec![Reason::Brief]),
+                ("alpha.capture", "three", vec![Reason::Brief]),
+                ("alpha.stats", "", vec![Reason::Brief]),
+            ]
+        );
+        let why: Vec<(&str, &str)> = s
+            .refused
+            .iter()
+            .map(|r| (r.line.item.as_str(), r.why.as_str()))
+            .collect();
+        assert_eq!(why.len(), 5, "{why:?}");
+        assert!(why[0].1.contains("no item of an exam") && why[1].1.contains("no item of an exam"));
+        assert!(why[2].1.contains("takes no value") && why[3].1.contains("not one of the scenes"));
+        assert!(why[4].1.contains("takes no {scene}"));
+        // Refused lines alone still make a proof step: the brief asked for a check.
+        let s = select(&cfg(), &exams(), &paths, "", &lines[2..3]);
+        assert!(s.runs.is_empty() && !s.is_empty());
     }
 }

@@ -283,6 +283,10 @@ pub enum ActionKind {
     CheckStalled,
     Launch,
     Brief,
+    // A built slice's proof step is due: no receipt for its lane head and the integration head, and its selection
+    // is not empty (docs/design/specialists.md §7.3). Only the engine runs it, as a job; no op starts it.
+    // A plain comment, as no other variant has a doc and the schema keeps a plain string enum.
+    Proof,
     #[default]
     AskOwner,
 }

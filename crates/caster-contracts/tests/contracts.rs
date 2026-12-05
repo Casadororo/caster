@@ -307,6 +307,11 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         ExamClass,
         ExamRegression,
         ExamNightly,
+        Receipt,
+        ReceiptItem,
+        ProofVariation,
+        Fingerprint,
+        FingerprintLine,
         QueueNote,
         QueueShow,
         LaneReport,
@@ -1305,6 +1310,8 @@ fn schemas_cover_every_data_contract() {
         "review",
         // A specialist's exam, read from `specialists/<id>/proof/exam.toml` (docs/design/specialists.md §3.3).
         "exam",
+        // A proof step's receipt, the ledger line `proof.ran` (docs/design/specialists.md §7.3 step 9).
+        "receipt",
         // The session feed (app.md §7 D3): no op serves it until D4.
         "session.feed",
         // The engine's ops (docs/design/engine.md §2).
@@ -1611,6 +1618,110 @@ fn owner_state_requests_round_trip_and_omit_empty_quote() {
     assert_eq!(round_trip(&owner), owner);
     let ov = jsonschema::validator_for(schema::schema("caster.owner.state/1").unwrap().as_value()).unwrap();
     assert!(ov.is_valid(&v));
+}
+
+/// `proof.ran` (`caster.receipt/1`, specialists §7.3 step 9): a receipt names its slice, its step, the lane head, the
+/// integration head and the subject, each run with its arguments, value, result and evidence, the variation, the
+/// fingerprint and the label, and validates against its own schema and the ledger's. A line missing a field never
+/// reads as passing: a run without a result is `missing`, a receipt without a label `failed`. `proof` is a step kind
+/// with no role, run as a job, and a `next` action.
+#[test]
+fn receipt_round_trips_with_defaults() {
+    let (lane, integration, subject) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+    let line = json!({"v":1,"ts":"2026-12-04T10:00:00Z","src":{"engine":true},"kind":"proof.ran",
+        "id":"ALP1-S2","step":"20261204-0007-proof","lane_head":lane,"integration":integration,"subject":subject,
+        "items":[
+            {"item":"alpha.capture","args":{"scene":"one"},"value":0.04,"result":"pass",
+             "evidence":"evidence/ALP1-S2/aaaaaaaa/alpha.capture"},
+            {"item":"alpha.measure","args":{},"result":"not_armed"}],
+        "variation":{"seed":7},
+        "fingerprint":{"os":"Linux 6.1 x86_64","commands":[{"command":"git --version","output":"git version 2.47.0"}]},
+        "label":"failed"});
+    let parsed: ledger::LedgerLine = serde_json::from_value(line.clone()).unwrap();
+    assert_eq!(parsed.event.kind(), "proof.ran");
+    let ledger::Event::ProofRan(r) = &parsed.event else {
+        panic!("unexpected event {:?}", parsed.event)
+    };
+    assert_eq!((r.id.as_str(), r.step.as_str()), ("ALP1-S2", "20261204-0007-proof"));
+    assert_eq!(
+        (&r.lane_head, &r.integration, &r.subject),
+        (&lane, &integration, &subject)
+    );
+    assert_eq!(r.items.len(), 2);
+    assert_eq!(r.items[0].args.get("scene").map(String::as_str), Some("one"));
+    assert_eq!(
+        (r.items[0].value, r.items[0].result),
+        (Some(0.04), proof::ItemResult::Pass)
+    );
+    assert_eq!(
+        (r.items[1].value, r.items[1].result),
+        (None, proof::ItemResult::NotArmed)
+    );
+    assert!(r.items[1].evidence.is_empty());
+    assert_eq!(r.variation.seed, Some(7));
+    assert_eq!(r.fingerprint.commands[0].output, "git version 2.47.0");
+    assert_eq!(r.label, proof::ReceiptLabel::Failed);
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), line, "written back as read");
+    let receipt = jsonschema::validator_for(schema::schema(proof::RECEIPT_CONTRACT).unwrap().as_value()).unwrap();
+    assert!(receipt.is_valid(&serde_json::to_value(r).unwrap()));
+    let ledger_schema = jsonschema::validator_for(schema::schema("caster.ledger/1").unwrap().as_value()).unwrap();
+    assert!(ledger_schema.is_valid(&line));
+
+    // Defaults never pass.
+    let bare: ledger::LedgerLine =
+        serde_json::from_value(json!({"kind":"proof.ran","items":[{"item":"alpha.capture"}]})).unwrap();
+    let ledger::Event::ProofRan(r) = &bare.event else {
+        panic!("unexpected event {:?}", bare.event)
+    };
+    assert_eq!(r.label, proof::ReceiptLabel::Failed);
+    assert_eq!(
+        (r.items[0].value, r.items[0].result),
+        (None, proof::ItemResult::Missing)
+    );
+    assert_eq!(r.variation.seed, None);
+    // A word this version does not know fails the line, which the ledger reader then skips: no receipt, never a pass.
+    for bad in [
+        json!({"kind":"proof.ran","label":"bogus"}),
+        json!({"kind":"proof.ran","items":[{"result":"ok"}]}),
+    ] {
+        assert!(serde_json::from_value::<ledger::LedgerLine>(bad).is_err());
+    }
+    let empty = serde_json::to_value(proof::Receipt::default()).unwrap();
+    assert!(receipt.is_valid(&empty), "{empty}");
+    assert!(
+        empty["variation"].as_object().is_some_and(|v| v.is_empty()),
+        "no seed drawn, none written"
+    );
+
+    // Each word as serde writes it.
+    for r in [
+        proof::ItemResult::Pass,
+        proof::ItemResult::Fail,
+        proof::ItemResult::Timeout,
+        proof::ItemResult::Crash,
+        proof::ItemResult::Missing,
+        proof::ItemResult::NotArmed,
+    ] {
+        assert_eq!(serde_json::to_value(r).unwrap(), r.as_str());
+    }
+    for l in [
+        proof::ReceiptLabel::Passed,
+        proof::ReceiptLabel::Failed,
+        proof::ReceiptLabel::Claimed,
+    ] {
+        assert_eq!(serde_json::to_value(l).unwrap(), l.as_str());
+    }
+
+    // The step kind and the action.
+    let kind = engine::StepKind::Proof;
+    assert_eq!(
+        (kind.as_str(), kind.role(), kind.is_agent(), kind.in_main_checkout()),
+        ("proof", None, false, false)
+    );
+    assert_eq!(serde_json::to_value(kind).unwrap(), "proof");
+    let rec: engine::StepRecord = serde_json::from_value(json!({"v":1,"step":"s","kind":"proof"})).unwrap();
+    assert_eq!(rec.kind, kind);
+    assert_eq!(serde_json::to_value(state::ActionKind::Proof).unwrap(), "proof");
 }
 
 #[test]

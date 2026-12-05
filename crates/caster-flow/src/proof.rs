@@ -58,6 +58,8 @@
 use crate::site::git_env;
 use caster_contracts::config::ProofSection;
 use caster_contracts::proof::{ExamItem, ExamLease};
+/// The environment a receipt was measured in, as the receipt records it (`caster.receipt/1`).
+pub use caster_contracts::proof::{Fingerprint, FingerprintLine};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{PathScope, windows_reading};
 use caster_core::proof::{INSTRUMENT_EXTENSIONS, Runner, plain_path, runner_of};
@@ -500,24 +502,6 @@ pub struct ItemRun {
     pub invocation: Option<Invocation>,
 }
 
-/// The environment a receipt was measured in: the OS build and each `[proof] fingerprint` command's output.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Fingerprint {
-    /// `caster_io::proc::os_build`.
-    pub os: String,
-    /// Each command, in the config's order.
-    pub commands: Vec<FingerprintLine>,
-}
-
-/// One `[proof] fingerprint` command and what it gave: its output (stdout and stderr, trimmed, secrets redacted,
-/// at most [`FINGERPRINT_MAX_CHARS`] characters), after `exit <n>: ` when it did not exit 0; `timed out`, or `not
-/// found on the proof PATH`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FingerprintLine {
-    pub command: String,
-    pub output: String,
-}
-
 /// The directory under [`PROOF_DIR`] that holds each run's scratch.
 pub const TMP_DIR: &str = "tmp";
 
@@ -812,15 +796,15 @@ impl ProofTrees {
                     }
                 }
             };
-            lines.push(FingerprintLine {
-                command,
-                output: output.trim().to_string(),
-            });
+            let mut line = FingerprintLine::default();
+            line.command = command;
+            line.output = output.trim().to_string();
+            lines.push(line);
         }
-        Ok(Fingerprint {
-            os: proc::os_build(),
-            commands: lines,
-        })
+        let mut f = Fingerprint::default();
+        f.os = proc::os_build();
+        f.commands = lines;
+        Ok(f)
     }
 
     /// The item `name` of `harness`, which `prepared` (one of these trees, prepared from the harness's integration

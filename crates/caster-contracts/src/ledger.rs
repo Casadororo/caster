@@ -292,6 +292,9 @@ pub enum Event {
     RequestPlanned(RequestPlanned),
     #[serde(rename = "request.answered")]
     RequestAnswered(RequestAnswered),
+    /// A proof step's receipt (`caster.receipt/1`, docs/design/specialists.md §7.3 step 9).
+    #[serde(rename = "proof.ran")]
+    ProofRan(crate::proof::Receipt),
     /// A line without a kind, or of a kind this version does not know.
     #[default]
     #[serde(rename = "other", other)]
@@ -329,6 +332,7 @@ impl Event {
             Self::CharterOpened(_) => "charter.opened",
             Self::RequestPlanned(_) => "request.planned",
             Self::RequestAnswered(_) => "request.answered",
+            Self::ProofRan(_) => "proof.ran",
             Self::Other => "other",
         }
     }

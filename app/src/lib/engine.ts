@@ -148,7 +148,7 @@ export function groupText(status: EngineStatus | null | undefined, group: string
 /** What a step kind does, for a step's title. */
 export const KIND_TEXT: Record<StepKind, string> = {
   push: 'Push', merge: 'Merge', worktree: 'Worktree', cleanup: 'Clean up', brief: 'Brief', build: 'Build',
-  review: 'Review', plan: 'Plan', decide: 'Decide', fix: 'Fix', slices: 'Slices',
+  review: 'Review', plan: 'Plan', decide: 'Decide', fix: 'Fix', slices: 'Slices', proof: 'Proof',
 };
 
 /** A step's state in words. */
