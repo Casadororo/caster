@@ -3,7 +3,8 @@
 //! The order: push owed, merges ready, findings to decide, proofs to run (specialists §7.3: the review and the merge
 //! of a slice whose proof is due wait for its receipt), reviews to run (re-reviews of stale reviews too), cut
 //! lanes to resume or relaunch, stalled lanes, launches (none during a hold, at `max_parallel`, when `touches`
-//! overlap a running lane, or past a specialist's own `max_parallel`), briefs to write, and owner questions, which are
+//! overlap a running lane or name a machine lease that is held or that a due proof takes ([`Leases`], specialists §8),
+//! or past a specialist's own `max_parallel`), briefs to write, and owner questions, which are
 //! shown and never acted on: first one card per exam at the integration head that cannot be used and holds work
 //! (SP14.c: no proof, review or merge of a slice it holds ranks), then the ones an engine step waits on (engine §7),
 //! each naming the step. A launch or a brief needs every dependency merged; the slices that wait are listed apart
@@ -16,8 +17,9 @@ use crate::derive::sha7;
 use crate::recover;
 use crate::{Evidence, SliceState};
 use caster_contracts::economy::Verdict;
-use caster_contracts::engine::StepRecord;
+use caster_contracts::engine::{StepKind, StepRecord, StepState};
 use caster_contracts::owner::Question;
+use caster_contracts::proof::ExamLease;
 use caster_contracts::state::{ActionDo, ActionKind, Flag, NextAction, Stage};
 use caster_op::ProjectHandle;
 use serde_json::json;
@@ -36,6 +38,8 @@ pub(crate) struct Inputs<'a> {
     pub stopped: &'a BTreeMap<String, String>,
     /// The slices whose proof step is due (specialists §7.3): no review or merge of theirs ranks before it.
     pub proof: &'a crate::proof::ProofView,
+    /// The machine leases (specialists §8, [`leases`]): what holds each, and what each slice and due proof takes.
+    pub leases: &'a Leases,
 }
 
 /// One action before ranking.
@@ -130,9 +134,13 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     // 4. Proofs to run (specialists §7.3): a built slice whose lane head has no receipt for the integration head,
     //    and whose selection runs something. Only the engine runs one (its worker is no op), so the action names no
     //    command. Its review and its merge wait for the receipt, whatever its label. A blocked slice's proof stays:
-    //    a new lane head (the owner's own fix) is measured, and a passing receipt lifts the block.
+    //    a new lane head (the owner's own fix) is measured, and a passing receipt lifts the block. One whose machine
+    //    lease another slice's work holds (specialists §8) says so; the engine starts it once the lease is free.
     for s in i.slices.iter().filter(|s| proof_due(s)) {
-        if let Some(why) = i.proof.why(&s.id.raw) {
+        if let Some(mut why) = i.proof.why(&s.id.raw) {
+            if let Some(wait) = i.leases.proof_waits(&s.id.raw) {
+                why.push_str(&format!("; waits for {wait}"));
+            }
             out.push(action(ActionKind::Proof, Some(&s.id.raw), why, ActionDo::default()));
         }
     }
@@ -403,7 +411,8 @@ fn building_on_lane(s: &SliceState) -> bool {
 /// starts nothing (retired, held by the owner or paused by the engine: [`Inputs::stopped`], R-SPEC-05), and at most
 /// `[specialists.<id>] max_parallel` lanes of one specialist at once beside `[lane] max_parallel` for all: a lane
 /// counts while its slice is building (a lane started and not reported, or lane commits) or `lanes.json` has it
-/// pending or running, whoever started it.
+/// pending or running, whoever started it. None whose `touches` overlap a building lane's, or name a machine lease
+/// that is held or that a due proof takes ([`Leases`]).
 fn launches(i: &Inputs) -> Vec<NextAction> {
     let e = i.evidence;
     let cfg = &i.project.config;
@@ -439,6 +448,17 @@ fn launches(i: &Inputs) -> Vec<NextAction> {
         })
     };
     let mut busy_touches: Vec<String> = running.iter().flat_map(|s| touches(i.project, s)).collect();
+    // The machine leases (specialists §8): those held now (a fix step under way and a running proof job count, not
+    // only building lanes), and those a due proof takes, which goes before a new launch on the same token, unless its
+    // specialist starts nothing (its proof does not start, R-SPEC-05).
+    busy_touches.extend(i.leases.held.keys().cloned());
+    busy_touches.extend(
+        i.leases
+            .proofs
+            .iter()
+            .filter(|(id, _)| specialist(id.as_str()).is_none_or(|sp| !i.stopped.contains_key(&sp)))
+            .flat_map(|(_, t)| t.iter().cloned()),
+    );
     let mut claude_out: Vec<NextAction> = Vec::new();
     for s in i.slices.iter().filter(|s| {
         s.row.stage == Stage::Briefed
@@ -504,15 +524,256 @@ pub(crate) fn touches(p: &ProjectHandle, s: &SliceState) -> Vec<String> {
 }
 
 /// Whether two `touches` lists overlap, by the literal prefixes of their globs (architecture §6.6): it errs toward
-/// overlap.
+/// overlap. A token (`@…`, [`is_token`]) names no path: it overlaps only the same token, never a path or a glob.
 pub(crate) fn overlaps(a: &[String], b: &[String]) -> bool {
     a.iter().any(|x| {
-        let px = literal_prefix(x);
-        b.iter().any(|y| {
-            let py = literal_prefix(y);
-            px.starts_with(&py) || py.starts_with(&px)
+        b.iter().any(|y| match (is_token(x), is_token(y)) {
+            (true, true) => x.trim() == y.trim(),
+            (false, false) => {
+                let (px, py) = (literal_prefix(x), literal_prefix(y));
+                px.starts_with(&py) || py.starts_with(&px)
+            }
+            _ => false,
         })
     })
+}
+
+// ───────────────────────────── machine leases (specialists §8)
+
+/// The machine lease a display item or slice takes: a visible, unminimized window.
+pub const MACHINE_DISPLAY: &str = "@machine/display";
+
+/// The machine lease a quiet item or slice takes: an idle machine.
+pub const MACHINE_QUIET: &str = "@machine/quiet";
+
+/// Whether a `touches` entry is a token, not a path: it begins with `@`. The only tokens are the machine leases
+/// ([`MACHINE_DISPLAY`], [`MACHINE_QUIET`]); `slice new` and the engine's plan check refuse any other
+/// ([`unknown_tokens`]).
+pub fn is_token(t: &str) -> bool {
+    t.trim().starts_with('@')
+}
+
+/// The `touches` token of an exam item's lease; `None` for a lease this version does not name.
+pub fn lease_token(lease: ExamLease) -> Option<&'static str> {
+    match lease {
+        ExamLease::Display => Some(MACHINE_DISPLAY),
+        ExamLease::Quiet => Some(MACHINE_QUIET),
+        _ => None,
+    }
+}
+
+/// The tokens of `touches` that are no machine lease, each trimmed, in order: what `slice new` and the plan check
+/// refuse.
+pub fn unknown_tokens(touches: &[String]) -> Vec<String> {
+    touches
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| is_token(t) && *t != MACHINE_DISPLAY && *t != MACHINE_QUIET)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The machine leases among `touches`.
+fn lease_tokens(touches: &[String]) -> BTreeSet<String> {
+    touches
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| *t == MACHINE_DISPLAY || *t == MACHINE_QUIET)
+        .map(str::to_string)
+        .collect()
+}
+
+/// What holds a machine lease now: a slice's building lane, its fix step under way, or its running proof job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LeaseHolder {
+    pub slice: String,
+    pub kind: HolderKind,
+}
+
+/// The kind of work that holds a machine lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HolderKind {
+    /// A building lane whose `touches` name the token.
+    Lane,
+    /// A fix step under way (queued, running, waiting on the owner or on a usage limit) whose slice's `touches` name
+    /// the token.
+    Fix,
+    /// A running proof job whose items take the lease.
+    Proof,
+}
+
+impl LeaseHolder {
+    pub fn new(slice: &str, kind: HolderKind) -> Self {
+        Self {
+            slice: slice.to_string(),
+            kind,
+        }
+    }
+
+    /// `G1-S2's lane`, `the fix step of G1-S2`, `the proof job of G1-S2`.
+    pub fn words(&self) -> String {
+        match self.kind {
+            HolderKind::Lane => format!("{}'s lane", self.slice),
+            HolderKind::Fix => format!("the fix step of {}", self.slice),
+            HolderKind::Proof => format!("the proof job of {}", self.slice),
+        }
+    }
+}
+
+/// The machine leases (specialists §8) as `next` and the engine's plan read them, one reading for both. A token in a
+/// slice's `touches` (its plan entry's and its brief's) or an exam item's `lease` takes the lease; two pieces of
+/// work that take the same one never run at once:
+///
+/// - **Holders** ([`Leases::held`]): a building lane, a fix step under way and a running proof job. A proof job's
+///   leases are its selected items' (the due selection it was started from, when the slice is still due at the same
+///   lane head and integration head; else, erring toward busy, every lease an exam names at the integration head and
+///   at the one the job measures, [`crate::proof::ProofView::leases_at`]).
+/// - **Launches** wait while their tokens are held, and while a due proof takes them: a waiting proof job goes before
+///   a new launch on the same token. A proof of a specialist that starts nothing reserves nothing (R-SPEC-05).
+/// - **Proof jobs** wait while another slice's work holds a lease their items take ([`Leases::proof_waits`]).
+/// - **Fix steps** wait only for another slice's running proof job holding one of their tokens
+///   ([`Leases::fix_waits`]): a proof job lasts minutes and a capture must not be disturbed, while a fix beside a
+///   building lane is what it always was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Leases {
+    /// Each lease held now, with what holds it, by token.
+    pub held: BTreeMap<String, Vec<LeaseHolder>>,
+    /// The leases each slice's `touches` name, by slice ID: only the slices that may work (briefed to reviewed) and
+    /// name one.
+    pub touches: BTreeMap<String, BTreeSet<String>>,
+    /// The leases each due proof takes (its selected items'), by slice ID: only the proofs that take one.
+    pub proofs: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Leases {
+    /// The first of `tokens` that work of another slice than `slice` holds, with what holds it, among the holders
+    /// `counts` keeps: "`@machine/display`, which G1-S2's lane holds".
+    fn held_by_other(
+        &self,
+        slice: &str,
+        tokens: Option<&BTreeSet<String>>,
+        counts: impl Fn(&LeaseHolder) -> bool,
+    ) -> Option<String> {
+        tokens?.iter().find_map(|t| {
+            let who: Vec<String> = self
+                .held
+                .get(t)?
+                .iter()
+                .filter(|h| h.slice != slice && counts(h))
+                .map(LeaseHolder::words)
+                .collect();
+            (!who.is_empty()).then(|| format!("`{t}`, which {} holds", who.join(" and ")))
+        })
+    }
+
+    /// Why the due proof of `slice` waits: a lease its items take that another slice's lane, fix step or proof job
+    /// holds. `None` when it may start.
+    pub fn proof_waits(&self, slice: &str) -> Option<String> {
+        self.held_by_other(slice, self.proofs.get(slice), |_| true)
+    }
+
+    /// Why a fix step of `slice` waits: a lease its `touches` name that another slice's running proof job holds.
+    /// `None` when it may start.
+    pub fn fix_waits(&self, slice: &str) -> Option<String> {
+        self.held_by_other(slice, self.touches.get(slice), |h| h.kind == HolderKind::Proof)
+    }
+}
+
+/// Whether an engine step is under way: queued, running, or waiting on the owner or on a usage limit.
+pub(crate) fn under_way(s: &StepRecord) -> bool {
+    matches!(
+        s.state,
+        StepState::Queued | StepState::Running | StepState::WaitingOwner | StepState::Limited
+    )
+}
+
+/// The leases a selection's runs take: each selected item's `lease` in its exam.
+fn selection_leases(view: &crate::proof::ProofView, sel: &crate::proof::Selection) -> BTreeSet<String> {
+    sel.runs
+        .iter()
+        .filter_map(|r| view.exams.get(&r.specialist)?.items.get(&r.item)?.lease)
+        .filter_map(lease_token)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The machine leases now ([`Leases`]), from the derived slices, the engine's step records and the proof view.
+pub(crate) fn leases(i: &Inputs) -> Leases {
+    let mut l = Leases::default();
+    for s in i.slices.iter().filter(|s| {
+        matches!(
+            s.row.stage,
+            Stage::Briefed | Stage::Building | Stage::Built | Stage::Reviewed
+        ) && !s.row.flags.contains(&Flag::Rejected)
+    }) {
+        let t = lease_tokens(&touches(i.project, s));
+        if !t.is_empty() {
+            l.touches.insert(s.id.raw.clone(), t);
+        }
+    }
+    for (id, due) in &i.proof.due {
+        let t = selection_leases(i.proof, &due.selection);
+        if !t.is_empty() {
+            l.proofs.insert(id.clone(), t);
+        }
+    }
+    let mut hold = |token: &str, slice: &str, kind: HolderKind| {
+        let holders = l.held.entry(token.to_string()).or_default();
+        let h = LeaseHolder::new(slice, kind);
+        if !holders.contains(&h) {
+            holders.push(h);
+        }
+    };
+    for s in i.slices.iter().filter(|s| building_on_lane(s)) {
+        for t in l.touches.get(&s.id.raw).into_iter().flatten() {
+            hold(t, &s.id.raw, HolderKind::Lane);
+        }
+    }
+    // Every lease an exam at the integration head names, with those the exams name at the head the job measures:
+    // a running proof job's when its selection is not the due one (the integration head or its lane moved since).
+    let every: BTreeSet<String> = i
+        .proof
+        .exams
+        .values()
+        .flat_map(|e| e.items.values())
+        .filter_map(|item| item.lease.and_then(lease_token))
+        .map(str::to_string)
+        .collect();
+    for rec in i.evidence.steps.iter().filter(|s| under_way(s)) {
+        let Some(slice) = rec.slice.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        match rec.kind {
+            StepKind::Fix => {
+                for t in l.touches.get(slice).into_iter().flatten() {
+                    hold(t, slice, HolderKind::Fix);
+                }
+            }
+            StepKind::Proof => {
+                // The selection the job was started from: the slice still due at the pair its record measures.
+                let pair = rec.proof.as_ref();
+                let known = pair.and_then(|pair| {
+                    i.proof
+                        .due
+                        .get(slice)
+                        .filter(|d| d.lane_head == pair.lane_head && i.proof.integration == pair.integration)
+                        .map(|d| selection_leases(i.proof, &d.selection))
+                });
+                let taken = known.unwrap_or_else(|| {
+                    let at = pair.and_then(|p| i.proof.leases_at.get(&p.integration));
+                    every.iter().chain(at.into_iter().flatten()).cloned().collect()
+                });
+                for t in &taken {
+                    hold(t, slice, HolderKind::Proof);
+                }
+            }
+            _ => {}
+        }
+    }
+    l
 }
 
 /// A glob's text before its first wildcard, with `\` as `/` and no leading `./`.
@@ -676,7 +937,8 @@ mod tests {
             );
             let held = crate::engine::held_specialists(&e.ledger);
             let stopped = crate::engine::stopped_specialists(&self.cfg, &held, &[]);
-            rank(&Inputs {
+            let proof = crate::proof::ProofView::default();
+            let mut i = Inputs {
                 project: &p,
                 evidence: &e,
                 slices: &slices,
@@ -684,8 +946,12 @@ mod tests {
                 waiting: &[],
                 verdict,
                 stopped: &stopped,
-                proof: &crate::proof::ProofView::default(),
-            })
+                proof: &proof,
+                leases: &Leases::default(),
+            };
+            let l = leases(&i);
+            i.leases = &l;
+            rank(&i)
         }
     }
 
@@ -948,5 +1214,35 @@ mod tests {
             "an empty prefix overlaps everything"
         );
         assert!(!overlaps(&v(&[]), &v(&["src/a.rs"])));
+        // A machine lease token overlaps only itself, never a path or a glob (specialists §8).
+        assert!(overlaps(&v(&[MACHINE_DISPLAY]), &v(&["docs/a.md", MACHINE_DISPLAY])));
+        assert!(!overlaps(&v(&[MACHINE_DISPLAY]), &v(&[MACHINE_QUIET])));
+        assert!(!overlaps(&v(&[MACHINE_DISPLAY]), &v(&["**"])));
+        assert!(!overlaps(&v(&["**/*.rs"]), &v(&[MACHINE_QUIET])));
+    }
+
+    #[test]
+    fn next_display_lane_holds_back_a_display_launch_only() {
+        let mut w = World::new();
+        w.plan("G1-S1", &["src/a/**", MACHINE_DISPLAY], "")
+            .brief("G1-S1")
+            .lane("G1-S1", "1111111aaaa");
+        w.plan("G1-S2", &["docs/b.md", MACHINE_DISPLAY], "").brief("G1-S2");
+        w.plan("G1-S3", &["docs/c.md", MACHINE_QUIET], "").brief("G1-S3");
+        let a = w.rank(Verdict::Go);
+        assert!(of(&a, "G1-S2").is_empty(), "the building G1-S1 holds the display");
+        assert_eq!(of(&a, "G1-S3"), [ActionKind::Launch], "the quiet lease is free");
+    }
+
+    #[test]
+    fn state_unknown_machine_tokens_are_named() {
+        let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(unknown_tokens(&v(&[MACHINE_DISPLAY, " @machine/quiet ", "src/**"])).is_empty());
+        assert_eq!(
+            unknown_tokens(&v(&["@machine/gpu", "@", "@machine/display/x", "src/@a"])),
+            ["@machine/gpu", "@", "@machine/display/x"]
+        );
+        assert_eq!(lease_token(ExamLease::Display), Some(MACHINE_DISPLAY));
+        assert_eq!(lease_token(ExamLease::Quiet), Some(MACHINE_QUIET));
     }
 }

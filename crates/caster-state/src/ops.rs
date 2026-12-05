@@ -959,7 +959,8 @@ pub(crate) fn find_specialist<'a>(
 
 /// `slice new <ID>`: a `[[slice]]` table appended to the plan. Never in an agent's environment
 /// ([`caster_op::refuse_agent_writer`], E3): the engine adds its planner's slices in its own process. Never a charter
-/// slice (specialists §9.3): those open only by an owner act ([`crate::charter`]).
+/// slice (specialists §9.3): those open only by an owner act ([`crate::charter`]). A `touches` entry that starts with
+/// `@` is one of the two machine leases (specialists §8, [`crate::next::unknown_tokens`]).
 fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterError> {
     caster_op::refuse_agent_writer(&ctx.env, "slice new")?;
     let p = ctx.project()?;
@@ -1022,6 +1023,17 @@ fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterEr
             .collect()
     };
     s.touches = list(&input.touches);
+    // A token in `touches` is a machine lease (specialists §8), never another `@` word: a typo would take no lease.
+    if let Some(t) = crate::next::unknown_tokens(&s.touches).first() {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            format!(
+                "--touches {t} is no machine lease: a touches entry that starts with @ is {} or {}",
+                crate::next::MACHINE_DISPLAY,
+                crate::next::MACHINE_QUIET
+            ),
+        ));
+    }
     s.lenses = list(&input.lenses);
     s.class = input.class.as_deref().map(str::trim).unwrap_or("").to_string();
     if let Some(r) = input.request.as_deref().map(str::trim).filter(|r| !r.is_empty()) {

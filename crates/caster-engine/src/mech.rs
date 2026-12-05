@@ -315,8 +315,9 @@ fn slice_new_input(e: &PlanEntry, commit: bool) -> serde_json::Value {
 /// control (`<TRACK>0-C<n>`, whose steps get no specialist block) or charter slice (`<TRACK>0`, `<TRACK>0-S<n>`, which
 /// only an owner act opens; `slice new` refuses it too), nor a new slice its track's specialist cannot take
 /// ([`crate::intake::refusals`]: another specialist's class or owned paths, a request's slice on no specialist's or a
-/// retired one's tracks); each dependency a slice listed before it or planned already, never itself. The problems
-/// otherwise, one line each: they go back to the planner once.
+/// retired one's tracks); each `touches` entry that starts with `@` a machine lease (`@machine/display`,
+/// `@machine/quiet`, specialists §8); each dependency a slice listed before it or planned already, never itself. The
+/// problems otherwise, one line each: they go back to the planner once.
 pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec<PlanEntry>, Vec<String>> {
     let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut problems: Vec<String> = Vec::new();
@@ -370,6 +371,16 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
                 "{shown} cannot name a lane: an ID is one plain word of the grammar"
             ));
         }
+        // A token in `touches` is a machine lease (specialists §8); any other `@` word would take none.
+        let unknown = caster_state::unknown_tokens(&entry.touches);
+        for t in &unknown {
+            problems.push(format!(
+                "{shown} touches {}, which is no machine lease: a touches entry that starts with @ is {} or {}",
+                quote_id(t),
+                caster_state::MACHINE_DISPLAY,
+                caster_state::MACHINE_QUIET
+            ));
+        }
         if title.is_empty() {
             problems.push(format!("{shown} has no title"));
         } else if title.chars().count() > 200 {
@@ -413,8 +424,11 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
                     .is_ok_and(|p| caster_state::engine::is_charter_slice(&p.config, &id))
                 {
                     // `slice new` under --plan checks the ID and the dependencies against the grammar, and writes
-                    // nothing (it refuses a charter ID too, which the problem above already names).
-                    let input = slice_new_input(&entry, false);
+                    // nothing (it refuses a charter ID too, which the problem above already names). A touches token
+                    // named above is left out, so it is named once.
+                    let mut checked = entry.clone();
+                    checked.touches.retain(|t| !unknown.contains(t));
+                    let input = slice_new_input(&checked, false);
                     if let Err(e) = reg.run_json(&dry, "slice.new", input) {
                         problems.push(format!("{shown}: {}", e.message));
                     }

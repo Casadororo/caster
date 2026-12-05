@@ -4004,3 +4004,292 @@ fn evidence_sweep_removes_orphan_copies_never_through_a_link() {
     read_only(&kept, false);
     drop(guard);
 }
+
+// Machine leases (SP18.b, specialists §8): `@machine/display` in a slice's `touches` and `lease = "display"` on an
+// exam item serialize the work that takes the display.
+
+/// A briefed slice `id` whose plan entry touches `token` beside its brief's `file`.
+fn briefed_with_lease(project: &Project, id: &str, file: &str, token: &str) {
+    let title = format!("Add {file}");
+    project.op(
+        "slice.new",
+        json!({"id": id, "title": title, "touches": [token], "commit": true}),
+    );
+    project.brief_slice(id, &title, file);
+}
+
+/// A build of `id` that writes `file`, commits and reports after `polls` polls.
+fn lease_build(id: &str, file: &str, polls: u32) -> ScriptStep {
+    ScriptStep {
+        kind: StepKind::Build,
+        slice: Some(id.into()),
+        polls,
+        files: [(file.to_string(), "hello\n".to_string())].into(),
+        commit: Some(format!("add {file}")),
+        report: Some(REPORT.into()),
+        ..ScriptStep::default()
+    }
+}
+
+/// A clean review of `id`.
+fn lease_review(id: &str) -> ScriptStep {
+    ScriptStep {
+        kind: StepKind::Review,
+        slice: Some(id.into()),
+        review: Some(clean_review()),
+        ..ScriptStep::default()
+    }
+}
+
+/// The steps of `id` of `kind`, oldest first.
+fn steps_of(project: &Project, id: &str, kind: StepKind) -> Vec<StepRecord> {
+    files::read_steps(&project.ops())
+        .into_iter()
+        .filter(|s| s.kind == kind && s.slice.as_deref() == Some(id))
+        .collect()
+}
+
+/// A proof job and a lane that take the display never run at once. While `G1-S2`'s lane, whose `touches` name
+/// `@machine/display`, builds, `G1-S1`'s proof, whose item takes the display, waits (the engine's reason and `next`
+/// say why); the lane built, the proof runs, and while its job runs `G1-S3`, touching the display too, does not
+/// launch, while `G1-S4`, on no lease, does. The job ended, `G1-S3` launches.
+#[test]
+fn display_lease_serializes_proof_job_and_lane() {
+    const S4: &str = "G1-S4";
+    let display = caster_state::MACHINE_DISPLAY;
+    let scratch = tempfile::tempdir().unwrap();
+    let (marker, gate) = (scratch.path().join("started"), scratch.path().join("gate"));
+    let script = format!(
+        "printf started > {}\nwhile [ ! -f {} ]; do sleep 0.05; done\nprintf '{{\"value\": 0.5}}' > \"$1/result.json\"\n",
+        sh_quoted(&marker),
+        sh_quoted(&gate)
+    );
+    let project = exam_project(&script, "", "");
+    let exam = project.root().join("specialists/alpha/proof/exam.toml");
+    let text = std::fs::read_to_string(&exam).unwrap();
+    let leased = text.replacen(
+        "affected_by = [\"src/**\"]\n",
+        "affected_by = [\"src/**\"]\nlease = \"display\"\n",
+        1,
+    );
+    assert_ne!(text, leased);
+    std::fs::write(&exam, leased).unwrap();
+    project.git(&["add", "--", "specialists"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's item takes the display\n\nCaster-Stage: owner",
+    ]);
+    // Slots are not what holds a launch back here.
+    project.configure("\n[engine]\nmax_agents = 4\n");
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    briefed_with_lease(&project, S2, "docs/two.txt", display);
+    briefed_with_lease(&project, S3, "docs/three.txt", display);
+    project.push();
+    let ops = project.ops();
+    let bin = worker_bin(project.repo.scratch());
+    let script = Script {
+        steps: vec![
+            lease_build(S1, "src/greeting.txt", 1),
+            lease_review(S1),
+            lease_build(S2, "docs/two.txt", 4),
+            lease_review(S2),
+            hanging(S3),
+            hanging(S4),
+        ],
+        ..Script::default()
+    };
+    let mut engine = project.engine_with_jobs(Box::new(ScriptedAgents::new(script)), Box::new(ProcessJobs::new(&bin)));
+    let _guard = engine.open().unwrap();
+
+    // The lane holds the display: G1-S1 built, its proof waits for it, and says so.
+    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the lane", 120, || {
+        engine_reason(&project).contains("the proof of G1-S1 waits for `@machine/display`, which G1-S2's lane holds")
+    });
+    assert!(steps_of(&project, S1, StepKind::Proof).is_empty());
+    assert_eq!(steps_of(&project, S2, StepKind::Build)[0].state, StepState::Running);
+    let proof = caster_state::next(&project.ctx(), 50)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.kind == ActionKind::Proof)
+        .expect("the proof is ranked");
+    assert!(
+        proof
+            .why
+            .ends_with("; waits for `@machine/display`, which G1-S2's lane holds"),
+        "{}",
+        proof.why
+    );
+    assert!(
+        steps_of(&project, S3, StepKind::Worktree).is_empty(),
+        "G1-S2 holds the display"
+    );
+
+    // The lane built, the proof runs; its job holds the display.
+    ticks_while_jobs_run(&mut engine, &project, "the proof step starts", 120, || {
+        !steps_of(&project, S1, StepKind::Proof).is_empty()
+    });
+    let lane = steps_of(&project, S2, StepKind::Build).remove(0);
+    let job = steps_of(&project, S1, StepKind::Proof).remove(0);
+    assert_eq!(lane.state, StepState::Done, "{lane:#?}");
+    assert!(
+        lane.ended_at <= job.started_at,
+        "the proof started after the lane ended"
+    );
+    assert!(
+        appears(&marker, 120),
+        "the instrument runs: {}",
+        worker_log(&project, &job.step)
+    );
+    let view = caster_state::tick_view(&project.ctx()).unwrap();
+    assert_eq!(
+        view.leases.held.get(display),
+        Some(&vec![caster_state::LeaseHolder::new(
+            S1,
+            caster_state::HolderKind::Proof
+        )]),
+        "{:#?}",
+        view.leases
+    );
+
+    // While the job runs, a slice on no lease launches, and G1-S3 on the display does not.
+    project.briefed(S4, "Add the fourth", "docs/four.txt");
+    project.push();
+    ticks_while_jobs_run(&mut engine, &project, "G1-S4 launches", 120, || {
+        !steps_of(&project, S4, StepKind::Build).is_empty()
+    });
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert!(
+        steps_of(&project, S3, StepKind::Worktree).is_empty(),
+        "the proof job holds the display"
+    );
+    assert_eq!(files::read_step(&ops, &job.step).unwrap().state, StepState::Running);
+
+    // The job ends: the display is free, and G1-S3 launches.
+    std::fs::write(&gate, "").unwrap();
+    ticks_while_jobs_run(&mut engine, &project, "G1-S3 launches", 120, || {
+        !steps_of(&project, S3, StepKind::Worktree).is_empty()
+    });
+    let ended = files::read_step(&ops, &job.step).unwrap();
+    assert_eq!(ended.state, StepState::Done, "{ended:#?}");
+    let launched = steps_of(&project, S3, StepKind::Worktree).remove(0);
+    assert!(
+        ended.ended_at <= launched.started_at,
+        "G1-S3 launched after the job ended"
+    );
+    engine.shutdown("test over").unwrap();
+}
+
+/// The engine's reason, as `state.json` says it.
+fn engine_reason(project: &Project) -> String {
+    files::read_state(&project.ops()).map(|s| s.reason).unwrap_or_default()
+}
+
+/// Specialists §8: the plan check accepts the two machine leases in `touches` and names any other `@` word once
+/// (not again through `slice new`'s own refusal).
+#[test]
+fn check_plan_names_an_unknown_machine_token_once() {
+    let project = Project::new();
+    let entry = |touches: &[&str]| {
+        let mut e = caster_contracts::engine::PlanEntry::new("G1-S1", "Do the work", vec![]);
+        e.touches = touches.iter().map(|t| t.to_string()).collect();
+        e
+    };
+    let reg = caster::registry();
+    let problems = mech::check_plan(&reg, &project.ctx(), &[entry(&["src/**", " @machine/gpu "])]).unwrap_err();
+    assert_eq!(
+        problems,
+        [
+            "`G1-S1` touches `@machine/gpu`, which is no machine lease: a touches entry that starts with @ is \
+          @machine/display or @machine/quiet"
+        ]
+    );
+    let ok = entry(&["src/**", caster_state::MACHINE_DISPLAY, caster_state::MACHINE_QUIET]);
+    let checked = mech::check_plan(&reg, &project.ctx(), &[ok]).unwrap();
+    assert_eq!(
+        checked[0].touches,
+        ["src/**", caster_state::MACHINE_DISPLAY, caster_state::MACHINE_QUIET]
+    );
+}
+
+/// Specialists §8: a proof job still running past one item timeout per job item and one more is stopped (its worker
+/// cancelled) and its step failed by the next tick, which frees its machine lease and the proof trees. The time counts
+/// from the step's start or this engine run's start, whichever is later: a job an engine finds running after a stop
+/// gets its whole time again.
+#[test]
+fn overdue_proof_job_is_stopped_and_fails() {
+    let project = Project::new();
+    project.push();
+    let ops = project.ops();
+    let t0 = Utc::now();
+    let clock = Arc::new(caster_op::fakes::FixedClock::new(t0));
+    let env = project.env_with(&[("CASTER_ENGINE", "1")]);
+    let at = clock.clone();
+    let factory: caster_engine::CtxFactory = Box::new(move |d: &Path| {
+        let mut ctx = caster::context_in(d, env.clone())?;
+        ctx.clock = at.clone();
+        Ok(ctx)
+    });
+    // A proof job of two items recorded running since ten hours before this engine run, its worker alive.
+    let mut rec = StepRecord::default();
+    rec.step = "20260101-0001-proof-G1-S1".into();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some(S1.into());
+    rec.state = StepState::Running;
+    rec.started_at = Some(t0 - chrono::Duration::hours(10));
+    let mut job = StepJob::default();
+    job.pid = Some(4242);
+    job.dir = "fake-jobs/20260101-0001-proof-G1-S1".into();
+    job.items = 2;
+    rec.job = Some(job);
+    store::write_step(&ops, &rec).unwrap();
+    let jobs = ScriptedJobs::new(JobScript {
+        jobs: vec![JobScriptStep {
+            kind: StepKind::Proof,
+            outcome: Outcome::Hang,
+            ..JobScriptStep::default()
+        }],
+        live_pids: vec![4242],
+    });
+    let calls = jobs.calls();
+    let cancelled = || {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, JobCall::Cancel { step } if step == "20260101-0001-proof-G1-S1"))
+    };
+    let mut opts = caster_engine::EngineOptions::default();
+    opts.tick = Duration::from_millis(100);
+    let mut engine = Engine::new(
+        project.root().to_path_buf(),
+        ops.clone(),
+        factory,
+        Box::new(ScriptedAgents::new(Script::default())),
+        opts,
+    )
+    .with_jobs(Box::new(jobs));
+    let _guard = engine.open().unwrap();
+
+    // Within three item timeouts of the run's start, it runs on, though its step started long before.
+    clock.set(t0 + chrono::Duration::minutes(89));
+    engine.tick().unwrap();
+    assert_eq!(files::read_step(&ops, &rec.step).unwrap().state, StepState::Running);
+    assert!(!cancelled());
+
+    // Past them, its worker is cancelled and the step fails, saying why.
+    clock.set(t0 + chrono::Duration::minutes(91));
+    engine.tick().unwrap();
+    let ended = files::read_step(&ops, &rec.step).unwrap();
+    assert_eq!(ended.state, StepState::Failed, "{ended:#?}");
+    let error = ended.error.unwrap_or_default();
+    assert!(
+        error.starts_with("the proof job ran past its items' timeouts (90 min for 2 items)"),
+        "{error}"
+    );
+    assert!(cancelled());
+    engine.shutdown("test over").unwrap();
+}

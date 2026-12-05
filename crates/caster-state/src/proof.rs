@@ -124,6 +124,9 @@ pub struct ProofView {
     /// specialists: no proof, review or merge of theirs ranks until the owner fixes the exam or `caster.toml`, and
     /// `next` raises one owner card per such exam.
     pub held: BTreeMap<String, Vec<String>>,
+    /// The machine leases the exams name at each other integration head a proof job under way measures, by that head
+    /// ([`leases_at`]): what such a job may hold once the integration head moved (specialists §8).
+    pub leases_at: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 impl ProofView {
@@ -393,6 +396,45 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
     v.proof = cfg.proof.clone();
     v.exams = exams.unwrap_or_default();
     v
+}
+
+/// The machine leases (specialists §8) every exam names at each integration head a proof step under way measures,
+/// other than `head`, by that head: a job started before the integration head moved ran the items of the exams there,
+/// so [`crate::next::leases`] counts what they name. A head whose exams cannot be read names both leases (it errs
+/// toward busy).
+pub(crate) fn leases_at(ctx: &Ctx, e: &Evidence, head: &str) -> BTreeMap<String, std::collections::BTreeSet<String>> {
+    use caster_contracts::engine::StepKind;
+    let revs: std::collections::BTreeSet<&str> = e
+        .steps
+        .iter()
+        .filter(|s| s.kind == StepKind::Proof && crate::next::under_way(s))
+        .filter_map(|s| s.proof.as_ref())
+        .map(|pair| pair.integration.as_str())
+        .filter(|rev| !rev.is_empty() && *rev != head)
+        .collect();
+    if revs.is_empty() {
+        return BTreeMap::new();
+    }
+    let git = ctx
+        .project()
+        .ok()
+        .and_then(|p| Git::open_with(&integration_dir(p), git_env(&ctx.env)).ok());
+    revs.into_iter()
+        .map(|rev| {
+            let leases = match git.as_ref().map(|g| exams_at(g, rev)) {
+                Some(Ok(exams)) => exams
+                    .values()
+                    .flat_map(|x| x.items.values())
+                    .filter_map(|item| item.lease.and_then(crate::next::lease_token))
+                    .map(str::to_string)
+                    .collect(),
+                _ => [crate::next::MACHINE_DISPLAY, crate::next::MACHINE_QUIET]
+                    .map(str::to_string)
+                    .into(),
+            };
+            (rev.to_string(), leases)
+        })
+        .collect()
 }
 
 // ───────────────────────────── the reads: `proof show` and `evidence file` (§9.3)

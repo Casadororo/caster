@@ -408,11 +408,12 @@ pub fn route(cfg: &ProjectConfig, req: &Request, entries: &mut [PlanEntry], whys
             continue;
         };
         let spec = cfg.specialists.get(s);
+        // A machine lease token (specialists §8) names no path: the owned-path rule reads the paths only.
         let touches: Vec<String> = e
             .touches
             .iter()
             .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
+            .filter(|t| !t.is_empty() && !caster_state::is_token(t))
             .collect();
         let owns = spec.map(|x| x.owns.clone()).unwrap_or_default();
         let class = e.class.trim();
@@ -500,7 +501,13 @@ pub fn refusals(cfg: &ProjectConfig, e: &PlanEntry) -> Vec<String> {
         }
     }
     let mut seen: Vec<(String, String)> = Vec::new();
-    for raw in e.touches.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+    // A machine lease token names no path; `check_plan` refuses any other `@` word.
+    for raw in e
+        .touches
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty() && !caster_state::is_token(t))
+    {
         let Some(t) = touch_path(raw) else {
             out.push(format!(
                 "{shown} touches `{}`, which is no path of the project: name paths or globs relative to its root, \

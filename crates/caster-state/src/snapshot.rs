@@ -57,6 +57,8 @@ pub(crate) struct Computed {
     pub proof: crate::proof::ProofView,
     /// The slices their proof blocks (specialists §5.4), each with whether its owner card is raised.
     pub blocked: Vec<crate::proof::Blocked>,
+    /// The machine leases (specialists §8, [`next::Leases`]).
+    pub leases: next::Leases,
 }
 
 /// The grammar and conventions of a project.
@@ -98,7 +100,8 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         .collect();
     // The receipts that count, indexed once per evidence read, and the proofs due (specialists §7.3); the slices
     // their proof blocks (§5.4).
-    let proof = crate::proof::view(ctx, &e, &slices, &e.receipts);
+    let mut proof = crate::proof::view(ctx, &e, &slices, &e.receipts);
+    proof.leases_at = crate::proof::leases_at(ctx, &e, &proof.integration);
     let blocked = crate::proof::blocks(&slices, &e.receipts, &e.ledger, &questions);
     // The specialists that start nothing (R-SPEC-05): the config's, the owner's and the engine's, in one place. A
     // `state.json` that is there but cannot be read stops every declared specialist, as the engine's start does when
@@ -120,7 +123,7 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
             .collect(),
         None => crate::engine::stopped_specialists(&p.config, &held, &[]),
     };
-    let actions = next::rank(&Inputs {
+    let mut inputs = Inputs {
         project: p,
         evidence: &e,
         slices: &slices,
@@ -129,7 +132,12 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         verdict: budget.verdict,
         stopped: &stopped,
         proof: &proof,
-    });
+        leases: &next::Leases::default(),
+    };
+    // The machine leases (specialists §8): one reading for the ranking and the engine's plan.
+    let leases = next::leases(&inputs);
+    inputs.leases = &leases;
+    let actions = next::rank(&inputs);
     let released_at = e
         .ledger
         .iter()
@@ -196,6 +204,7 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         stopped,
         proof,
         blocked,
+        leases,
     })
 }
 

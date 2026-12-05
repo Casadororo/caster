@@ -87,10 +87,17 @@ fn literal_prefix(glob: &str) -> &str {
     }
 }
 
-/// Whether two path globs may overlap, by their literal prefixes (errs toward yes, architecture §6.6).
+/// Whether two path globs may overlap, by their literal prefixes (errs toward yes, architecture §6.6). A token
+/// (`@machine/display`, a machine lease, specialists §8) names no path: it overlaps only the same token.
 pub(crate) fn globs_overlap(a: &str, b: &str) -> bool {
-    let (pa, pb) = (literal_prefix(a), literal_prefix(b));
-    pa.starts_with(pb) || pb.starts_with(pa)
+    match (a.trim().starts_with('@'), b.trim().starts_with('@')) {
+        (true, true) => a.trim() == b.trim(),
+        (false, false) => {
+            let (pa, pb) = (literal_prefix(a), literal_prefix(b));
+            pa.starts_with(pb) || pb.starts_with(pa)
+        }
+        _ => false,
+    }
 }
 
 /// The `touches` of a slice: its committed brief's, else its plan entry's.

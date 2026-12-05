@@ -598,7 +598,13 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 ///   included, while its mechanical steps go on: the reason names each hold and pause and how the owner lifts it (a
 ///   retirement only when a step of its slices was held back), and the state word is `waiting` when such a step is
 ///   held back and nothing else starts or runs. `next` already proposes no launch of such a slice, and caps each
-///   specialist's lanes at its `max_parallel`.
+///   specialist's lanes at its `max_parallel`;
+/// - a machine lease (specialists §8, `view.leases`): no proof while another slice's building lane, fix step under
+///   way or running proof job holds a lease its items take, and no fix step while another slice's running proof job
+///   holds one its slice's `touches` name (a fix beside a building lane is what it always was); `next` already
+///   launches nothing on a lease that is held or that a due proof takes (a waiting proof goes first). A step this
+///   tick starts takes its leases at once: a later proof or launch on them waits, a later fix only for a proof job.
+///   The reason names each wait and what holds the lease.
 pub fn plan(
     view: &TickView,
     steps: &[StepRecord],
@@ -694,6 +700,10 @@ pub fn plan(
     let max_proofs = 1;
     let blocked = blocked_slices(view, steps);
     let mut held_back: Vec<String> = Vec::new();
+    // The machine leases (specialists §8) the steps this tick starts take, each with that step's words: `next` read
+    // the leases before any of them started.
+    let mut taken: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    let mut lease_waits: Vec<String> = Vec::new();
     // The specialists that start nothing whose slices had a step to start (R-SPEC-05, specialists §9.2).
     let mut paused_back: BTreeSet<String> = BTreeSet::new();
     // First the builds of the launches under way (SP11.b): an agent step each, held back as a launch is.
@@ -776,6 +786,51 @@ pub fn plan(
             left.push(left_note(what, slice, &t));
             continue;
         }
+        // A machine lease (specialists §8): a proof waits while another slice's lane, fix step or proof job holds a
+        // lease its items take, a fix step while another slice's proof job holds one its slice's `touches` name, and
+        // any of them, a launch included, while a step started in this tick takes one.
+        if let Some(id) = slice {
+            let (what, takes, wait) = match kind {
+                StepKind::Proof => ("the proof", view.leases.proofs.get(id), view.leases.proof_waits(id)),
+                StepKind::Fix => ("the fix step", view.leases.touches.get(id), view.leases.fix_waits(id)),
+                _ if launch => ("the launch", view.leases.touches.get(id), None),
+                _ => ("", None, None),
+            };
+            // A fix step waits only for a proof job (as `fix_waits`); the others for any step.
+            let wait = wait.or_else(|| {
+                takes?.iter().find_map(|t| {
+                    taken
+                        .get(t)
+                        .filter(|(_, by_proof)| kind != StepKind::Fix || *by_proof)
+                        .map(|(by, _)| format!("`{t}`, which {by} starting now takes"))
+                })
+            });
+            if let Some(w) = wait {
+                lease_waits.push(format!("{what} of {id} waits for {w}"));
+                continue;
+            }
+        }
+        // What this step takes, once started: a proof job its items' leases, a fix step its slice's.
+        let takes = match (kind, slice) {
+            (StepKind::Proof, Some(id)) => view
+                .leases
+                .proofs
+                .get(id)
+                .map(|t| (t, format!("the proof job of {id}"), true)),
+            (StepKind::Fix, Some(id)) => view
+                .leases
+                .touches
+                .get(id)
+                .map(|t| (t, format!("the fix step of {id}"), false)),
+            _ => None,
+        };
+        let take = |taken: &mut BTreeMap<String, (String, bool)>| {
+            for (tokens, by, by_proof) in takes.iter() {
+                for t in tokens.iter() {
+                    taken.entry(t.clone()).or_insert_with(|| (by.clone(), *by_proof));
+                }
+            }
+        };
         let start = Start {
             kind,
             launch,
@@ -789,6 +844,7 @@ pub fn plan(
                 continue;
             }
             free -= 1;
+            take(&mut taken);
             out.starts.push(start);
             if launch {
                 closed = true;
@@ -800,6 +856,7 @@ pub fn plan(
                 continue;
             }
             proofs += 1;
+            take(&mut taken);
             out.starts.push(start);
         } else {
             out.starts.push(start);
@@ -878,6 +935,7 @@ pub fn plan(
             held_back.join(", ")
         ));
     }
+    left.extend(lease_waits);
     // Each specialist that starts nothing and waits on the owner is named with how to lift it; a retired one only
     // when a step of its slices was held back.
     left.extend(
@@ -1502,7 +1560,8 @@ impl Engine {
     }
 
     /// Polls every running agent step and job step, and records the ones that ended; a job whose worker is gone
-    /// with items left gets a new worker once ([`Engine::restart_job`]).
+    /// with items left gets a new worker once ([`Engine::restart_job`]); a proof job past its items' timeouts is
+    /// stopped and failed ([`proof_overdue`]), which releases its machine lease.
     fn reconcile(&mut self, ctx: &Ctx) {
         for mut rec in files::read_steps(&self.ops)
             .into_iter()
@@ -1533,9 +1592,14 @@ impl Engine {
             match self.jobs.poll(ctx, &mut rec) {
                 JobPoll::Ended(end) => self.job_ended(&mut rec, end, ctx.now()),
                 JobPoll::Lost => self.restart_job(ctx, rec),
-                // The count of items with a result may have moved.
-                JobPoll::Running if rec != before => self.persist(&rec),
-                JobPoll::Running => {}
+                // A proof job past its items' timeouts releases its machine lease (specialists §8): its worker and
+                // item are killed and the step fails, so its attempts count.
+                JobPoll::Running => match proof_overdue(&rec, ctx.now(), self.started_at) {
+                    Some(why) => self.fail_job(ctx, rec, why),
+                    // The count of items with a result may have moved.
+                    None if rec != before => self.persist(&rec),
+                    None => {}
+                },
             }
         }
     }
@@ -2508,6 +2572,27 @@ impl Engine {
     }
 }
 
+/// Why a running proof job is past its items' timeouts, or `None`: one [`crate::proof::ITEM_TIMEOUT`] for each job
+/// item and one more, from its start or from `since` (this engine run's start), whichever is later. The worker kills
+/// each item at its timeout, so a job past it has a worker that no longer moves, and it would hold its machine lease
+/// and the proof trees for good. Counting from the engine run's start too gives a job the engine finds running after
+/// a stop (or a sleep) its whole time again rather than killing it at once.
+pub(crate) fn proof_overdue(rec: &StepRecord, now: DateTime<Utc>, since: Option<DateTime<Utc>>) -> Option<String> {
+    let job = rec.job.as_ref().filter(|_| rec.kind == StepKind::Proof)?;
+    let per_item = chrono::Duration::from_std(crate::proof::ITEM_TIMEOUT).ok()?;
+    let limit = per_item.checked_mul(i32::try_from(job.items.saturating_add(1)).ok()?)?;
+    let from = rec.started_at?.max(since.unwrap_or(DateTime::<Utc>::MIN_UTC));
+    let deadline = from.checked_add_signed(limit)?;
+    (now > deadline).then(|| {
+        format!(
+            "the proof job ran past its items' timeouts ({} min for {} items): its worker was stopped and its \
+             machine lease released",
+            limit.num_minutes(),
+            job.items
+        )
+    })
+}
+
 /// The longest name a setup item gets: its command on one line, cut.
 const SETUP_NAME_MAX: usize = 180;
 
@@ -2784,6 +2869,154 @@ mod tests {
         assert!(
             error.starts_with("the agent did not start:") && error.contains("has no role"),
             "{error}"
+        );
+    }
+
+    /// Specialists §8: a proof job past one item timeout per job item and one more, from its start or the engine run's
+    /// start, whichever is later, is overdue; a job of another kind, or a step with no start, never is.
+    #[test]
+    fn proof_job_past_its_items_timeouts_is_overdue() {
+        let start = caster_op::fakes::epoch();
+        let mut rec = StepRecord::default();
+        rec.kind = StepKind::Proof;
+        rec.started_at = Some(start);
+        let mut job = caster_contracts::engine::StepJob::default();
+        job.items = 2;
+        rec.job = Some(job);
+        let at = |min: i64| start + chrono::Duration::minutes(min);
+        assert_eq!(
+            proof_overdue(&rec, at(90), None),
+            None,
+            "three item timeouts for two items"
+        );
+        let why = proof_overdue(&rec, at(91), None).expect("overdue");
+        assert!(
+            why.contains("90 min for 2 items") && why.contains("lease released"),
+            "{why}"
+        );
+        // An engine run that started later counts from its start: a job found running after a stop gets its time.
+        assert_eq!(proof_overdue(&rec, at(150), Some(at(60))), None);
+        assert!(proof_overdue(&rec, at(151), Some(at(60))).is_some());
+        assert!(
+            proof_overdue(&rec, at(91), Some(at(-60))).is_some(),
+            "an earlier run start changes nothing"
+        );
+        let mut setup = rec.clone();
+        setup.kind = StepKind::Worktree;
+        assert_eq!(proof_overdue(&setup, at(10_000), None), None);
+        rec.started_at = None;
+        assert_eq!(proof_overdue(&rec, at(10_000), None), None);
+    }
+
+    /// An action of `next` for the lease cases.
+    fn act(kind: ActionKind, id: &str) -> NextAction {
+        let mut a = NextAction::default();
+        a.kind = kind;
+        a.id = Some(id.to_string());
+        a.why = format!("{kind:?} {id}");
+        a
+    }
+
+    /// Specialists §8: a fix step waits only for another slice's proof job on its lease (a building lane does not
+    /// hold it back, nor a fix started in the same tick); a proof waits for any holder; and a step started in this
+    /// tick takes its lease at once, for the proofs and launches after it.
+    #[test]
+    fn plan_waits_a_fix_only_for_a_proof_job_lease() {
+        use caster_state::{HolderKind, LeaseHolder, MACHINE_DISPLAY};
+        let mut cfg = ProjectConfig::default();
+        cfg.engine.max_agents = 4;
+        let display: BTreeSet<String> = [MACHINE_DISPLAY.to_string()].into();
+        let view_with = |holder: Option<LeaseHolder>, actions: Vec<NextAction>| {
+            let mut v = TickView::default();
+            v.actions = actions;
+            v.to_fix = vec!["F1".into(), "F2".into()];
+            for id in ["F1", "F2", "L"] {
+                v.leases.touches.insert(id.into(), display.clone());
+            }
+            v.leases.proofs.insert("X".into(), display.clone());
+            if let Some(h) = holder {
+                v.leases.held.insert(MACHINE_DISPLAY.into(), vec![h]);
+            }
+            v
+        };
+        let ranked = || {
+            vec![
+                act(ActionKind::Merge, "F1"),
+                act(ActionKind::Merge, "F2"),
+                act(ActionKind::Proof, "X"),
+                act(ActionKind::Launch, "L"),
+            ]
+        };
+        let started = |p: &Plan| -> Vec<(StepKind, String)> {
+            p.starts
+                .iter()
+                .map(|s| (s.kind, s.slice.clone().unwrap_or_default()))
+                .collect()
+        };
+
+        // Another slice's lane holds the display: both fixes start, the proof waits for the lane, the launch for the
+        // first fix.
+        let p = plan(
+            &view_with(Some(LeaseHolder::new("Y", HolderKind::Lane)), ranked()),
+            &[],
+            &cfg,
+            true,
+            2,
+            &[],
+            None,
+        );
+        assert_eq!(
+            started(&p),
+            [(StepKind::Fix, "F1".into()), (StepKind::Fix, "F2".into())]
+        );
+        assert!(
+            p.reason
+                .contains("the proof of X waits for `@machine/display`, which Y's lane holds"),
+            "{}",
+            p.reason
+        );
+        assert!(
+            p.reason
+                .contains("the launch of L waits for `@machine/display`, which the fix step of F1 starting now takes"),
+            "{}",
+            p.reason
+        );
+
+        // Another slice's proof job holds it: no fix starts.
+        let p = plan(
+            &view_with(Some(LeaseHolder::new("Z", HolderKind::Proof)), ranked()),
+            &[],
+            &cfg,
+            true,
+            2,
+            &[],
+            None,
+        );
+        assert!(!started(&p).iter().any(|(k, _)| *k == StepKind::Fix), "{p:#?}");
+        assert!(
+            p.reason
+                .contains("the fix step of F1 waits for `@machine/display`, which the proof job of Z holds"),
+            "{}",
+            p.reason
+        );
+
+        // Nothing holds it: the proof starts first and takes it, and the fix after it waits.
+        let p = plan(
+            &view_with(None, vec![act(ActionKind::Proof, "X"), act(ActionKind::Merge, "F1")]),
+            &[],
+            &cfg,
+            true,
+            2,
+            &[],
+            None,
+        );
+        assert_eq!(started(&p), [(StepKind::Proof, "X".into())]);
+        assert!(
+            p.reason.contains(
+                "the fix step of F1 waits for `@machine/display`, which the proof job of X starting now takes"
+            ),
+            "{}",
+            p.reason
         );
     }
 }

@@ -791,3 +791,185 @@ fn invalid_head_exam_holds_work_with_one_owner_card() {
     assert_eq!(ranked(&w), [ActionKind::Proof]);
     assert!(cards_of(&w).is_empty());
 }
+
+// Machine leases (specialists §8): `@machine/display` and `@machine/quiet` in `touches` serialize the work that takes
+// them; besides building lanes, a fix step under way holds its slice's.
+
+/// The plan file of two slices, `G1-S1` touching `first` and `G1-S2` touching `second`, as `slice new` writes it.
+fn lease_plan(first: &[&str], second: &[&str]) -> String {
+    let list = |t: &[&str]| t.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>().join(", ");
+    format!(
+        "[[slice]]\nid = \"G1-S1\"\ntitle = \"Fixture slice G1-S1\"\ntouches = [{}]\n\n\
+         [[slice]]\nid = \"G1-S2\"\ntitle = \"Fixture slice G1-S2\"\ntouches = [{}]\n",
+        list(first),
+        list(second)
+    )
+}
+
+/// An engine step record of `G1-S1` of `kind` in `state`, written where the engine writes it.
+fn step_of(
+    w: &World,
+    step: &str,
+    kind: caster_contracts::engine::StepKind,
+    state: caster_contracts::engine::StepState,
+) {
+    let mut rec = caster_contracts::engine::StepRecord::default();
+    rec.step = step.into();
+    rec.kind = kind;
+    rec.slice = Some(ID.into());
+    rec.state = state;
+    let path = caster_state::engine::step_path(&w.ops, step);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
+}
+
+#[test]
+fn fix_step_touching_a_lease_counts_as_busy() {
+    use caster_contracts::engine::{StepKind, StepState};
+    use caster_contracts::state::ActionKind;
+    const S2: &str = "G1-S2";
+    // G1-S1 is reviewed (no longer building), G1-S2 briefed: their paths do not overlap, both take the display.
+    let w = World::new(repo().plan("G1", &[ID, S2]).brief(ID).brief(S2).lane(ID, &lane_files()));
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    w.gate_pass(&head);
+    w.review(ID, &head, 0);
+    w.plan_file(&lease_plan(
+        &["src/g1-s1.txt", caster_state::MACHINE_DISPLAY],
+        &[caster_state::MACHINE_DISPLAY],
+    ));
+    let launches = |w: &World| -> Vec<String> {
+        caster_state::next(&w.ctx(), 50)
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.kind == ActionKind::Launch)
+            .filter_map(|a| a.id)
+            .collect()
+    };
+    assert_eq!(w.stage(ID), Stage::Reviewed);
+    assert_eq!(launches(&w), [S2], "a reviewed slice holds no lease by itself");
+
+    // A fix step of G1-S1 under way holds the display: G1-S2 does not launch, and the tick view names the holder.
+    for state in [StepState::Running, StepState::WaitingOwner, StepState::Limited] {
+        step_of(&w, "20260101-0001-fix-G1-S1", StepKind::Fix, state);
+        assert!(launches(&w).is_empty(), "{state:?}");
+    }
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert_eq!(
+        view.leases.held.get(caster_state::MACHINE_DISPLAY),
+        Some(&vec![caster_state::LeaseHolder::new(ID, caster_state::HolderKind::Fix)]),
+        "{:#?}",
+        view.leases
+    );
+    assert!(!view.leases.held.contains_key(caster_state::MACHINE_QUIET));
+
+    // Ended, it holds nothing; and a fix of a slice whose touches name no lease never held one.
+    step_of(&w, "20260101-0001-fix-G1-S1", StepKind::Fix, StepState::Done);
+    assert_eq!(launches(&w), [S2]);
+    w.plan_file(&lease_plan(&["src/g1-s1.txt"], &[caster_state::MACHINE_DISPLAY]));
+    step_of(&w, "20260101-0002-fix-G1-S1", StepKind::Fix, StepState::Running);
+    assert_eq!(
+        launches(&w),
+        [S2],
+        "a fix holds only the leases its slice's touches name"
+    );
+
+    // Another lease is not held: G1-S2 on the quiet machine launches beside the display fix.
+    w.plan_file(&lease_plan(
+        &["src/g1-s1.txt", caster_state::MACHINE_DISPLAY],
+        &[caster_state::MACHINE_QUIET],
+    ));
+    assert_eq!(launches(&w), [S2]);
+}
+
+#[test]
+fn slice_new_refuses_unknown_machine_token() {
+    let w = World::new(repo());
+    let mut r = caster_op::Registry::new();
+    caster_state::register(&mut r);
+    // Any other `@` word is refused, with the two leases named, and nothing is written.
+    let rel = w.repo.project_config().paths.plan.clone();
+    for bad in ["@machine/gpu", "@machine/display/x", "@display", "@"] {
+        let e = r
+            .run_json(
+                &w.ctx(),
+                "slice.new",
+                serde_json::json!({"id": "G1-S1", "title": "One", "touches": ["src/**", bad]}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code.as_str(), "USAGE", "{bad}: {}", e.message);
+        assert!(
+            e.message.contains(bad)
+                && e.message.contains(caster_state::MACHINE_DISPLAY)
+                && e.message.contains(caster_state::MACHINE_QUIET),
+            "{}",
+            e.message
+        );
+        assert!(!w.root().join(&rel).exists(), "{bad}: nothing is written");
+    }
+    // The two leases are accepted and recorded as given.
+    r.run_json(
+        &w.ctx(),
+        "slice.new",
+        serde_json::json!({"id": "G1-S1", "title": "One",
+            "touches": ["src/**", caster_state::MACHINE_DISPLAY, caster_state::MACHINE_QUIET]}),
+    )
+    .unwrap();
+    let plan = caster_formats::plan::parse(&std::fs::read_to_string(w.root().join(&rel)).unwrap()).unwrap();
+    assert_eq!(
+        plan.slice[0].touches,
+        ["src/**", caster_state::MACHINE_DISPLAY, caster_state::MACHINE_QUIET]
+    );
+}
+
+/// A running proof job holds the leases of the items it runs: the due selection at the pair its record measures, and,
+/// once the integration head moved, every lease the exams name at the head it measures as well as at the new one, so
+/// an exam change that drops a lease does not free the display under a job that still uses it.
+#[test]
+fn running_proof_job_holds_the_leases_of_the_head_it_measures() {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    let w = built();
+    let leased = exam("src/**").replace("args = ", "lease = \"display\"\nargs = ");
+    owner_commits_exam(&w, &team_config(PROOF_PATHS), &leased);
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    let due = view.proof.due.get(ID).expect("the proof is due").clone();
+    assert_eq!(
+        view.leases
+            .proofs
+            .get(ID)
+            .map(|t| t.iter().cloned().collect::<Vec<_>>()),
+        Some(vec![caster_state::MACHINE_DISPLAY.to_string()])
+    );
+    let mut pair = StepProof::default();
+    pair.lane_head = due.lane_head.clone();
+    pair.integration = view.proof.integration.clone();
+    let mut rec = StepRecord::default();
+    rec.step = "20260101-0001-proof-G1-S1".into();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some(ID.into());
+    rec.state = StepState::Running;
+    rec.proof = Some(pair);
+    let path = caster_state::engine::step_path(&w.ops, &rec.step);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
+    let holders = |w: &World| {
+        caster_state::tick_view(&w.ctx())
+            .unwrap()
+            .leases
+            .held
+            .get(caster_state::MACHINE_DISPLAY)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let job = vec![caster_state::LeaseHolder::new(ID, caster_state::HolderKind::Proof)];
+    assert_eq!(holders(&w), job, "the due selection's lease");
+
+    // The owner drops the lease at the integration head while the job runs: the job still holds the display.
+    owner_commits_exam(&w, &team_config(PROOF_PATHS), &exam("src/**"));
+    assert!(caster_state::tick_view(&w.ctx()).unwrap().leases.proofs.is_empty());
+    assert_eq!(holders(&w), job, "the lease named at the head the job measures");
+
+    // Ended, it holds nothing.
+    rec.state = StepState::Done;
+    std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
+    assert!(holders(&w).is_empty());
+}

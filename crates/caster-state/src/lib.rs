@@ -24,6 +24,9 @@ mod snapshot;
 pub mod studies;
 
 pub use derive::{SliceFacts, known_ids};
+pub use next::{
+    HolderKind, LeaseHolder, Leases, MACHINE_DISPLAY, MACHINE_QUIET, is_token, lease_token, unknown_tokens,
+};
 pub use ops::*;
 pub use snapshot::{CARD_TEXT_MAX, action_fact, card_text};
 
@@ -235,6 +238,10 @@ pub struct TickView {
     /// The slices their proof blocks (specialists §5.4, [`proof::blocked`]): no agent step of theirs starts, and the
     /// engine raises each block's owner card once ([`proof::Blocked::carded`], [`proof::raise_card`]).
     pub blocked: Vec<proof::Blocked>,
+    /// The machine leases (specialists §8, [`Leases`]): what holds each now, and what each slice's `touches` and each
+    /// due proof take. `next` launches nothing on a lease that is held or that a due proof takes; the engine starts no
+    /// proof whose lease another slice's work holds, and no fix step whose lease another slice's proof job holds.
+    pub leases: Leases,
 }
 
 /// The engine's view of the project now; writes `snapshot.json` like `next`.
@@ -253,6 +260,7 @@ pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
         held_specialists: c.held,
         proof: c.proof,
         blocked: c.blocked,
+        leases: c.leases,
         verdict: c.budget.verdict,
         hold: c.snapshot.card.hold.clone(),
         titles: c

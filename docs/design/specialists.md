@@ -1120,6 +1120,22 @@ failing artifact (the DPS table, the trace), never a commit.
   (`crates/caster-state/src/next.rs:357`) already serializes lanes declaring the same token. The engine's `plan` also
   counts a running proof job and a fix step whose slice touches the token, since `touches` count today only for
   slices in `Building` (`next.rs:285-333`).
+
+  As built (SP18.b): one reading, `caster_state::Leases` (`crates/caster-state/src/next.rs`), in `TickView::leases`,
+  serves `next` and the engine's `plan`. A `touches` entry that starts with `@` is a token, which overlaps only the
+  same token, never a path or a glob; `slice new` and the plan check (`mech::check_plan`) refuse any `@` word but the
+  two (`unknown_tokens`), and intake's owned-path rules skip them. The holders are a building lane, a fix step under
+  way (queued, running, waiting on the owner or on a usage limit) whose slice's plan entry or brief names the token,
+  and a running proof job whose selected items take the lease (its due selection at the pair its record measures;
+  otherwise, erring toward busy, every lease the exams name at the integration head and at the head the job
+  measures, `ProofView::leases_at`). `next` launches nothing on a
+  token that is held or that a due proof takes (a waiting proof goes first; one of a specialist that starts nothing
+  reserves nothing), and its proof action says what it waits for. The engine starts no proof while another slice's
+  work holds one of its leases, and no fix step while another slice's running proof job holds one of its slice's
+  (a fix beside a building lane coexists, as before); a step started in a tick takes its leases at once for the
+  steps after it, and the reason names each wait and its holder. A proof job past one item timeout per job item and
+  one more since its start, or since the engine run's start when that is later (`proof_overdue`), has its worker and
+  item killed by the next reconcile and fails, which releases its lease. A due proof left to the owner after `max_attempts` failures keeps reserving its lease.
 - **Display** (captures, flash sequences) needs a visible, unminimized window, since a minimized window renders
   nothing, but not an idle owner. It runs by day, ideally on a second monitor or a virtual display the instrument
   places the window on.
