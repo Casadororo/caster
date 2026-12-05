@@ -16,6 +16,8 @@
 //! - [`jobs`]: programs the engine runs outside its tick, through a [`Jobs`] implementation: [`ProcessJobs`] starts
 //!   `caster-engine job` workers; a launch's `[lane] setup` commands are the first job the tick starts;
 //! - [`proof`]: the proof step, a job: its runs, their evidence and its receipt (specialists §7.3);
+//! - [`evidence`]: the reviewer's copy of a receipt's evidence, staged before a review and checked again before its
+//!   record (specialists §7.4);
 //! - [`mech`]: the mechanical steps;
 //! - [`sessions`]: the Claude sessions the engine reads, at most once a minute;
 //! - [`store`]: what the engine writes.
@@ -24,6 +26,7 @@ pub mod agents;
 pub mod claude;
 pub mod contract;
 mod engine;
+pub mod evidence;
 pub mod intake;
 pub mod jobs;
 pub mod mech;

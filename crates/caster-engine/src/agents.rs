@@ -48,6 +48,9 @@ pub struct AgentTask {
     /// no nonce ([`crate::contract::takes_block`]): a control, or the Head while it runs as in 0.2 (specialists §4).
     /// `false` by default, so a specialist's step gets its block (or does not start) unless the engine said so.
     pub plain: bool,
+    /// For a review step of a slice with a receipt, the read-only copy of its evidence the engine staged
+    /// ([`crate::evidence`], specialists §7.4); none otherwise.
+    pub evidence: Option<PathBuf>,
 }
 
 /// How a running agent step is doing.

@@ -820,65 +820,23 @@ fn undo(dir: &Path, e: &Entry, force: bool, env: &GitEnv) -> Result<(), CasterEr
 }
 
 /// Refuses a path below one of `roots` when a directory between the root and the path, or the path itself, is a
-/// symbolic link or a junction (`TXN_CONFLICT`). A path spelled differently from its root (a verbatim `\\?\`
-/// prefix, another letter case, an 8.3 short name) is matched by [`below_root`], so it is checked all the same.
+/// symbolic link or a junction (`TXN_CONFLICT`): [`super::link_below`], which also matches a path spelled
+/// differently from its root (a verbatim `\\?\` prefix, another letter case, an 8.3 short name).
 fn check_confined(roots: &[PathBuf], path: &Path) -> Result<(), CasterError> {
     for root in roots {
-        let Some((base, rel)) = below_root(root, path) else {
-            continue;
-        };
-        let mut at = base;
-        for comp in rel.components() {
-            at.push(comp);
-            if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink() || is_reparse_dir(&m)) {
-                return Err(CasterError::new(
-                    ErrorCode::TxnConflict,
-                    format!(
-                        "{} goes through the link {}; caster writes only real directories inside {}",
-                        path.display(),
-                        at.display(),
-                        root.display()
-                    ),
-                ));
-            }
+        if let Some(at) = super::link_below(root, path) {
+            return Err(CasterError::new(
+                ErrorCode::TxnConflict,
+                format!(
+                    "{} goes through the link {}; caster writes only real directories inside {}",
+                    path.display(),
+                    at.display(),
+                    root.display()
+                ),
+            ));
         }
     }
     Ok(())
-}
-
-/// Where `path` enters `root`: the directory of `path`'s own spelling that is the root, and the rest of `path`
-/// below it. The plain prefix is tried first; otherwise each ancestor of `path`, shallowest first, is compared
-/// with the root by its canonical form. Only the ancestor is canonicalised, never the part below it, so a link
-/// below the root still shows up in the rest; the shallowest match is the root's real place in the path.
-fn below_root(root: &Path, path: &Path) -> Option<(PathBuf, PathBuf)> {
-    if let Ok(rel) = path.strip_prefix(root) {
-        return Some((root.to_path_buf(), rel.to_path_buf()));
-    }
-    let real_root = fs::canonicalize(root).ok()?;
-    let abs = std::path::absolute(path).ok()?;
-    let comps: Vec<std::path::Component<'_>> = abs.components().collect();
-    let mut base = PathBuf::new();
-    for (n, comp) in comps.iter().enumerate() {
-        base.push(comp);
-        // A drive or root alone is never the root (`C:` canonicalises to that drive's current directory).
-        if matches!(comp, std::path::Component::Normal(_)) && fs::canonicalize(&base).is_ok_and(|b| b == real_root) {
-            return Some((base, comps[n + 1..].iter().collect()));
-        }
-    }
-    None
-}
-
-/// A directory that is a reparse point (a junction or a mount point) on Windows.
-#[cfg(windows)]
-fn is_reparse_dir(m: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn is_reparse_dir(_m: &fs::Metadata) -> bool {
-    false
 }
 
 /// Removes directories a step created, deepest first, while they are empty.

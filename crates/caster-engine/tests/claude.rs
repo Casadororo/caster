@@ -382,6 +382,41 @@ fn build_step_records_the_lane_report() {
     );
 }
 
+/// A build's run that ends by itself takes what it left running with it (specialists §7.4): the sleeping child the
+/// fake starts outlives the fake by a minute unless the engine kills it.
+#[test]
+fn build_step_tree_is_killed_at_normal_end() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    let child = queue.dir.join("01.pid.child");
+    let mut env = commit_env();
+    env.push(("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join("01.pid"))));
+    env.push(("FAKE_EXEC_CHILD_PID_FILE", fwd(&child)));
+    queue.push(
+        "01-build",
+        &[init(), said("Building."), result(REPORT_AT_HEAD, None)],
+        &env,
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let build = first(&project, StepKind::Build).unwrap();
+    assert_eq!(build.state, StepState::Done, "{build:#?}");
+    assert!(fake_exec_gone(&queue.dir.join("01.pid")), "the run ended by itself");
+    assert!(
+        fake_exec_gone(&child),
+        "the child the run left running was killed when the run ended"
+    );
+}
+
 #[test]
 fn review_step_records_the_structured_review() {
     let project = Project::new();

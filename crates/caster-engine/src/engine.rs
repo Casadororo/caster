@@ -19,7 +19,8 @@
 //!    held by the owner or paused: R-SPEC-05); first the build of a launch whose worktree step ended done since;
 //!    mechanical steps one at a time, after which the tick ends because the project changed;
 //! 5. starts it: a mechanical step runs to its end inside the tick, but for a launch's `[lane] setup` commands,
-//!    which run as a job outside it (SP11.b, [`Jobs`]); an agent step is handed to [`Agents`];
+//!    which run as a job outside it (SP11.b, [`Jobs`]); an agent step is handed to [`Agents`], a review of a slice
+//!    with a receipt once its evidence copy is staged ([`crate::evidence`], specialists §7.4);
 //! 6. writes `state.json`.
 
 use crate::agents::{AgentEnd, AgentPoll, AgentTask, AgentWait, Agents};
@@ -1271,6 +1272,10 @@ impl Engine {
             }
             self.resume(ctx, rec, now);
         }
+        // The evidence copies of reviews that ended while no engine ran, or were half made when one stopped.
+        if let Ok(p) = ctx.project() {
+            crate::evidence::sweep(&self.ops, &mech::worktrees_dir(p), &files::read_steps(&self.ops));
+        }
     }
 
     /// Starts again an agent step whose record was written but whose agent never started (the engine ended in
@@ -2288,6 +2293,28 @@ impl Engine {
             Ok(block) => block,
             Err(e) => return self.agent_failed(ctx, rec, role, model, &cwd, specialist, &e),
         };
+        // A review of a slice with a receipt reads its evidence from a copy staged now and checked once more before
+        // its record (specialists §7.4); a copy that cannot be made, or is not what the manifests list, fails the
+        // step before its agent starts.
+        let evidence = if kind == StepKind::Review {
+            match crate::evidence::stage(ctx, p, &self.ops, &rec.step, &id, &cwd) {
+                Ok(dir) => dir,
+                Err(e) => {
+                    self.begin(&rec, false);
+                    rec.state = StepState::Failed;
+                    rec.ended_at = Some(ctx.now());
+                    rec.error = Some(format!(
+                        "the evidence copy for the review was refused, so the reviewer did not start: {}: {}",
+                        e.code.as_str(),
+                        e.message
+                    ));
+                    self.end(&rec);
+                    return rec.step;
+                }
+            }
+        } else {
+            None
+        };
         let claude_version = if block { self.claude_version(ctx) } else { None };
         let ask_echo = block
             && !specialist
@@ -2335,6 +2362,7 @@ impl Engine {
             claude_version: claude_version.clone(),
             ask_echo,
             plain: specialist.is_some() && !block,
+            evidence,
         };
         match self.agents.start(ctx, &task) {
             Ok(mut agent) => {
@@ -2408,6 +2436,11 @@ impl Engine {
             self.limit_hits = 0;
         }
         self.persist(rec);
+        // A review that ended for good takes its evidence copy with it (specialists §7.4); one a stop cancelled to
+        // resume keeps it.
+        if rec.kind == StepKind::Review && !crate::evidence::live(rec) {
+            crate::evidence::remove(&self.ops, &rec.step);
+        }
         let mut ev = StepEnded::default();
         ev.step = rec.step.clone();
         ev.step_kind = rec.kind;

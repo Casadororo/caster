@@ -412,5 +412,5 @@ fn txn_checks_a_path_spelled_differently_from_its_root() {
         "a file was written outside the root"
     );
     // The match is by place, not by link: a sibling of the root is still outside it.
-    assert!(below_root(&fx.root, &fx._tmp.path().join("outside").join("x")).is_none());
+    assert!(crate::fsx::below_root(&fx.root, &fx._tmp.path().join("outside").join("x")).is_none());
 }

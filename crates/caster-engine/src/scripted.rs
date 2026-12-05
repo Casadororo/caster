@@ -251,6 +251,9 @@ impl ScriptedAgents {
             reg.run_json(&here, "lane.report", json!({"id": id, "file": file}))?;
         }
         if let Some(review) = &s.review {
+            // As a real review: its evidence copy is hashed again before the review is recorded (specialists §7.4).
+            crate::evidence::recheck(&ctx.project()?.ops_dir, &rec.step)
+                .map_err(|why| crate::evidence::changed(&why))?;
             let head = mech::git_ok(ctx, &cwd, &["rev-parse", "HEAD"])?;
             let text = review.to_string().replace("{id}", &id).replace("{head}", &head);
             let file = scratch.join(format!("{}.review.md", rec.step));

@@ -164,13 +164,13 @@ fn sha7(s: &str) -> &str {
 }
 
 /// A full commit SHA: 40 or 64 lowercase hex characters.
-fn full_sha(s: &str) -> bool {
+pub(crate) fn full_sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// One plain path part an evidence directory may be named: `[A-Za-z0-9._@=-]`, at most 200 characters, starting
 /// with a letter or digit, not ending in a dot.
-fn plain_part(s: &str) -> bool {
+pub(crate) fn plain_part(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 200
         && s.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())

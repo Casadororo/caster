@@ -3302,3 +3302,307 @@ fn scripted_brief_step_asks_and_applies_its_structured_output() {
     );
     engine.shutdown("test over").unwrap();
 }
+
+// The reviewer's evidence copy (SP15.a, specialists §7.4): before a review of a slice with a receipt, the engine stages
+// the receipt's evidence and the goldens the rubric names in `<worktrees>/.evidence/<nonce>/`, read-only, and hashes
+// the copy again before the review is recorded. The proof runs with the real worker, the review with the scripted
+// fake.
+
+/// The instrument of the evidence tests: an artifact and a passing value.
+const EVIDENCE_SCRIPT: &str =
+    "printf 'artifact\\n' > \"$1/shot.txt\"\nprintf '{\"value\": 0.5}' > \"$1/result.json\"\n";
+
+/// The golden `alpha`'s rubric names: bytes that are no UTF-8.
+const GOLDEN: &[u8] = &[0x89, b'P', b'N', b'G', 0xff, 0x00, 0xfe, b'\n'];
+
+/// [`proof_project`] with [`EVIDENCE_SCRIPT`], and `alpha`'s rubric naming one golden, committed by the owner.
+fn evidence_project() -> Project {
+    let project = proof_project(EVIDENCE_SCRIPT, "");
+    let proof = project.root().join("specialists/alpha/proof");
+    std::fs::create_dir_all(proof.join("golden")).unwrap();
+    std::fs::write(
+        proof.join("rubric.toml"),
+        "[[item]]\nid = \"r1\"\nquestion = \"Does the artifact match the golden?\"\nseverity = \"must\"\n\
+         golden = \"golden/ref.bin\"\n",
+    )
+    .unwrap();
+    std::fs::write(proof.join("golden/ref.bin"), GOLDEN).unwrap();
+    project.git(&["add", "-A", "--", "specialists"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's rubric\n\nCaster-Stage: owner",
+    ]);
+    project.push();
+    project
+}
+
+/// An engine of `project` with the real worker for its proof and the scripted fake for its agents: a build of
+/// `G1-S1`, then a review that runs `polls` polls before it records; and the fake's calls.
+fn evidence_engine(project: &Project, polls: u32) -> (Engine, Arc<Mutex<Vec<Call>>>) {
+    let mut script = build_and_review(S1, "src/greeting.txt");
+    script.steps[1].polls = polls;
+    let agents = ScriptedAgents::new(script);
+    let calls = agents.calls();
+    let bin = worker_bin(project.repo.scratch());
+    (
+        project.engine_with_jobs(Box::new(agents), Box::new(ProcessJobs::new(&bin))),
+        calls,
+    )
+}
+
+/// The review steps of `id`, oldest first.
+fn reviews_of(project: &Project, id: &str) -> Vec<StepRecord> {
+    files::read_steps(&project.ops())
+        .into_iter()
+        .filter(|s| s.kind == StepKind::Review && s.slice.as_deref() == Some(id))
+        .collect()
+}
+
+/// `<worktrees>/.evidence`.
+fn stage_root(project: &Project) -> std::path::PathBuf {
+    mech::worktrees_dir(project.ctx().project().unwrap()).join(caster_engine::evidence::STAGE_DIR)
+}
+
+/// Ticks until `G1-S1`'s first review runs with its copy staged; returns the step and the copy.
+fn review_staged(engine: &mut Engine, project: &Project) -> (StepRecord, std::path::PathBuf) {
+    ticks_while_jobs_run(engine, project, "the review runs with its copy", 240, || {
+        reviews_of(project, S1).first().is_some_and(|s| {
+            s.state == StepState::Running && caster_engine::evidence::read_listing(&project.ops(), &s.step).is_some()
+        })
+    });
+    let review = reviews_of(project, S1).remove(0);
+    let listing = caster_engine::evidence::read_listing(&project.ops(), &review.step).unwrap();
+    (review, std::path::PathBuf::from(listing.dir))
+}
+
+/// The reviewer-facing calls of the fake: how many review steps it was asked to start.
+fn review_starts(calls: &Arc<Mutex<Vec<Call>>>) -> usize {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                Call::Start {
+                    kind: StepKind::Review,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+/// A link at `link` to the directory `target`: a symbolic link on Unix, a junction on Windows (no privilege needed).
+fn link_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link.to_string_lossy().replace('/', "\\"))
+            .arg(target.to_string_lossy().replace('/', "\\"))
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+}
+
+/// Makes a read-only file of a copy writable and writes `text` over it, as a process that tampers with it would.
+fn tamper(path: &Path, text: &str) {
+    assert!(
+        std::fs::metadata(path).unwrap().permissions().readonly(),
+        "{} is staged read-only",
+        path.display()
+    );
+    read_only(path, false);
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn evidence_copy_refuses_reparse_point() {
+    let project = evidence_project();
+    // `.evidence` under the worktrees dir is a junction (a symbolic link on Unix) to a directory elsewhere.
+    let outside = project.repo.scratch().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let base = stage_root(&project);
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    assert!(link_dir(&outside, &base), "the link could not be made");
+    let (mut engine, calls) = evidence_engine(&project, 0);
+    let _guard = engine.open().unwrap();
+    ticks_while_jobs_run(&mut engine, &project, "the review ends", 240, || {
+        reviews_of(&project, S1).first().is_some_and(|s| s.ended_at.is_some())
+    });
+    let review = reviews_of(&project, S1).remove(0);
+    assert_eq!(review.state, StepState::Failed, "{review:#?}");
+    let error = review.error.clone().unwrap_or_default();
+    assert!(
+        error.contains("evidence copy") && error.contains("goes through the link"),
+        "{error}"
+    );
+    assert!(review.agent.is_none(), "no reviewer started: {review:#?}");
+    assert_eq!(review_starts(&calls), 0, "the fake was never asked to review");
+    assert!(
+        std::fs::read_dir(&outside).unwrap().next().is_none(),
+        "nothing was written through the link"
+    );
+    assert!(!project.kinds().iter().any(|k| k == "review.recorded"));
+    engine.shutdown("test over").unwrap();
+}
+
+#[test]
+fn evidence_extra_file_blocks_review() {
+    let project = evidence_project();
+    let (mut engine, calls) = evidence_engine(&project, 8);
+    let _guard = engine.open().unwrap();
+    let (first, copy) = review_staged(&mut engine, &project);
+    // An extra file appears in the copy while the review runs, and one in the evidence the ops dir keeps.
+    std::fs::write(copy.join("alpha.check/notes.txt"), "planted\n").unwrap();
+    let receipt = receipts(&project).remove(0);
+    let kept = project.ops().join(&receipt.items[0].evidence);
+    std::fs::write(kept.join("planted.txt"), "planted\n").unwrap();
+    ticks_while_jobs_run(&mut engine, &project, "both review attempts end", 240, || {
+        let r = reviews_of(&project, S1);
+        r.len() == 2 && r.iter().all(|s| s.ended_at.is_some())
+    });
+    let reviews = reviews_of(&project, S1);
+    // The first review ran and is not recorded: its copy holds a file nobody staged.
+    assert_eq!(reviews[0].step, first.step);
+    assert_eq!(reviews[0].state, StepState::Failed, "{:#?}", reviews[0]);
+    let error = reviews[0].error.clone().unwrap_or_default();
+    assert!(
+        error.contains("alpha.check/notes.txt is an extra file") && error.contains("not recorded"),
+        "{error}"
+    );
+    assert!(
+        !copy.exists(),
+        "the ended review's copy is removed, read-only files and all"
+    );
+    // The second is refused before it starts: the evidence is not what its manifest lists.
+    assert_eq!(reviews[1].state, StepState::Failed, "{:#?}", reviews[1]);
+    let error = reviews[1].error.clone().unwrap_or_default();
+    assert!(
+        error.contains("not what its manifest lists: planted.txt is an extra file"),
+        "{error}"
+    );
+    assert_eq!(review_starts(&calls), 1, "only the first review reached the fake");
+    assert!(!project.kinds().iter().any(|k| k == "review.recorded"));
+    let left: Vec<_> = std::fs::read_dir(stage_root(&project)).unwrap().collect();
+    assert!(left.is_empty(), "no copy is left: {left:?}");
+    engine.shutdown("test over").unwrap();
+}
+
+#[test]
+fn evidence_rehash_mismatch_blocks_review_record() {
+    let project = evidence_project();
+    let (mut engine, _calls) = evidence_engine(&project, 8);
+    let _guard = engine.open().unwrap();
+    let (review, copy) = review_staged(&mut engine, &project);
+    // The copy: outside the lane and the ops dir, the run's evidence and manifest, and the rubric's golden as the
+    // integration head has it, byte for byte, each file read-only.
+    let lane = mech::lane_dir(project.ctx().project().unwrap(), S1);
+    assert!(
+        !copy.starts_with(&lane) && !copy.starts_with(project.ops()),
+        "{}",
+        copy.display()
+    );
+    assert_eq!(copy.parent(), Some(stage_root(&project).as_path()));
+    let listing = caster_engine::evidence::read_listing(&project.ops(), &review.step).unwrap();
+    let names: Vec<&str> = listing.files.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "alpha.check/manifest.json",
+            "alpha.check/result.json",
+            "alpha.check/shot.txt",
+            "specialists/alpha/proof/golden/ref.bin",
+        ]
+    );
+    let receipt = receipts(&project).remove(0);
+    assert_eq!(listing.receipt, receipt.step);
+    assert_eq!(std::fs::read(copy.join("alpha.check/shot.txt")).unwrap(), b"artifact\n");
+    assert_eq!(
+        std::fs::read(copy.join("specialists/alpha/proof/golden/ref.bin")).unwrap(),
+        GOLDEN
+    );
+    let kept = project.ops().join(&receipt.items[0].evidence);
+    assert_eq!(
+        std::fs::read(copy.join("alpha.check/manifest.json")).unwrap(),
+        std::fs::read(kept.join("manifest.json")).unwrap()
+    );
+    // A staged file changes while the review runs: the review is not recorded.
+    tamper(&copy.join("alpha.check/shot.txt"), "tampered\n");
+    ticks_while_jobs_run(&mut engine, &project, "the review ends", 240, || {
+        reviews_of(&project, S1).first().is_some_and(|s| s.ended_at.is_some())
+    });
+    let ended = reviews_of(&project, S1).remove(0);
+    assert_eq!(ended.state, StepState::Failed, "{ended:#?}");
+    let error = ended.error.clone().unwrap_or_default();
+    assert!(
+        error.starts_with("TXN_CONFLICT: ")
+            && error.contains("alpha.check/shot.txt changed")
+            && error.contains("not recorded"),
+        "{error}"
+    );
+    assert!(!project.kinds().iter().any(|k| k == "review.recorded"));
+    assert!(!copy.exists(), "the ended review's copy is removed");
+    assert!(
+        caster_engine::evidence::read_listing(&project.ops(), &review.step).is_some(),
+        "the listing stays: what the reviewer was given"
+    );
+    engine.shutdown("test over").unwrap();
+}
+
+/// Marks a file read-only (`yes`) or writable again.
+fn read_only(path: &Path, yes: bool) {
+    let mut perm = std::fs::metadata(path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(yes);
+    std::fs::set_permissions(path, perm).unwrap();
+}
+
+#[test]
+fn evidence_sweep_removes_orphan_copies_never_through_a_link() {
+    let project = Project::new();
+    let base = stage_root(&project);
+    // A copy no review step names, with a read-only file and a link inside, as an engine that stopped leaves it.
+    let orphan = base.join("0123456789abcdef0123456789abcdef");
+    std::fs::create_dir_all(orphan.join("alpha.check")).unwrap();
+    let staged = orphan.join("alpha.check/shot.txt");
+    std::fs::write(&staged, "artifact\n").unwrap();
+    read_only(&staged, true);
+    // Links to a directory outside, one among the copies and one inside the orphan.
+    let outside = project.repo.scratch().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let kept = outside.join("keep.txt");
+    std::fs::write(&kept, "keep\n").unwrap();
+    read_only(&kept, true);
+    let planted = base.join("fedcba9876543210fedcba9876543210");
+    assert!(link_dir(&outside, &planted), "the link could not be made");
+    assert!(
+        link_dir(&outside, &orphan.join("alpha.check/out")),
+        "the link could not be made"
+    );
+    let mut engine = project.engine(Box::new(ScriptedAgents::new(Script::default())));
+    let guard = engine.open().unwrap();
+    assert!(!orphan.exists(), "the orphan copy is removed, read-only file and all");
+    assert!(
+        std::fs::symlink_metadata(&planted).is_err(),
+        "the link itself is removed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&kept).unwrap(),
+        "keep\n",
+        "nothing is removed through a link"
+    );
+    assert!(
+        std::fs::metadata(&kept).unwrap().permissions().readonly(),
+        "no attribute is changed through a link"
+    );
+    read_only(&kept, false);
+    drop(guard);
+}

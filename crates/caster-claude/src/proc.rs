@@ -195,6 +195,76 @@ pub(crate) fn kill_pid_tree(pid: u32) {
     }
 }
 
+/// Kills what a process left running after it ended by itself (docs/design/specialists.md §7.4): its tree, which
+/// [`kill_pid_tree`] cannot reach once the process is gone. Best effort, as a kill on a stop is.
+///
+/// - **Windows.** Every live descendant of `pid` by the parent links (a process keeps naming its parent's pid after
+///   the parent ended), each started no earlier than its parent (`started` for the first: Unix seconds, as
+///   [`process_started`] reads it), and, when another process holds `pid` by now, a child of `pid` only when it
+///   started before that one did: no process of a pid's later holder is taken for the run's. Each is killed with its
+///   tree. A process whose own parent ended before the run did names a dead pid and is not found.
+/// - **Unix.** The process group `pid` led ([`own_process_group`]), which outlives its leader while a member runs;
+///   only when no process holds `pid`: a pid is not reused while a group of that ID has a member (POSIX), so a pid
+///   another process holds means the run's group is empty, and its group may be the new holder's. A process that
+///   left the group (`setsid`) is not reached.
+///
+/// Nothing while `pid` itself still runs with that start time (it has not ended), nor when the process table cannot
+/// be read.
+pub(crate) fn kill_left_tree(pid: u32, started: u64) {
+    if started == 0 {
+        return;
+    }
+    let Some(mut watch) = ProcessWatch::new(pid, started) else {
+        return;
+    };
+    if watch.alive() {
+        return;
+    }
+    // The process that holds `pid` now, by its start time: never the run's, which has ended.
+    let holder = process_started(pid);
+    #[cfg(windows)]
+    for (child, at) in descendants(pid, started, holder) {
+        if ProcessWatch::new(child, at).is_some_and(|mut w| w.alive()) {
+            kill_pid_tree(child);
+        }
+    }
+    #[cfg(not(windows))]
+    if holder.is_none() {
+        kill_pid_tree(pid);
+    }
+}
+
+/// The live descendants of `pid` (which started at `started`) by the parent links, each with its start time, each
+/// started no earlier than its parent; a child of `pid` itself also before `holder`, the start of the process that
+/// holds `pid` now, when one does. Parents first.
+#[cfg(windows)]
+fn descendants(pid: u32, started: u64, holder: Option<u64>) -> Vec<(u32, u64)> {
+    use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate};
+    let Ok(mut sys) = sysinfo::System::new() else {
+        return Vec::new();
+    };
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let live: Vec<(u32, u32, u64)> = sys
+        .processes()
+        .iter()
+        .filter(|(_, p)| !matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead))
+        .filter_map(|(id, p)| Some((id.as_u32(), p.parent()?.as_u32(), p.start_time())))
+        .collect();
+    let mut out: Vec<(u32, u64)> = Vec::new();
+    // Only the ended root's pid can have a later holder: every other parent here is a live process.
+    let mut todo = vec![(pid, started, holder)];
+    while let Some((parent, at, before)) = todo.pop() {
+        for &(id, ppid, start) in &live {
+            let in_time = start >= at && before.is_none_or(|b| start < b);
+            if ppid == parent && in_time && id != pid && !out.iter().any(|(o, _)| *o == id) {
+                out.push((id, start));
+                todo.push((id, start, None));
+            }
+        }
+    }
+    out
+}
+
 /// When a process started, in Unix seconds; `None` when it does not run (or is a zombie) or the process table
 /// cannot be read. With the pid it tells one process from a later one that reuses the pid.
 pub fn process_started(pid: u32) -> Option<u64> {

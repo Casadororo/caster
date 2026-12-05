@@ -240,6 +240,44 @@ pub fn real_dir(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !is_link(&m))
 }
 
+/// The first link ([`is_link`]: a symbolic link, a junction, any reparse point) on `path` below `root`: a directory
+/// between the root and the path, or the path itself; `None` when there is none, or when `path` is not below `root`.
+/// The root itself is the caller's trusted place and is not looked at. A path spelled differently from its root (a
+/// verbatim `\\?\` prefix, another letter case, an 8.3 short name) is matched by the root's canonical form
+/// ([`below_root`]), so it is checked all the same.
+pub fn link_below(root: &Path, path: &Path) -> Option<PathBuf> {
+    let (mut at, rel) = below_root(root, path)?;
+    for comp in rel.components() {
+        at.push(comp);
+        if fs::symlink_metadata(&at).is_ok_and(|m| is_link(&m)) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// Where `path` enters `root`: the directory of `path`'s own spelling that is the root, and the rest of `path`
+/// below it. The plain prefix is tried first; otherwise each ancestor of `path`, shallowest first, is compared
+/// with the root by its canonical form. Only the ancestor is canonicalised, never the part below it, so a link
+/// below the root still shows up in the rest; the shallowest match is the root's real place in the path.
+fn below_root(root: &Path, path: &Path) -> Option<(PathBuf, PathBuf)> {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return Some((root.to_path_buf(), rel.to_path_buf()));
+    }
+    let real_root = fs::canonicalize(root).ok()?;
+    let abs = std::path::absolute(path).ok()?;
+    let comps: Vec<std::path::Component<'_>> = abs.components().collect();
+    let mut base = PathBuf::new();
+    for (n, comp) in comps.iter().enumerate() {
+        base.push(comp);
+        // A drive or root alone is never the root (`C:` canonicalises to that drive's current directory).
+        if matches!(comp, std::path::Component::Normal(_)) && fs::canonicalize(&base).is_ok_and(|b| b == real_root) {
+            return Some((base, comps[n + 1..].iter().collect()));
+        }
+    }
+    None
+}
+
 /// The lowercase hex sha256 of some bytes.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     err::sha256_hex(bytes)

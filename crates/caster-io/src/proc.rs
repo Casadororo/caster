@@ -484,11 +484,23 @@ fn inherited(name: &str) -> Option<OsString> {
 /// Runs a prepared command to completion, with stdin fed from `stdin`, stdout and stderr captured, the window
 /// hidden and an optional deadline. `what` names the program in errors.
 pub(crate) fn execute(
-    mut cmd: Command,
+    cmd: Command,
     what: &str,
     stdin: Option<&[u8]>,
     timeout: Option<Duration>,
 ) -> Result<Output, CasterError> {
+    let (mut out, stdout) = execute_bytes(cmd, what, stdin, timeout)?;
+    out.stdout = String::from_utf8_lossy(&stdout).into_owned();
+    Ok(out)
+}
+
+/// [`execute`] with stdout kept as bytes (the returned [`Output`]'s `stdout` is empty): a binary blob.
+pub(crate) fn execute_bytes(
+    mut cmd: Command,
+    what: &str,
+    stdin: Option<&[u8]>,
+    timeout: Option<Duration>,
+) -> Result<(Output, Vec<u8>), CasterError> {
     hide_window(&mut cmd);
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -510,12 +522,13 @@ pub(crate) fn execute(
     let left = || timeout.map(|t| (started + t + PIPE_GRACE).saturating_duration_since(Instant::now()));
     let stdout = out.finish(left());
     let stderr = errs.finish(left());
-    Ok(Output {
+    let out = Output {
         code: if timed_out { None } else { status.and_then(|s| s.code()) },
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stdout: String::new(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
         timed_out,
-    })
+    };
+    Ok((out, stdout))
 }
 
 fn spawn_error(what: &str, e: &std::io::Error) -> CasterError {

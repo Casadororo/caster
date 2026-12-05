@@ -440,6 +440,28 @@ impl Git {
         }
     }
 
+    /// [`Git::show_file`] as bytes, for a binary file (an image): `git cat-file blob`, no filter, no conversion. A
+    /// Git LFS file reads as its pointer.
+    pub fn show_bytes(&self, rev: &str, path: &str) -> Result<Option<Vec<u8>>, CasterError> {
+        arg_ok("revision", rev)?;
+        let path = path.replace('\\', "/");
+        let spec = format!("{rev}:{}", path.trim_start_matches("./"));
+        let args = [OsStr::new("cat-file"), OsStr::new("blob"), OsStr::new(spec.as_str())];
+        let (out, bytes) = proc::execute_bytes(git_command(&self.dir, &self.env, &args), "git", None, self.timeout)
+            .map_err(|e| CasterError::new(ErrorCode::GitFailed, e.message))?;
+        if out.success() {
+            return Ok(Some(bytes));
+        }
+        if self.resolves(&format!("{rev}^{{tree}}"))? {
+            Ok(None)
+        } else {
+            Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!("unknown revision {}", one_line(rev, 80)),
+            ))
+        }
+    }
+
     /// Whether a revision expression names an object.
     fn resolves(&self, spec: &str) -> Result<bool, CasterError> {
         Ok(self.exec(&["rev-parse", "--verify", "--quiet", spec], None)?.success())

@@ -1,6 +1,6 @@
 //! caster-formats: parsers, renderers and lints for the project's files (architecture §6.6, §7.5): briefs,
-//! reviews, lane reports, questions, decisions, STATUS, queue notes, the plan, a specialist's exam, and the secret
-//! lint.
+//! reviews, lane reports, questions, decisions, STATUS, queue notes, the plan, a specialist's exam and rubric, and
+//! the secret lint.
 //!
 //! The signatures are frozen by the bootstrap; slice F3 implements the bodies (build plan §1.2). Every writer
 //! here passes the user-supplied text through the secret lint ([`secrets`]): the fallible writers
@@ -17,6 +17,7 @@ pub mod questions;
 pub mod queue;
 pub mod report;
 pub mod review;
+pub mod rubric;
 pub mod secrets;
 pub mod status;
 pub mod stream;

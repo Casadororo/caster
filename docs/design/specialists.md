@@ -851,8 +851,33 @@ After the instrument's tree is dead and before the next item runs, the worker ha
 (`fsx::sha256_hex`), moves it there and writes `manifest.json` (`caster_contracts::proof::EvidenceManifest`: the
 slice, step, subject, item, args, instrument and its hash, argv, files with their hashes and sizes, total bytes). A
 run over `[proof] evidence_cap_mb` keeps only the manifest (`over_cap`) and fails with `EVIDENCE_TOO_LARGE` (flow,
-exit 5) in its receipt line's `note`. Retention (`evidence gc`) and the reviewer's copy are not built yet, and job
-directories stay under `@ops/engine/jobs/`.
+exit 5) in its receipt line's `note`. Retention (`evidence gc`) is not built yet, and job directories stay under
+`@ops/engine/jobs/`.
+
+As built (SP15.a, `crates/caster-engine/src/evidence.rs`): the reviewer's copy is staged in `Engine::launch_agent`,
+before a review step's agent starts (so a step started again after a restart stages afresh), when the slice has a
+receipt that counts (`caster_io::receipts::Receipts::index`) at the lane worktree's `HEAD`, the newest one; without
+one nothing is staged.
+Each receipt run with evidence becomes `<run>/` in the copy: its `manifest.json` and every file it lists (none when
+`over_cap`); the source directory must hold exactly those, with no link, and each file must hash to its manifest
+line. The rubric's goldens are read for each specialist with a run in the receipt: `specialists/<id>/proof/rubric.toml`
+at the receipt's integration head, `[[item]]` tables whose optional `golden` is a path under `proof/`
+(`caster_formats::rubric::goldens`, which reads only that; the rest of the format and its lint are SP16.b's), each a
+regular file there (`git cat-file blob`, `Git::show_bytes`), a Git LFS pointer read from the LFS store under the git
+common dir and checked against its oid; they go to their repository paths in the copy. A rubric that does not
+read, or a golden that is missing or not fetched, fails the step. No link may lie below `[engine] worktrees` on the way
+to a directory made or a file written (`fsx::link_below`, the check `Txn` uses). The listing (every file and its
+SHA-256) goes to `@ops/engine/steps/<step>.evidence.json`; the copy is hashed against it right after staging and again
+before `review record` applies (`apply_review`, and the scripted fake's review), and a difference fails the step with
+`TXN_CONFLICT` and nothing recorded. The review's prompt names the copy. The copy is removed when the review ends (not
+when a stop cancels it to resume); `Engine::recover` removes every copy no live review step names; the listing stays.
+A step's run kills what it left running whenever its process ends, at a normal end too
+(`caster_claude::headless::kill_left_tree`), for every agent step, not only a build's, best effort: on Windows each live
+descendant by parent links, started no earlier than its parent (and before a later holder of the run's pid); on Unix
+the run's process group, only while no other process holds its pid. A process whose parent ended first (Windows) or
+that left the group (Unix) survives; the recheck, not the kill, is what guards the copy. The listing also keeps each
+file's write time, and the recheck refuses a file written since (even with its bytes put back) or no longer read-only;
+the review's start refuses a copy whose receipt measured another lane head than the packet's commit.
 
 ### 7.5 The merge gate
 

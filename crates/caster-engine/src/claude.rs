@@ -8,21 +8,23 @@
 //! session's UUID, writes the run's one-time step token (§5: `caster_hooks::files::write_step_token`, bound to
 //! that session), and spawns `caster_claude::headless::spawn` on a thread of its own. Every resume of the session
 //! gets a fresh token too, bound to the session it resumes. The run's thread waits for the process (at most
-//! 20 s), and kills its process tree on a stop or a stall (no stream line for `lane.stall_min`); the role's
+//! 20 s), and kills its process tree on a stop or a stall (no stream line for `lane.stall_min`); when the process
+//! ends, by itself too, what it left running is killed ([`headless::kill_left_tree`], specialists §7.4). The role's
 //! `timeout_min` counts the step's run time only (`ran_ms` on the step record). The engine's thread never waits
-//! more than [`SPAWN_WAIT`] for a run's pid: a pid that comes later reaches the record at a later poll.
+//! more than [`SPAWN_WAIT`] for a run's pid: a pid that comes later reaches the record at a later poll. A review
+//! with an evidence copy ([`crate::evidence`]) has its place in its prompt ([`evidence_note`]).
 //!
 //! **An end** is applied through ops on the engine's thread: `lane report` with a build's final message, `review
 //! record` with a review's structured output (its `id` and `sha` checked against the review packet, its
-//! `reviewer` set by the engine), and for a brief, the text written to its working copy, `brief lint`, then
-//! `brief commit`. A plan's slices are checked (`mech::check_plan`) and written to `@ops/engine/plan.json`, which
-//! the engine's `slices` step adds to the plan; a decide's decisions are checked against the open findings and
-//! recorded with `review decide`; a fix's final message goes to `lane report`, then the engine records the fix of
-//! the review (`caster_merge::review::record_fix`). An output that an op refuses goes back to the session once per
-//! step by `--resume`, with the reason; so do a brief's lint findings, once. A stall is resumed once with
-//! "Continue where you stopped." and `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A result with `is_error`, a
-//! `subtype` other than `success`, a second stall, a second refusal or the timeout fail the step. Every run's
-//! `total_cost_usd` and `usage` add up to the step's cost. These tallies live on the step record, so a restart
+//! `reviewer` set by the engine, its evidence copy hashed again first), and for a brief, the text written to its
+//! working copy, `brief lint`, then `brief commit`. A plan's slices are checked (`mech::check_plan`) and written to
+//! `@ops/engine/plan.json`, which the engine's `slices` step adds to the plan; a decide's decisions are checked
+//! against the open findings and recorded with `review decide`; a fix's final message goes to `lane report`, then
+//! the engine records the fix of the review (`caster_merge::review::record_fix`). An output that an op refuses goes
+//! back to the session once per step by `--resume`, with the reason; so do a brief's lint findings, once. A stall
+//! is resumed once with "Continue where you stopped." and `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A result with
+//! `is_error`, a `subtype` other than `success`, a second stall, a second refusal or the timeout fail the step. Every
+//! run's `total_cost_usd` and `usage` add up to the step's cost. These tallies live on the step record, so a restart
 //! continues from them. Model text quoted into an error or a result goes through the secret redaction first.
 //!
 //! **After a restart** a step whose process still runs is followed by its pid and recorded start time: a thread
@@ -851,6 +853,15 @@ fn kill_known(control: &StepControl) {
     }
 }
 
+/// Kills what a run's process left running once it ended, by itself or killed ([`headless::kill_left_tree`], by
+/// the pid and start time its spawn recorded): no process a step started outlives the step's run, to write into a
+/// lane or a reviewer's evidence copy later (specialists §7.4).
+fn kill_left(control: &StepControl) {
+    if let (Some(pid), Some(started)) = (control.pid(), control.pid_started()) {
+        headless::kill_left_tree(pid, started);
+    }
+}
+
 /// One run, on its thread: `headless::spawn` on a thread of its own, watched for its pid, a stop and a stall,
 /// and its step token removed once its SessionStart is past ([`RunToken::settle`]).
 fn watch(
@@ -878,6 +889,7 @@ fn watch(
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 control.cancel();
                 kill_known(control);
+                kill_left(control);
                 return Run::Failed("the step's spawn ended without an outcome; its process tree was killed".into());
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -908,6 +920,8 @@ fn watch(
             control.cancel();
         }
     };
+    // The run's process has ended, at its normal end too: what it left running goes now.
+    kill_left(control);
     match outcome {
         Ok(StepOutcome::Finished(r)) => Run::Finished(r),
         Ok(StepOutcome::TimedOut) => Run::TimedOut,
@@ -959,6 +973,8 @@ fn follow(pid: u32, started: u64, jsonl: &Path, stop: &AtomicBool, stall: Durati
             std::thread::sleep(WATCH);
         }
     }
+    // It ended by itself: what it left running goes too (specialists §7.4).
+    headless::kill_left_tree(pid, started);
     match headless::final_result(jsonl) {
         Some(r) => Run::Finished(Box::new(r)),
         None => Run::Failed("the agent's process ended without a result line in its stream".into()),
@@ -1297,6 +1313,30 @@ fn prompt_for(ctx: &Ctx, task: &AgentTask) -> Result<(String, Option<String>), C
         }
         kind => prompt_of(ctx, kind, id),
     }
+}
+
+/// What a review step's prompt says of its evidence copy `dir` ([`crate::evidence`]): where it is and what it holds.
+/// When the copy sits beside the step's worktree `cwd` (both under `[engine] worktrees`), the note also gives it
+/// from there (`../.evidence/<nonce>`): a path of no word a display name could take, which the prompt's display name
+/// replacement (R-SPEC-04) leaves as it is.
+pub fn evidence_note(dir: &Path, cwd: &Path) -> String {
+    let beside = match (dir.parent().and_then(Path::parent), cwd.parent(), dir.file_name()) {
+        (Some(root), Some(up), Some(nonce)) if root == up => format!(
+            " (`../{}/{}` from your working directory)",
+            crate::evidence::STAGE_DIR,
+            nonce.to_string_lossy()
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "## Proof evidence\n\nThe engine staged a read-only copy of the proof's evidence for this review at `{}`{beside}: \
+         one directory per proof run, holding the files the run kept and its `manifest.json` (the item, its values, \
+         the instrument and each file's SHA-256), and under `specialists/<id>/proof/` the goldens each rubric names, \
+         as the integration head has them. Read the evidence there, never in the ops dir, and change nothing in it: \
+         the copy is checked against its listing before your review is recorded, and a review whose copy changed is \
+         not recorded.",
+        fwd(dir)
+    )
 }
 
 /// What a brief, build or review step starts with: its prompt, and for a review the review packet's commit, which the
@@ -1791,6 +1831,9 @@ impl ClaudeAgents {
             obj.remove("fixed");
         }
         let fail = |e: CasterError| Problem::Fail(format!("{}: {}", e.code.as_str(), e.message));
+        // The evidence copy the review read is hashed again first (specialists §7.4): a changed copy records nothing.
+        crate::evidence::recheck(&ctx.project().map_err(fail)?.ops_dir, &rec.step)
+            .map_err(|why| fail(crate::evidence::changed(&why)))?;
         let file = scratch(ctx, &rec.step, "review.json", &review.to_string()).map_err(fail)?;
         let out = op(ctx, "review.record", json!({"id": id, "file": file}))
             .map_err(|e| refused_or_fail("review record", e, AGAIN))?;
@@ -2083,6 +2126,10 @@ impl Agents for ClaudeAgents {
             task.claude_version.as_deref(),
         )?;
         let (mut prompt, review_sha) = prompt_for(ctx, task)?;
+        if let Some(dir) = task.evidence.as_deref().filter(|_| task.kind == StepKind::Review) {
+            crate::evidence::same_commit(&p.ops_dir, &task.step, review_sha.as_deref())?;
+            prompt = format!("{}\n\n{}\n", prompt.trim_end(), evidence_note(dir, &task.cwd));
+        }
         if task.ask_echo && written.rev.is_some() {
             prompt = format!("{}\n\n{ECHO_ASK}\n", prompt.trim_end());
         }
@@ -2633,6 +2680,23 @@ mod tests {
         // Before the last run boundary, nothing counts.
         assert!(stream_limit(&stream("before.jsonl", &[failed, init])).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Specialists §7.4: the review's prompt names its evidence copy, also from the lane's worktree beside it, a path
+    /// no display name replacement can touch.
+    #[test]
+    fn claude_evidence_note_names_the_copy_from_the_lane_beside_it() {
+        let root = Path::new("/w/demo-lanes");
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let dir = root.join(crate::evidence::STAGE_DIR).join(nonce);
+        let note = evidence_note(&dir, &root.join("G1-S1"));
+        assert!(note.contains(&format!("`/w/demo-lanes/.evidence/{nonce}`")), "{note}");
+        assert!(
+            note.contains(&format!("(`../.evidence/{nonce}` from your working directory)")),
+            "{note}"
+        );
+        let elsewhere = evidence_note(&dir, Path::new("/other/G1-S1"));
+        assert!(!elsewhere.contains("from your working directory"), "{elsewhere}");
     }
 
     /// Engine §7: the waiting line is read strictly, from the final message's last line only.

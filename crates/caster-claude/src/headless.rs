@@ -590,6 +590,13 @@ pub fn kill_tree(pid: u32) {
     crate::proc::kill_pid_tree(pid);
 }
 
+/// Kills what a step's run left running after its process ended by itself, by the run's pid and recorded start
+/// time (docs/design/specialists.md §7.4), best effort: its descendants on Windows, its process group on Unix, never
+/// a process of a later holder of the pid. Nothing while the run's process still runs.
+pub fn kill_left_tree(pid: u32, started: u64) {
+    crate::proc::kill_left_tree(pid, started);
+}
+
 /// Parses one final `result` stream message.
 pub fn parse_result(v: &Value) -> Option<StepResult> {
     if v.get("type").and_then(Value::as_str) != Some("result") {
