@@ -69,8 +69,6 @@ const PIPE_GRACE: Duration = Duration::from_secs(2);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
-const DETACHED_PROCESS: u32 = 0x0000_0008;
-#[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 #[cfg(windows)]
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
@@ -243,8 +241,11 @@ pub fn os_build() -> String {
 
 /// Starts a program that outlives this process, with stdout and stderr appended to `log`, and returns its pid.
 /// Unix: a process group of its own (`setpgid`, the part of `setsid` that safe Rust offers). Windows:
-/// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`, retried without breakaway when the
-/// job forbids it (V14).
+/// `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`, retried without breakaway when the
+/// job forbids it (V14). `CREATE_NO_WINDOW` gives the child a console of its own that has no window: the caller's
+/// console (its Ctrl-C, its closing) does not reach it, and every console program it starts (a gate's `sh` and
+/// what that runs, an engine's tools) shares that hidden console instead of opening a window of its own, which a
+/// child without any console (`DETACHED_PROCESS`) makes each of them do.
 ///
 /// On unix the child leads a background process group of this session: a terminal's Ctrl-C, the parent's exit
 /// and a terminal hang-up (which signals the session leader and the foreground group only) do not reach it. Its
@@ -346,11 +347,11 @@ fn stdin_file(log: &Path, bytes: &[u8]) -> Result<(PathBuf, File), CasterError> 
 #[cfg(windows)]
 fn spawn_detached_child(cmd: &mut Command) -> std::io::Result<Child> {
     use std::os::windows::process::CommandExt;
-    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
     match cmd.spawn() {
         Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
             // The job this process runs in forbids breakaway: the child stays in the job, but still outlives us.
-            cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
             cmd.spawn()
         }
         other => other,
