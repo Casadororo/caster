@@ -70,9 +70,12 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
   lane builds into its own target dir under the main checkout's `target/`: put `CARGO_TARGET_DIR=<main
   checkout>/target/lane-<x>` on every cargo command and every `git commit` of the lane, because the SessionStart
   hook (`.claude/settings.json`, `scripts/session-env.sh`) points every shell at `target/` itself. A lane's first
-  build is cold, the next ones warm. Integration (rebase onto the tip, the full gate, the push) builds in
-  `target/`. Two builds that share a target dir overwrite each other's binaries in `target/debug`: rebuild the
-  binaries before tests that spawn them.
+  build is cold, the next ones warm. Integration (rebase onto the tip, the full gate, the push) runs in one fixed
+  worktree, `.claude/worktrees/integration`, never removed: `git checkout --detach <tip>` there, run the full gate
+  and push from it. It alone builds in `target/`: cargo reuses a unit built from another worktree with the same
+  sources, and a test's `env!("CARGO_MANIFEST_DIR")` keeps that worktree's path, so a gate run in a worktree that is
+  later removed leaves binaries that fail in the next gate. Two builds that share a target dir overwrite each
+  other's binaries in `target/debug`: rebuild the binaries before tests that spawn them.
 - **Run each test once where it counts.** While working, run the tests of what you changed (a filter, one test
   file); the commit gate runs the touched crates and the full gate the workspace. The full gate runs once per
   batch of a few changes, not per change.
