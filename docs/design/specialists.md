@@ -666,6 +666,33 @@ result. The worker is no registry op, so no agent can call it, and a run the eng
    link is refused). Kept caches are not integrity-checked, and a tracked file lane code edits in place with its
    stat put back survives a checkout of the same blob (§7.9); the trusted overlay rewrites the trusted paths.
    `lease = "display"` uses `.proof/display`, every other item `.proof/headless`.
+
+   As built (SP12.b): `prepare(tree, subject, &Harness { integration, proof, items })` returns `Prepared { dir,
+   pointers, unfetched }`. The integration head must be the subject's first parent or the subject itself (`USAGE`).
+   Before the tree is touched it lists the integration head's tree and refuses a run whose items need a file it lacks
+   (the instrument, a `uses` entry naming one file, an input: `NOT_FOUND`) or one under no trusted path
+   (`POLICY_DENIED`), and a symbolic link or gitlink under a trusted path there (`POLICY_DENIED`). The trusted paths are
+   `specialists/*/proof/**` and the bare `specialists/*/proof`, every `[proof] instrument_paths` glob and each item's
+   inputs, matched by `caster_core::config::PathScope`, which `CharterScope` now wraps (case ignored, each path as
+   Windows reads it). After the reset the overlay walks only the directories on the way to or inside a trusted glob's
+   literal prefix (never `.git`, never through a link), removes every file the scope holds, kept caches included, and
+   each held directory left empty; a link the scope holds, on the way to a prefix or to a restored file is refused
+   (`POLICY_DENIED`), never followed. It then restores the integration head's trusted files with `git
+   --literal-pathspecs --attr-source=<integration> checkout --ignore-skip-worktree-bits <integration>` through the
+   pinned handle, so the integration head's `.gitattributes`, not the lane's, give their filters and line endings, and
+   checks each is a file. `unmeasured` makes the checkout sparse without touching the repository's config: the tree's
+   own `<admin dir>/info/sparse-checkout` (`/*`, then `!/<glob>` for each entry), and `-c core.sparseCheckout=true -c
+   core.sparseCheckoutCone=false -c sparse.expectFilesOutsideOfPatterns=false` on the tree's checkout only (every other
+   checkout there passes `core.sparseCheckout=false`), so git removes a file a run left at a left-out path and sets
+   every skip-worktree mark from the patterns again; an entry with braces, `\`, `:`, a leading `!` or `#`, surrounding
+   spaces, a `.` or `..` part or a `**` inside a part is `CONFIG_INVALID`, since git would read it otherwise; trusted
+   paths are restored even where it leaves them out. Every checkout in a tree passes `lfs.fetchinclude=<the leading
+   parts of each trusted glob git-lfs reads as written (`specialists/*/proof`, `tools/proof`) and each input>` (no
+   restriction when a glob has none), an empty `lfs.fetchexclude` and `lfs.skipdownloaderrors=true`, whether or not the
+   repository tracks LFS files (only git-lfs reads them): a failed download leaves a pointer, and a restored trusted
+   file still a pointer is in `pointers` and fails each item that needs it (its instrument, the files its `uses` match,
+   its inputs, its specialist's `proof/golden/`) through `unfetched`. Lane-built content can still reach git-lfs through
+   the subject's `.lfsconfig` (another LFS server; objects are checked by hash).
 5. **Arguments.** Values match `[a-z0-9][a-z0-9._=-]*` (BR011: no leading `-`), a `{scene}` must be in the item's
    `scenes`, and each value fills the item's own template. The engine runs no command a model wrote.
 6. **Run.** Each instrument starts with a cleared environment plus an allowlist (`PATH` from the trusted config,

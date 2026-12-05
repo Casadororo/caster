@@ -476,6 +476,50 @@ exit 0
 }
 
 #[test]
+fn io_git_handle_config_stays_under_the_pins() {
+    let r = Repo::new();
+    let a = r.commit("a.txt", "a\n", "A");
+    let hooks = r.root.parent().unwrap().join("hooks");
+    write_hook(&hooks, "post-checkout", "#!/bin/sh\necho ran > hook-ran.txt\nexit 0\n");
+    let empty = r.root.parent().unwrap().join("no-hooks");
+    fs::create_dir_all(&empty).unwrap();
+    let own_hooks = vec![format!("core.hooksPath={}", hooks.to_string_lossy().replace('\\', "/"))];
+    let git = Git::open_pinned(&r.root, r.env(), &empty)
+        .unwrap()
+        .with_config(&own_hooks)
+        .unwrap();
+    git.checkout_detached(&a).unwrap();
+    assert!(
+        !r.root.join("hook-ran.txt").exists(),
+        "the pin wins over the handle's config"
+    );
+    // The handle's options reach every call: a file a revision has, restored literally through them.
+    let files = git.tree_files(&a).unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .map(|f| (f.mode.as_str(), f.path.as_str()))
+            .collect::<Vec<_>>(),
+        [("100644", "a.txt")]
+    );
+    fs::remove_file(r.root.join("a.txt")).unwrap();
+    git.checkout_paths_from(&a, &["a.txt".to_string()]).unwrap();
+    assert_eq!(fs::read_to_string(r.root.join("a.txt")).unwrap(), "a\n");
+    assert!(!r.root.join("hook-ran.txt").exists());
+    // Unpinned, the same option applies.
+    let plain = Git::open_with(&r.root, r.env())
+        .unwrap()
+        .with_config(&own_hooks)
+        .unwrap();
+    plain.checkout_detached(&a).unwrap();
+    assert!(r.root.join("hook-ran.txt").exists(), "the handle's hooks path applies");
+    for bad in ["no-value", "=x", "-c=x", "a.b=x\ny"] {
+        let e = git.clone().with_config(&[bad.to_string()]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::GitFailed, "{bad:?}");
+    }
+}
+
+#[test]
 fn io_git_commit_tree_is_deterministic_and_unsigned() {
     let r = Repo::new();
     let a = r.commit(

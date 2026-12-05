@@ -1949,3 +1949,30 @@ fn charter_scope_covers_every_specialist_dir_and_the_instruments() {
     assert!(scope.iter().any(|s| s == "bench/x"));
     assert!(!scope.iter().any(|s| s.is_empty() || s.starts_with("@ops/")));
 }
+
+/// A `PathScope` reads a path as `CharterScope` does (specialists §7.3 step 4, §7.7 lock 8): the trusted overlay of
+/// the proof trees holds exactly the spellings the merge refuses.
+#[test]
+fn path_scope_reads_as_charter_scope() {
+    let mut c = team();
+    c.proof.instrument_paths = vec!["tools/proof/**".into()];
+    let charter = CharterScope::of(&c).unwrap();
+    let scope = PathScope::new(&charter_scoped(&c)).unwrap();
+    for p in [
+        "tools/proof/a.py",
+        "TOOLS/Proof/a.py",
+        "tools/proof./a.py",
+        r"tools\proof\a.py",
+        "tools/proof/a.py::$DATA",
+        "SPECIA~1/x/proof/exam.toml",
+        "specialists/x/Proof/golden/g.png",
+        "src/a.rs",
+        "tools/proofs/a.py",
+    ] {
+        assert_eq!(scope.holds(p), charter.holds(p), "{p}");
+        assert_eq!(scope.reading(p), charter.reading(p), "{p}");
+    }
+    assert!(scope.holds("TOOLS/Proof/a.py") && !scope.holds("tools/proofs/a.py"));
+    assert_eq!(windows_reading("tools/proof./A.py "), "tools/proof/A.py");
+    assert_eq!(PathScope::new(&["ok/**", "bad/["]).unwrap_err(), "bad/[");
+}

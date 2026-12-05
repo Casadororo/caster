@@ -35,6 +35,8 @@ pub struct Git {
     timeout: Option<Duration>,
     /// The empty hooks directory of a pinned handle ([`Git::open_pinned`]).
     pinned: Option<PathBuf>,
+    /// `<key>=<value>` options every call passes first ([`Git::with_config`]).
+    config: Vec<String>,
 }
 
 /// The options every call of a pinned handle passes besides its hooks path: no fsmonitor program, no submodule
@@ -111,6 +113,17 @@ pub struct PushOutcome {
     pub new: String,
     /// Nothing to push.
     pub up_to_date: bool,
+}
+
+/// One entry of a commit's tree, as [`Git::tree_files`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeFile {
+    /// The octal mode: `100644` or `100755` for a file, `120000` for a symbolic link, `160000` for a gitlink.
+    pub mode: String,
+    /// The object name.
+    pub oid: String,
+    /// The path from the top of the tree, `/`-separated.
+    pub path: String,
 }
 
 /// One path's entry in the index, as [`Git::index_entry`] reads it, so [`Git::restore_index_entry`] can put it
@@ -294,6 +307,7 @@ impl Git {
             env,
             timeout: None,
             pinned,
+            config: Vec::new(),
         };
         let top = probe.exec(&["rev-parse", "--show-toplevel"], None)?;
         let root = if top.success() {
@@ -325,7 +339,25 @@ impl Git {
         &self.env
     }
 
-    /// The same repository's handle for another worktree (or any directory inside it), pinned as this one is.
+    /// This handle with `-c <key>=<value>` for every later call, passed before the call's own `-c` options and,
+    /// on a pinned handle, before the pins, so neither these nor the call's options override a pin. An option that
+    /// is not `<key>=<value>` with a key git would not read as an option is `GIT_FAILED`.
+    pub fn with_config(mut self, options: &[String]) -> Result<Self, CasterError> {
+        for o in options {
+            let key = o.split_once('=').map(|(k, _)| k).unwrap_or("");
+            if key.is_empty() || key.starts_with('-') || o.contains(['\n', '\r', '\0']) {
+                return Err(CasterError::new(
+                    ErrorCode::GitFailed,
+                    format!("invalid config option: {}", one_line(o, 80)),
+                ));
+            }
+        }
+        self.config.extend(options.iter().cloned());
+        Ok(self)
+    }
+
+    /// The same repository's handle for another worktree (or any directory inside it), pinned as this one is,
+    /// without the options of [`Git::with_config`].
     pub fn at(&self, dir: &Path) -> Result<Self, CasterError> {
         let mut g = Self::open_inner(dir, self.env.clone(), self.pinned.clone())?;
         g.timeout = self.timeout;
@@ -341,8 +373,9 @@ impl Git {
         self.exec_env(args, stdin, &[])
     }
 
-    /// [`Git::exec`] with extra variables set after the handle's own. A pinned handle checks its hooks directory
-    /// and puts its options after the call's own leading `-c` options.
+    /// [`Git::exec`] with extra variables set after the handle's own. The handle's [`Git::with_config`] options
+    /// come first; a pinned handle checks its hooks directory and puts its options after the call's own leading
+    /// `-c` options.
     fn exec_env(&self, args: &[&str], stdin: Option<&[u8]>, extra: &[(&str, &str)]) -> Result<Output, CasterError> {
         let extended;
         let env = if extra.is_empty() {
@@ -353,14 +386,18 @@ impl Git {
             extended = e;
             &extended
         };
+        let mut all: Vec<&OsStr> = Vec::new();
+        for o in &self.config {
+            all.extend([OsStr::new("-c"), OsStr::new(o.as_str())]);
+        }
         let Some(hooks) = &self.pinned else {
-            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-            return git_exec(&self.dir, env, &args, stdin, self.timeout);
+            all.extend(args.iter().map(OsStr::new));
+            return git_exec(&self.dir, env, &all, stdin, self.timeout);
         };
         hooks_dir_empty(hooks)?;
         let hooks_pin = format!("core.hooksPath={}", hooks.to_string_lossy().replace('\\', "/"));
         let lead = args.chunks(2).take_while(|c| c.len() == 2 && c[0] == "-c").count() * 2;
-        let mut all: Vec<&OsStr> = args[..lead].iter().map(OsStr::new).collect();
+        all.extend(args[..lead].iter().map(OsStr::new));
         all.extend([OsStr::new("-c"), OsStr::new(hooks_pin.as_str())]);
         for pin in PINNED {
             all.extend([OsStr::new("-c"), OsStr::new(pin)]);
@@ -968,13 +1005,15 @@ impl Git {
     }
 
     /// The index entries git would not compare with the work tree: marked skip-worktree or assume-unchanged
-    /// (any `git ls-files -v` tag other than `H`), so a later checkout leaves their files as they are.
-    pub fn flagged_index_paths(&self) -> Result<Vec<String>, CasterError> {
+    /// (any `git ls-files -v` tag other than `H`), so a later checkout leaves their files as they are. With
+    /// `sparse`, a skip-worktree mark alone (`S`) is not counted: a sparse checkout sets it on each path its
+    /// patterns leave out, and sets it again from the patterns at every checkout.
+    pub fn flagged_index_paths(&self, sparse: bool) -> Result<Vec<String>, CasterError> {
         let out = self.text(&["ls-files", "-v", "-z"])?;
         Ok(out
             .split('\0')
             .filter_map(|e| e.split_once(' '))
-            .filter(|(tag, _)| *tag != "H")
+            .filter(|(tag, _)| *tag != "H" && !(sparse && *tag == "S"))
             .map(|(_, path)| path.to_string())
             .collect())
     }
@@ -995,6 +1034,60 @@ impl Git {
             }
         }
         Ok(())
+    }
+
+    /// Every entry of `rev`'s tree, recursively (`git ls-tree -r -z --full-tree`): files, symbolic links and
+    /// gitlinks, never a submodule's content.
+    pub fn tree_files(&self, rev: &str) -> Result<Vec<TreeFile>, CasterError> {
+        arg_ok("revision", rev)?;
+        let out = self.text(&["ls-tree", "-r", "-z", "--full-tree", rev])?;
+        Ok(out
+            .split('\0')
+            .filter_map(|e| e.split_once('\t'))
+            .filter_map(|(info, path)| {
+                let mut info = info.split(' ');
+                let (mode, _kind, oid) = (info.next()?, info.next()?, info.next()?);
+                Some(TreeFile {
+                    mode: mode.to_string(),
+                    oid: oid.to_string(),
+                    path: path.to_string(),
+                })
+            })
+            .collect())
+    }
+
+    /// `git --literal-pathspecs --attr-source=<rev> checkout --ignore-skip-worktree-bits <rev> -- <paths>`: each
+    /// path (from the top level, `/`-separated, read literally, never as a pattern) becomes `rev`'s in the index
+    /// and the work tree, through the filters and line-ending rules `rev`'s own `.gitattributes` gives (not the work
+    /// tree's), also where a sparse checkout left it out (its skip-worktree mark stays, so the next sparse checkout
+    /// removes the file again). Every path must exist in `rev`. Submodules are left alone.
+    pub fn checkout_paths_from(&self, rev: &str, paths: &[String]) -> Result<(), CasterError> {
+        arg_ok("revision", rev)?;
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if let Some(bad) = paths.iter().find(|p| p.is_empty() || p.contains('\0')) {
+            return Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!("invalid path: {}", one_line(bad, 80)),
+            ));
+        }
+        let mut input = paths.join("\0");
+        input.push('\0');
+        let attr = format!("--attr-source={rev}");
+        let args = [
+            "--literal-pathspecs",
+            attr.as_str(),
+            "checkout",
+            "--quiet",
+            "--no-recurse-submodules",
+            "--ignore-skip-worktree-bits",
+            rev,
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ];
+        let out = self.exec(&args, Some(input.as_bytes()))?;
+        if out.success() { Ok(()) } else { Err(fail(&args, &out)) }
     }
 
     /// The paths of the index's gitlinks (mode `160000`, a submodule's commit).

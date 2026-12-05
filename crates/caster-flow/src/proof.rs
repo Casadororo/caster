@@ -22,21 +22,42 @@
 //!   file (`clean -ffdx`) except the `[proof] keep_caches` directories, each anchored at the tree's root. A kept
 //!   cache reached through a link is refused. Kept caches are not integrity-checked: what a run leaves there is
 //!   there for the next run, by design.
+//! - **Unmeasured.** With `[proof] unmeasured`, the checkout is sparse: the tree's own `info/sparse-checkout`
+//!   (in its admin dir, so no config of the repository changes) holds everything but those globs, and only the
+//!   tree's checkout calls turn it on (`-c core.sparseCheckout=true`, non-cone). Git sets the skip-worktree mark
+//!   of each path left out at every checkout and removes a file a run wrote there.
+//! - **Trusted overlay.** After the reset, the trusted paths ([`Harness`]: every `[proof] instrument_paths`
+//!   glob, every `specialists/*/proof/`, every input of the items about to run), matched as the merge's
+//!   `CharterScope` matches a path (`caster_core::config::PathScope`: case ignored, each path as Windows reads
+//!   it), are emptied in the tree, kept caches included, and restored from the integration head's blobs through
+//!   the pinned handle, with the integration head's `.gitattributes` (`--attr-source`), so a file the lane added,
+//!   changed or removed there is the integration head's again. A link at a trusted path, or on the way to one,
+//!   is refused, as is a link or gitlink under a trusted path at the integration head. A file an item runs or
+//!   reads (its instrument, a literal `uses` entry, an input) that the integration head lacks, or that lies under
+//!   no trusted path, fails the whole run before the tree is touched. Trusted paths are restored even where
+//!   `unmeasured` would leave them out.
+//! - **Git LFS.** Every checkout in a tree passes `lfs.fetchinclude` naming only the trusted paths' leading
+//!   directories and the inputs (the instruments, the exams' data, the goldens), an empty `lfs.fetchexclude` and
+//!   `lfs.skipdownloaderrors`, so git-lfs downloads nothing else and a failed download leaves a pointer instead of
+//!   failing the checkout. A restored trusted file that is still a pointer is listed ([`Prepared::pointers`]),
+//!   and each item that needs one (its instrument, tool chain or inputs, or its specialist's `proof/golden/`)
+//!   cannot run ([`Prepared::unfetched`]).
 //!
 //! What stays soft (§7.9): lane code a run executes can write anywhere the user can, the common git dir and other
 //! worktrees included; a tracked file it edits in place with its size and times put back looks unchanged to git,
-//! so a checkout of the same blob keeps it (the trusted overlay rewrites the trusted paths whatever their stat).
-//!
-//! The trusted overlay, the sparse checkout of `[proof] unmeasured` and the LFS fetch come after the reset
-//! (SP12.b); nothing here reads a file of the tree.
+//! so a checkout of the same blob keeps it outside the trusted paths (the overlay rewrites those whatever their
+//! stat). A lane's `.lfsconfig` can still point git-lfs at another server (objects are checked by their hash).
 
 use crate::site::git_env;
-use caster_contracts::proof::ExamLease;
+use caster_contracts::config::ProofSection;
+use caster_contracts::proof::{ExamItem, ExamLease};
 use caster_contracts::{CasterError, ErrorCode};
+use caster_core::config::{PathScope, windows_reading};
 use caster_io::fsx::{is_link, real_dir};
-use caster_io::gitx::{Git, GitEnv, Ident, MergeTreeOutcome};
+use caster_io::gitx::{Git, GitEnv, Ident, MergeTreeOutcome, TreeFile};
 use caster_io::text::one_line;
 use caster_op::{Ctx, is_within, same_path};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -56,6 +77,45 @@ const SUBJECT_IDENT: Ident<'static> = Ident {
     email: "proof@caster.invalid",
     date: "@0 +0000",
 };
+
+/// Every specialist's exam directory, configured or not, as the merge's charter scope reads it: its content, and
+/// the bare directory (a file or a link in its place).
+const PROOF_GLOBS: [&str; 2] = ["specialists/*/proof/**", "specialists/*/proof"];
+
+/// The first line of a Git LFS pointer file, of any spec version.
+const LFS_POINTER_HEADS: [&str; 2] = [
+    "version https://git-lfs.github.com/spec/",
+    "version https://hawser.github.com/spec/",
+];
+
+/// The largest a Git LFS pointer file is.
+const LFS_POINTER_MAX: u64 = 1024;
+
+/// What a proof tree is measured with besides the subject (§7.3 step 4), all of it read at the integration head:
+/// the trusted config and the items about to run, from the integration head's exams.
+#[derive(Debug, Clone, Copy)]
+pub struct Harness<'a> {
+    /// The integration head, a full SHA: every trusted path is restored from it.
+    pub integration: &'a str,
+    /// The integration head's `[proof]`: `instrument_paths` (trusted), `keep_caches` and `unmeasured`.
+    pub proof: &'a ProofSection,
+    /// The items about to run, by name (`<specialist>.<name>`): their inputs are trusted, and the files each runs
+    /// or reads must be at the integration head.
+    pub items: &'a [(&'a str, &'a ExamItem)],
+}
+
+/// A proof tree ready for its items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// The tree's directory.
+    pub dir: PathBuf,
+    /// The trusted files restored from the integration head that are still Git LFS pointers (`/`-separated, as
+    /// the integration head spells them, sorted).
+    pub pointers: Vec<String>,
+    /// The items that cannot run, by name: the pointers among the files each needs (its instrument, the files its
+    /// `uses` globs match, its inputs, and its specialist's `proof/golden/`).
+    pub unfetched: BTreeMap<String, Vec<String>>,
+}
 
 /// One of the two persistent proof trees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -196,26 +256,36 @@ impl ProofTrees {
         }))
     }
 
-    /// Makes `tree` if it does not exist yet, then resets it to `subject` (a full SHA): checked out by force with
-    /// no index entry left marked skip-worktree or assume-unchanged, each gitlink's directory empty, every
-    /// untracked and ignored file removed except the `keep_caches` directories. Returns the tree's path.
+    /// Makes `tree` if it does not exist yet, resets it to `subject` (a full SHA) and lays the trusted overlay of
+    /// `harness` over it (module docs): checked out by force, sparse when `[proof] unmeasured` lists globs, with no
+    /// index entry left marked assume-unchanged (nor skip-worktree, but where the sparse checkout puts it), each
+    /// gitlink's directory empty, every untracked and ignored file removed except the `keep_caches` directories,
+    /// then every trusted path emptied and restored from `harness.integration`.
     ///
-    /// Refused (`POLICY_DENIED`) before anything is checked out or removed when the tree, `.proof` or the hooks dir
-    /// is not a real directory or the tree is not its own (`open_tree`), and before the clean when a mark cannot
-    /// be cleared, a gitlink is reached through a link or the tree stopped being its own; a kept cache reached
-    /// through a link is refused after it. A `keep_caches` entry that is not a plain directory path relative to the
-    /// tree's root is `CONFIG_INVALID`.
-    pub fn prepare(&self, tree: ProofTree, subject: &str, keep_caches: &[String]) -> Result<PathBuf, CasterError> {
-        if !full_sha(subject) {
-            return Err(CasterError::new(
-                ErrorCode::Usage,
-                format!(
-                    "a proof tree checks out a full commit SHA, not {}",
-                    one_line(subject, 80)
-                ),
-            ));
+    /// Before the tree is touched: `USAGE` for a SHA that is not full, or an integration head that is neither the subject nor its first parent; `CONFIG_INVALID` for a `keep_caches` entry
+    /// that is not a plain directory path relative to the tree's root, an `unmeasured` entry the sparse checkout
+    /// would read otherwise than the merge's matcher, or an instrument glob that does not compile; `POLICY_DENIED`
+    /// for a link or gitlink under a trusted path at the integration head, or a file an item runs or reads that lies
+    /// under no trusted path; `NOT_FOUND` for one the integration head lacks. `POLICY_DENIED` before anything is
+    /// checked out or removed when the tree, `.proof` or the hooks dir is not a real directory or the tree is not
+    /// its own (`open_tree`); before the clean when a mark cannot be cleared, a gitlink is reached through a link or
+    /// the tree stopped being its own; after it for a kept cache reached through a link, and before anything is
+    /// restored for a link at a trusted path or on the way to one.
+    pub fn prepare(&self, tree: ProofTree, subject: &str, harness: &Harness<'_>) -> Result<Prepared, CasterError> {
+        for (what, sha) in [
+            ("checks out", subject),
+            ("restores its trusted paths from", harness.integration),
+        ] {
+            if !full_sha(sha) {
+                return Err(CasterError::new(
+                    ErrorCode::Usage,
+                    format!("a proof tree {what} a full commit SHA, not {}", one_line(sha, 80)),
+                ));
+            }
         }
-        let keep = keep_paths(keep_caches)?;
+        let keep = keep_paths(&harness.proof.keep_caches)?;
+        let sparse = sparse_file(&harness.proof.unmeasured)?;
+        let trusted = Trusted::of(harness)?;
         self.ensure_dirs()?;
         let dir = self.tree_dir(tree);
         let exists = match fs::symlink_metadata(&dir) {
@@ -236,17 +306,34 @@ impl ProofTrees {
             )));
         }
         let main = self.pinned(&self.main_root)?;
+        // The harness of a subject is its first parent's; the integration head is measured under its own.
+        if subject != harness.integration
+            && main.rev_parse(&format!("{subject}^1")).ok().as_deref() != Some(harness.integration)
+        {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!(
+                    "the integration head {} is neither the subject {subject} nor its first parent",
+                    harness.integration
+                ),
+            ));
+        }
+        let restore = trusted.files_at(&main, harness.integration)?;
+        needs_at_integration(harness, &trusted, &restore)?;
         if !exists {
             main.add_detached_worktree(&dir, subject)?;
         }
         let common = main.common_dir()?;
         let git = open_tree(&main, &dir, &common)?;
-        git.checkout_detached(subject)?;
-        let flagged = git.flagged_index_paths()?;
+        write_sparse(&git, sparse.as_deref())?;
+        let include = trusted.fetch_include();
+        let co = git.clone().with_config(&tree_config(sparse.is_some(), &include))?;
+        co.checkout_detached(subject)?;
+        let flagged = co.flagged_index_paths(sparse.is_some())?;
         if !flagged.is_empty() {
-            git.clear_index_flags(&flagged)?;
-            git.checkout_detached(subject)?;
-            if let Some(p) = git.flagged_index_paths()?.first() {
+            co.clear_index_flags(&flagged)?;
+            co.checkout_detached(subject)?;
+            if let Some(p) = co.flagged_index_paths(sparse.is_some())?.first() {
                 return Err(denied(format!(
                     "the proof tree {} keeps {p} out of its checkout (skip-worktree or assume-unchanged)",
                     slash(&dir)
@@ -262,6 +349,14 @@ impl ProofTrees {
         for k in &keep {
             kept_without_links(&dir, k)?;
         }
+        // The trusted overlay: emptied, then the integration head's files, through its own attributes.
+        let paths: Vec<String> = restore.iter().map(|f| f.path.clone()).collect();
+        empty_trusted(&dir, &trusted, &guarded(&trusted, &paths))?;
+        git.clone()
+            .with_config(&tree_config(false, &include))?
+            .checkout_paths_from(harness.integration, &paths)?;
+        let pointers = restored(&dir, &paths)?;
+        let unfetched = unfetched(harness, &pointers);
         let head = git.head()?;
         if head != subject {
             return Err(CasterError::new(
@@ -269,7 +364,11 @@ impl ProofTrees {
                 format!("the proof tree {} is at {head}, not at {subject}", slash(&dir)),
             ));
         }
-        Ok(dir)
+        Ok(Prepared {
+            dir,
+            pointers,
+            unfetched,
+        })
     }
 
     /// A pinned git handle at `dir`.
@@ -398,6 +497,393 @@ fn kept_without_links(dir: &Path, parts: &[String]) -> Result<(), CasterError> {
     Ok(())
 }
 
+/// The trusted paths of a run ([`Harness`]), matched as the merge's charter scope matches a path.
+struct Trusted {
+    /// Every instrument glob, every specialist's `proof/` and every input (escaped: one file).
+    scope: PathScope,
+    /// The parts of each, as written (case kept, a leading `./` dropped): `lfs.fetchinclude` names their leading
+    /// parts that git-lfs reads as written.
+    parts: Vec<Vec<String>>,
+    /// The same, each as Windows reads it, lower-cased: the only directories the overlay walks.
+    reach: Vec<Vec<String>>,
+}
+
+impl Trusted {
+    /// `CONFIG_INVALID` for an instrument glob that does not compile.
+    fn of(h: &Harness<'_>) -> Result<Self, CasterError> {
+        let mut globs: Vec<String> = PROOF_GLOBS.iter().map(|g| (*g).to_string()).collect();
+        globs.extend(
+            h.proof
+                .instrument_paths
+                .iter()
+                .map(|g| g.trim().to_string())
+                .filter(|g| !g.is_empty()),
+        );
+        let mut parts: Vec<Vec<String>> = globs.iter().map(|g| glob_parts(g)).collect();
+        for (_, item) in h.items {
+            for input in &item.inputs {
+                let input = input.trim().replace('\\', "/");
+                let input = input.trim_start_matches("./");
+                if !input.is_empty() {
+                    globs.push(globset::escape(input));
+                    parts.push(glob_parts(input));
+                }
+            }
+        }
+        let scope = PathScope::new(&globs).map_err(|g| {
+            CasterError::new(
+                ErrorCode::ConfigInvalid,
+                format!("[proof] instrument_paths: {g:?} is not a valid glob"),
+            )
+        })?;
+        let reach = parts.iter().map(|p| parts_read(&literal_prefix(p).join("/"))).collect();
+        Ok(Self { scope, parts, reach })
+    }
+
+    /// The trusted files of `rev`: each entry of its tree under a trusted path. `POLICY_DENIED` for a symbolic link
+    /// or a gitlink there: the overlay restores files, never a link that could lead out of the tree.
+    fn files_at(&self, git: &Git, rev: &str) -> Result<Vec<TreeFile>, CasterError> {
+        let mut out = Vec::new();
+        for f in git.tree_files(rev)? {
+            if !self.scope.holds(&f.path) {
+                continue;
+            }
+            if !f.mode.starts_with("100") {
+                let what = match f.mode.as_str() {
+                    "120000" => "a symbolic link",
+                    "160000" => "a gitlink",
+                    _ => "not a file",
+                };
+                return Err(denied(format!(
+                    "{} at the integration head is {what} under a trusted path: a proof tree restores files only",
+                    f.path
+                )));
+            }
+            out.push(f);
+        }
+        Ok(out)
+    }
+
+    /// `lfs.fetchinclude`: the leading parts of each trusted glob and each input that git-lfs reads as written (a
+    /// literal part, or a whole `*`, one directory: `specialists/*/proof`), comma-separated, cut before a part with
+    /// another glob character, a comma (git-lfs splits on it) or surrounding spaces; empty (every path) when one has
+    /// no such leading part, so more is fetched, never less.
+    fn fetch_include(&self) -> String {
+        let mut out: Vec<String> = Vec::new();
+        for p in &self.parts {
+            let plain: Vec<&str> = p
+                .iter()
+                .map(String::as_str)
+                .take_while(|s| *s == "*" || (!s.contains([',', '*', '?', '[', ']', '{', '}', '\\']) && s.trim() == *s))
+                .collect();
+            if plain.is_empty() {
+                return String::new();
+            }
+            let joined = plain.join("/");
+            if !out.contains(&joined) {
+                out.push(joined);
+            }
+        }
+        out.join(",")
+    }
+
+    /// Whether the overlay walks into the directory read as `read`: on the way to a trusted prefix, or inside one.
+    fn reaches(&self, read: &[String]) -> bool {
+        self.reach.iter().any(|p| p.starts_with(read) || read.starts_with(p))
+    }
+}
+
+/// The parts of a glob or a path, a leading `./` and empty parts dropped.
+fn glob_parts(glob: &str) -> Vec<String> {
+    glob.trim()
+        .trim_start_matches("./")
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The parts of a glob before the first that holds a glob character.
+fn literal_prefix(parts: &[String]) -> Vec<String> {
+    parts
+        .iter()
+        .take_while(|p| !p.contains(['*', '?', '[', ']', '{', '}', '\\']))
+        .cloned()
+        .collect()
+}
+
+/// A repository path as Windows reads it, lower-cased: how two spellings of one file compare.
+fn lower_reading(p: &str) -> String {
+    windows_reading(&p.trim().trim_start_matches("./").replace('\\', "/")).to_lowercase()
+}
+
+/// [`lower_reading`]'s parts.
+fn parts_read(p: &str) -> Vec<String> {
+    lower_reading(p)
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Refuses a run whose items need a file the integration head does not give: the instrument, each `uses` entry
+/// that names one file (no glob character), each input. One under no trusted path would be the lane's copy
+/// (`POLICY_DENIED`); one the integration head lacks fails the run closed (`NOT_FOUND`). The files a `uses` glob
+/// matches are held to the instrument paths by the exam's lint (EX006).
+fn needs_at_integration(h: &Harness<'_>, trusted: &Trusted, restore: &[TreeFile]) -> Result<(), CasterError> {
+    let have: BTreeSet<String> = restore.iter().map(|f| lower_reading(&f.path)).collect();
+    let sha8 = h.integration.get(..8).unwrap_or(h.integration);
+    for (name, item) in h.items {
+        let uses = item.uses.iter().filter(|u| !u.contains(['*', '?', '[', '{']));
+        for p in std::iter::once(&item.instrument).chain(uses).chain(&item.inputs) {
+            let p = p.trim();
+            if p.is_empty() {
+                continue;
+            }
+            if !trusted.scope.holds(p) {
+                return Err(denied(format!(
+                    "item {name} runs or reads {p}, which is under no trusted path ([proof] instrument_paths, \
+                     specialists/*/proof/, the items' inputs): the lane's copy would be measured"
+                )));
+            }
+            if !have.contains(&lower_reading(p)) {
+                return Err(CasterError::new(
+                    ErrorCode::NotFound,
+                    format!("item {name} needs {p}, which the integration head {sha8} does not have: nothing runs"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The readings (lower-cased, `/`-joined) at which a link is refused besides the trusted paths themselves: each
+/// trusted prefix and each directory on the way to it, and each directory on the way to a restored file.
+fn guarded(trusted: &Trusted, paths: &[String]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut add = |parts: &[String]| {
+        for n in 1..=parts.len() {
+            out.insert(parts[..n].join("/"));
+        }
+    };
+    for p in &trusted.reach {
+        add(p);
+    }
+    for p in paths {
+        let parts = parts_read(p);
+        if let Some((_, dirs)) = parts.split_last() {
+            add(dirs);
+        }
+    }
+    out
+}
+
+/// Empties the trusted paths of the tree at `dir`: each file the trusted scope holds is removed, and each directory
+/// it holds once nothing is left in it, kept caches included. Only the directories on the way to a trusted prefix
+/// or inside one are walked, never the tree's `.git` and never through a link. A link the scope holds or in
+/// `guarded` is refused: nothing is restored through it.
+fn empty_trusted(dir: &Path, trusted: &Trusted, guarded: &BTreeSet<String>) -> Result<(), CasterError> {
+    empty_under(dir, dir, "", trusted, guarded)
+}
+
+fn empty_under(
+    tree: &Path,
+    at: &Path,
+    rel: &str,
+    trusted: &Trusted,
+    guarded: &BTreeSet<String>,
+) -> Result<(), CasterError> {
+    for entry in fs::read_dir(at).map_err(|e| io_error(at, &e))? {
+        let entry = entry.map_err(|e| io_error(at, &e))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if rel.is_empty() && name.eq_ignore_ascii_case(".git") {
+            continue;
+        }
+        let child = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        let path = entry.path();
+        let read = parts_read(&child);
+        let held = trusted.scope.holds(&child);
+        let meta = fs::symlink_metadata(&path).map_err(|e| io_error(&path, &e))?;
+        if is_link(&meta) {
+            if held || guarded.contains(&read.join("/")) {
+                return Err(denied(format!(
+                    "{child} in the proof tree {} is a link at or on the way to a trusted path: nothing is \
+                     restored through it",
+                    slash(tree)
+                )));
+            }
+        } else if meta.is_dir() {
+            if held || trusted.reaches(&read) {
+                empty_under(tree, &path, &child, trusted, guarded)?;
+                if held && fs::read_dir(&path).map_err(|e| io_error(&path, &e))?.next().is_none() {
+                    fs::remove_dir(&path).map_err(|e| io_error(&path, &e))?;
+                }
+            }
+        } else if held {
+            remove_file_forced(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes a file; on Windows a read-only one too (its read-only attribute cleared first).
+fn remove_file_forced(path: &Path) -> Result<(), CasterError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            if let Ok(m) = fs::symlink_metadata(path) {
+                let mut perm = m.permissions();
+                // Clears FILE_ATTRIBUTE_READONLY; the lint's concern (world-writable modes) is Unix's.
+                #[allow(clippy::permissions_set_readonly_false)]
+                perm.set_readonly(false);
+                fs::set_permissions(path, perm).map_err(|e| io_error(path, &e))?;
+            }
+            fs::remove_file(path).map_err(|e| io_error(path, &e))
+        }
+        Err(e) => Err(io_error(path, &e)),
+    }
+}
+
+/// Checks that each restored path is a file of the tree at `dir` (no link) and returns those still Git LFS
+/// pointers, sorted.
+fn restored(dir: &Path, paths: &[String]) -> Result<Vec<String>, CasterError> {
+    let mut pointers = Vec::new();
+    for p in paths {
+        let at = dir.join(p);
+        match fs::symlink_metadata(&at) {
+            Ok(m) if m.is_file() && !is_link(&m) => {
+                if m.len() <= LFS_POINTER_MAX && is_lfs_pointer(&at) {
+                    pointers.push(p.clone());
+                }
+            }
+            _ => {
+                return Err(CasterError::new(
+                    ErrorCode::GitFailed,
+                    format!(
+                        "the trusted file {p} is not a file of the proof tree {} after its restore",
+                        slash(dir)
+                    ),
+                ));
+            }
+        }
+    }
+    pointers.sort();
+    Ok(pointers)
+}
+
+/// Whether the file is a Git LFS pointer: a spec line, then an `oid sha256:` line.
+fn is_lfs_pointer(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    LFS_POINTER_HEADS.iter().any(|h| text.starts_with(h)) && text.lines().any(|l| l.starts_with("oid sha256:"))
+}
+
+/// The items a pointer keeps from running: by item, the pointers among its instrument, the files its `uses` globs
+/// match, its inputs and its specialist's `specialists/<id>/proof/golden/`.
+fn unfetched(h: &Harness<'_>, pointers: &[String]) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    if pointers.is_empty() {
+        return out;
+    }
+    for (name, item) in h.items {
+        let specialist = name.split('.').next().unwrap_or_default();
+        let golden = PathScope::new(&[format!("specialists/{}/proof/golden/**", globset::escape(specialist))]).ok();
+        // A glob that does not compile (EX004 refuses one) counts every pointer: fail closed.
+        let uses = PathScope::new(&item.uses).ok();
+        let direct: BTreeSet<String> = std::iter::once(&item.instrument)
+            .chain(&item.inputs)
+            .map(|p| lower_reading(p))
+            .collect();
+        let hit: Vec<String> = pointers
+            .iter()
+            .filter(|p| {
+                direct.contains(&lower_reading(p))
+                    || uses.as_ref().is_none_or(|u| u.holds(p))
+                    || golden.as_ref().is_none_or(|g| g.holds(p))
+            })
+            .cloned()
+            .collect();
+        if !hit.is_empty() {
+            out.insert((*name).to_string(), hit);
+        }
+    }
+    out
+}
+
+/// The tree's sparse-checkout file for `[proof] unmeasured` (non-cone, gitignore syntax): everything, then each glob
+/// left out, anchored at the tree's root (`!/<glob>`); `None` when the list is empty. An entry is a glob relative
+/// to the tree's root (a leading `./` or `/` dropped) of literals, `*`, `**` as a whole part, `?` and classes, which
+/// git reads as the merge's matcher does (a trailing `/` leaves out a directory); braces, a `\`, a `:`, a leading
+/// `!` or `#`, surrounding spaces, a control character, an empty, `.` or `..` part, a `**` inside a part, or a glob
+/// the matcher does not compile is `CONFIG_INVALID`.
+fn sparse_file(unmeasured: &[String]) -> Result<Option<String>, CasterError> {
+    let mut lines = Vec::new();
+    for raw in unmeasured {
+        let g = raw.strip_prefix("./").or_else(|| raw.strip_prefix('/')).unwrap_or(raw);
+        let body = g.strip_suffix('/').unwrap_or(g);
+        let ok = !body.is_empty()
+            && raw.trim() == raw
+            && !body.starts_with(['!', '#'])
+            && !body.chars().any(|c| c.is_control() || "{}\\:".contains(c))
+            && body
+                .split('/')
+                .all(|p| !p.is_empty() && p != "." && p != ".." && (p == "**" || !p.contains("**")))
+            && PathScope::new(&[body]).is_ok();
+        if !ok {
+            return Err(CasterError::new(
+                ErrorCode::ConfigInvalid,
+                format!(
+                    "[proof] unmeasured entry {:?} is not a path glob relative to the tree's root that a sparse \
+                     checkout reads as written",
+                    one_line(raw, 80)
+                ),
+            ));
+        }
+        lines.push(format!("!/{g}"));
+    }
+    Ok((!lines.is_empty()).then(|| format!("/*\n{}\n", lines.join("\n"))))
+}
+
+/// Writes the sparse-checkout file into the tree's own admin dir (`<git dir>/info/sparse-checkout`), which only
+/// the tree's checkouts read, and only those that turn sparse checkout on. With `None` nothing is written: every
+/// checkout in the tree then passes `core.sparseCheckout=false`. A link in its place is refused.
+fn write_sparse(git: &Git, content: Option<&str>) -> Result<(), CasterError> {
+    let Some(text) = content else {
+        return Ok(());
+    };
+    let info = git.git_dir()?.join("info");
+    match fs::symlink_metadata(&info) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&info).map_err(|e| io_error(&info, &e))?;
+        }
+        Err(e) => return Err(io_error(&info, &e)),
+        Ok(m) if m.is_dir() && !is_link(&m) => {}
+        Ok(_) => return Err(denied(format!("{} is not a real directory", slash(&info)))),
+    }
+    let file = info.join("sparse-checkout");
+    if fs::symlink_metadata(&file).is_ok_and(|m| is_link(&m) || m.is_dir()) {
+        return Err(denied(format!("{} is not a file", slash(&file))));
+    }
+    fs::write(&file, text).map_err(|e| io_error(&file, &e))
+}
+
+/// The options of a checkout in a proof tree, whatever the repository's config says: sparse checkout on (non-cone,
+/// a file a run left at a left-out path removed) or off, and git-lfs downloading only `include` (no exclusion),
+/// leaving a pointer where a download fails.
+fn tree_config(sparse: bool, include: &str) -> Vec<String> {
+    vec![
+        format!("core.sparseCheckout={sparse}"),
+        "core.sparseCheckoutCone=false".into(),
+        "sparse.expectFilesOutsideOfPatterns=false".into(),
+        format!("lfs.fetchinclude={include}"),
+        "lfs.fetchexclude=".into(),
+        "lfs.skipdownloaderrors=true".into(),
+    ]
+}
+
 /// Each `[proof] keep_caches` entry as the parts of a directory path relative to the tree's root: `/` or `\`
 /// separated, a leading `./` or `/` and trailing separators dropped; no part empty, `.`, `..` or `.git`, none
 /// with a glob or pattern character (`* ? [ ] ! # \ :`), a control character or surrounding spaces.
@@ -477,6 +963,70 @@ mod tests {
             let e = ok(&[bad]).unwrap_err();
             assert_eq!(e.code, ErrorCode::ConfigInvalid, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn unmeasured_entries_become_anchored_sparse_patterns() {
+        let file = |v: &[&str]| sparse_file(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(file(&[]).unwrap(), None);
+        assert_eq!(
+            file(&["art/source/**", "./refs/", "/*.psd", "art/[ab]?.png"])
+                .unwrap()
+                .as_deref(),
+            Some("/*\n!/art/source/**\n!/refs/\n!/*.psd\n!/art/[ab]?.png\n")
+        );
+        for bad in [
+            "", "/", "{a,b}/**", "!art", "#art", "art\\x", "c:/x", "../x", "a/./b", "a//b", " art", "art ", "a\u{7}",
+            "a**b/x", "art/[ab",
+        ] {
+            let e = file(&[bad]).unwrap_err();
+            assert_eq!(e.code, ErrorCode::ConfigInvalid, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn lfs_fetch_include_names_trusted_dirs_and_inputs() {
+        let mut proof = ProofSection::default();
+        proof.instrument_paths = vec!["./tools/proof/**".into(), " tools/proof/**".into(), "bin/a,b/**".into()];
+        let mut it = ExamItem::default();
+        it.inputs = vec!["game/data/levels.toml".into()];
+        let items = [("alpha.x", &it)];
+        let sha = "a".repeat(40);
+        let h = Harness {
+            integration: &sha,
+            proof: &proof,
+            items: &items,
+        };
+        let t = Trusted::of(&h).unwrap();
+        assert_eq!(
+            t.fetch_include(),
+            "specialists/*/proof,tools/proof,bin,game/data/levels.toml"
+        );
+        // The walk goes on the way to each prefix and inside it, nowhere else, whatever the case or a trailing dot.
+        let walks = |p: &str| t.reaches(&parts_read(p));
+        for yes in [
+            "tools",
+            "TOOLS/Proof.",
+            "tools/proof/lib/x",
+            "specialists/a/canon",
+            "game/data",
+        ] {
+            assert!(walks(yes), "{yes}");
+        }
+        for no in ["src", "game/art", "toolsx/proof"] {
+            assert!(!walks(no), "{no}");
+        }
+        assert!(t.scope.holds("TOOLS/proof/x.py") && t.scope.holds("Game/Data/Levels.toml"));
+        assert!(!t.scope.holds("game/data/other.toml"));
+        // A trusted glob with no leading directory: git-lfs fetches every path.
+        let mut open = ProofSection::default();
+        open.instrument_paths = vec!["**/proof/*.py".into()];
+        assert_eq!(Trusted::of(&Harness { proof: &open, ..h }).unwrap().fetch_include(), "");
+        // An instrument glob that does not compile.
+        let mut broken = ProofSection::default();
+        broken.instrument_paths = vec!["tools/[".into()];
+        let e = Trusted::of(&Harness { proof: &broken, ..h }).err().unwrap();
+        assert_eq!(e.code, ErrorCode::ConfigInvalid);
     }
 
     #[test]

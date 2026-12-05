@@ -303,30 +303,57 @@ pub fn charter_scoped(cfg: &ProjectConfig) -> Vec<String> {
 /// disagree on which paths those are.
 #[derive(Debug, Clone)]
 pub struct CharterScope {
-    set: globset::GlobSet,
+    scope: PathScope,
 }
 
 impl CharterScope {
     /// The scope of `cfg`. `CONFIG_INVALID` when an instrument glob does not compile.
     pub fn of(cfg: &ProjectConfig) -> Result<Self, CasterError> {
-        let invalid = |p: &str| {
+        let scope = PathScope::new(&charter_scoped(cfg)).map_err(|p| {
             CasterError::new(
                 ErrorCode::ConfigInvalid,
                 format!("proof.instrument_paths: {p:?} is not a valid glob"),
             )
-        };
+        })?;
+        Ok(Self { scope })
+    }
+
+    /// `path` (`/` or `\` separated) as Windows reads it, when that reading is in the scope.
+    pub fn reading(&self, path: &str) -> Option<String> {
+        self.scope.reading(path)
+    }
+
+    /// Whether `path` is in the scope, read as Windows reads it.
+    pub fn holds(&self, path: &str) -> bool {
+        self.scope.holds(path)
+    }
+}
+
+/// Path globs matched as [`CharterScope`] matches them, so that a set of trusted paths elsewhere (the proof trees'
+/// trusted overlay, docs/design/specialists.md §7.3 step 4) never disagrees with the merge on which paths it holds:
+/// `*` stays inside one directory, `**` crosses them, a leading `./` is dropped, case is ignored, and each path is
+/// read as Windows reads it ([`windows_reading`]).
+#[derive(Debug, Clone)]
+pub struct PathScope {
+    set: globset::GlobSet,
+}
+
+impl PathScope {
+    /// The scope of these globs; the first one that does not compile is the error.
+    pub fn new<S: AsRef<str>>(globs: &[S]) -> Result<Self, String> {
         let mut set = globset::GlobSetBuilder::new();
-        for p in charter_scoped(cfg) {
+        for p in globs {
+            let p = p.as_ref();
             let glob = globset::GlobBuilder::new(p.trim().trim_start_matches("./"))
                 .literal_separator(true)
                 .case_insensitive(true)
                 .build()
-                .map_err(|_| invalid(&p))?;
+                .map_err(|_| p.to_string())?;
             set.add(glob);
         }
         let set = set
             .build()
-            .map_err(|_| CasterError::new(ErrorCode::ConfigInvalid, "proof.instrument_paths does not compile"))?;
+            .map_err(|_| "the globs do not compile together".to_string())?;
         Ok(Self { set })
     }
 
@@ -346,8 +373,8 @@ impl CharterScope {
 /// spaces and without an NTFS stream suffix (`canon.`, `canon `, `canon::$DATA` are `canon`), and a first component
 /// that is an 8.3 short name `specialists` may have (`SPECIA~1`) as `specialists`. Git for Windows refuses most of
 /// these spellings at checkout, but a refusal no Allow lifts does not rest on that; `merge finish` also sees the real
-/// path an alias wrote. A component that would read as nothing stays as it is.
-fn windows_reading(path: &str) -> String {
+/// path an alias wrote. A component that would read as nothing stays as it is. Case is kept.
+pub fn windows_reading(path: &str) -> String {
     path.split('/')
         .enumerate()
         .map(|(n, c)| {
