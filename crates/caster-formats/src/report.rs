@@ -58,6 +58,13 @@ pub fn parse_lane_report(text: &str, max_lines: usize) -> Result<LaneReport, For
 /// [`parse_lane_report`], with the problems the lenient reading met: unknown keys, an `Accepted:` value that is
 /// not yes, partly or no, a `Commit:` that is not a SHA. A problem does not fail the parse.
 pub fn parse_lane_report_with_problems(text: &str, max_lines: usize) -> Result<(LaneReport, Vec<String>), FormatError> {
+    parse_lane_report_stated(text, max_lines).map(|(r, problems, _)| (r, problems))
+}
+
+/// [`parse_lane_report_with_problems`], with whether the report states its acceptance in the contract's words: it
+/// has an `Accepted:` line, and the first word of each is yes, partly or no. A report that does not keeps the
+/// default `no`, or a synonym's reading (`none` and `not` read `no`), which its lane may never have meant.
+pub fn parse_lane_report_stated(text: &str, max_lines: usize) -> Result<(LaneReport, Vec<String>, bool), FormatError> {
     let text = text.replace("\r\n", "\n");
     let lines: Vec<&str> = text.lines().collect();
     let parsed: Vec<Option<(Option<Key>, &str, String)>> = lines
@@ -127,6 +134,7 @@ pub fn parse_lane_report_with_problems(text: &str, max_lines: usize) -> Result<(
     }
 
     let mut r = LaneReport::default();
+    let mut stated = None;
     for (k, v) in fields {
         match k {
             Key::Slice => {
@@ -143,10 +151,14 @@ pub fn parse_lane_report_with_problems(text: &str, max_lines: usize) -> Result<(
                     problems.push(format!("`Commit:` value `{t}` is not a SHA"));
                 }
             }
-            Key::Accepted => match accepted_of(&v) {
-                Some(a) => r.accepted = a,
-                None => problems.push("`Accepted:` is not yes, partly or no".into()),
-            },
+            Key::Accepted => {
+                match accepted_of(&v) {
+                    Some(a) => r.accepted = a,
+                    None => problems.push("`Accepted:` is not yes, partly or no".into()),
+                }
+                let word = matches!(first_word(&v).as_str(), "yes" | "partly" | "no");
+                stated = Some(stated.unwrap_or(true) && word);
+            }
             Key::Changed => r.changed = list(&DIFFSTAT.replace_all(&v, ""), &[',', ';']),
             Key::Numbers => r.numbers = list(&v, &[';']),
             Key::Deviations => r.deviations = list(&v, &[';']),
@@ -160,7 +172,7 @@ pub fn parse_lane_report_with_problems(text: &str, max_lines: usize) -> Result<(
             }
         }
     }
-    Ok((r, problems))
+    Ok((r, problems, stated == Some(true)))
 }
 
 /// The report in its canonical layout, which [`parse_lane_report`] reads back.
@@ -195,14 +207,17 @@ fn is_none(v: &str) -> bool {
     )
 }
 
-fn accepted_of(v: &str) -> Option<Accepted> {
-    let w = v
-        .trim()
+/// The first word of a value, in lower case: its leading run of ASCII letters.
+fn first_word(v: &str) -> String {
+    v.trim()
         .split(|c: char| !c.is_ascii_alphabetic())
         .next()
         .unwrap_or("")
-        .to_ascii_lowercase();
-    match w.as_str() {
+        .to_ascii_lowercase()
+}
+
+fn accepted_of(v: &str) -> Option<Accepted> {
+    match first_word(v).as_str() {
         "yes" | "y" | "true" | "passed" | "pass" | "ok" | "accepted" | "full" | "fully" => Some(Accepted::Yes),
         "partly" | "partial" | "partially" | "some" => Some(Accepted::Partly),
         "no" | "n" | "false" | "failed" | "fail" | "not" | "none" => Some(Accepted::No),

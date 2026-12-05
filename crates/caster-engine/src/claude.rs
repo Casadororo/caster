@@ -1413,7 +1413,8 @@ fn decide_prompt(id: &str, sha: &str, review: &Value, briefs: &str) -> String {
 }
 
 /// The prompt of a fix step (E3): the integration branch to merge into the lane, why the merge stopped (a conflict),
-/// and the FIX items of the slice's review.
+/// the FIX items of the slice's review, and the lane report the step ends with, whose `Accepted:` is the slice's
+/// acceptance, not the fixer's own summary.
 fn fix_prompt(ctx: &Ctx, task: &AgentTask, id: &str, sha: &str, review: &Value) -> Result<String, CasterError> {
     let p = ctx.project()?;
     let branch = p.config.git.integration_branch.trim();
@@ -1434,7 +1435,18 @@ fn fix_prompt(ctx: &Ctx, task: &AgentTask, id: &str, sha: &str, review: &Value) 
          1. Merge the integration branch into the lane: `git merge --no-edit {branch}`. On a conflict, resolve it and \
          conclude with `caster lane commit {id} -m \"merge {branch} into the lane\"`.\n\
          2. Apply these FIX items:\n\n{items}\n\n\
-         3. Commit with `caster lane commit {id} -m \"<summary>\"`, then end with the lane report.",
+         3. Commit with `caster lane commit {id} -m \"<summary>\"`.\n\
+         4. End with the lane report as your final message, and nothing else: these eight lines, none wrapped.\n\n\
+         Slice: {id}\n\
+         Commit: <the lane's head after your last commit>\n\
+         Accepted: yes|partly|no\n\
+         Changed: <files> (+<added> -<removed>)\n\
+         Numbers: <measured numbers>; <tests passed>\n\
+         Deviations: none|<the FIX items you rejected, with evidence>\n\
+         Open: none|<what is left, with file:line>\n\
+         Gate: passed full|fast <duration>|failed <step>\n\n\
+         `Accepted:` is one word, yes, partly or no: whether the slice's acceptance holds at your commit. It does not \
+         list the FIX items: the ones you rejected go under Deviations.",
         cwd = fwd(&task.cwd),
         lane = mech::lane_branch(id),
     ))
@@ -1936,11 +1948,26 @@ impl ClaudeAgents {
         }
     }
 
+    /// A build's (or a fix's) final message, recorded with `lane report` in the lane's worktree. An empty message, or
+    /// a report whose `Accepted:` line is missing or does not start with yes, partly or no, goes back to the session.
     fn apply_build(ctx: &Ctx, rec: &StepRecord, id: &str, r: &StepResult) -> Result<String, Problem> {
         const AGAIN: &str = "End with the lane report of your contract as your final message, and nothing else.";
         let text = r.result.trim();
         if text.is_empty() {
             return Err(Problem::Refused(format!("Your final message was empty. {AGAIN}")));
+        }
+        // A report whose `Accepted:` line is missing, or does not start with yes, partly or no, would be recorded as
+        // `no` (the parser's default, or its reading of `none` or `not`), which marks the slice rejected though its
+        // lane may never have said so: it goes back instead. A report the parser cannot read at all is
+        // `lane report`'s to refuse, with its reason.
+        let max = ctx.project().map_or(0, |p| {
+            usize::try_from(p.config.lane.report_max_lines).unwrap_or(usize::MAX)
+        });
+        if let Ok((_, _, false)) = caster_formats::report::parse_lane_report_stated(text, max) {
+            return Err(Problem::Refused(format!(
+                "Your report's `Accepted:` line must be yes, partly or no: whether the slice's acceptance holds at \
+                 your commit. {AGAIN}"
+            )));
         }
         let fail = |e: CasterError| Problem::Fail(format!("{}: {}", e.code.as_str(), e.message));
         let file = scratch(ctx, &rec.step, "report.md", text).map_err(fail)?;

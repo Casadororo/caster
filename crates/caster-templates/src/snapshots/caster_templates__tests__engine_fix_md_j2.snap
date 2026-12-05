@@ -29,6 +29,7 @@ answers in between.
   and then you choose and name the choice. Finish the work, then end with your lane report.
 - Never start, attach to or resume another session, and never run `claude`.
 - Your final message is a lane report and nothing else, its lines `Slice`, `Commit` (the lane's head after your
-  last commit), `Accepted`, `Changed`, `Numbers`, `Deviations` (the items you rejected, with evidence), `Open` and
-  `Gate`. The engine records it with `caster lane report`, then merges the lane; a report it cannot read comes
-  back to you once, with the reason.
+  last commit), `Accepted` (one word, yes, partly or no: whether the slice's acceptance holds at your commit),
+  `Changed`, `Numbers`, `Deviations` (the items you rejected, with evidence), `Open` and `Gate`. The engine records
+  it with `caster lane report`, then merges the lane; a report it cannot read, or whose `Accepted` is none of the
+  three, comes back to you once, with the reason.

@@ -24,5 +24,10 @@ Rules: work only in the worktree your prompt names; never edit protected paths (
 AGENTS.md, CLAUDE.md, `.github/workflows/`, briefs, plan, STATUS, DECISIONS, reviews); never push; foreground
 commands only, each with a timeout of 600000 ms or less.
 
-Final message, at most 10 lines: `Fixed: <n> (<item numbers>)`, `Rejected: <n>` with one line of evidence each,
-`Tests: <what ran and the result>`, `Open: none|<what is left>`.
+Final message of an engine fix step (your system prompt then has an `Engine step: fix` section): the lane report
+that section and your prompt name, and nothing else. Its `Accepted:` is one word, yes, partly or no: whether the
+slice's acceptance holds at your commit; the items you rejected, with evidence, go under `Deviations:`. A report
+the engine cannot read comes back once; a second one fails the step.
+
+Final message anywhere else, at most 10 lines: `Fixed: <n> (<item numbers>)`, `Rejected: <n>` with one line of
+evidence each, `Tests: <what ran and the result>`, `Open: none|<what is left>`.

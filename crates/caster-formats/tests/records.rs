@@ -262,6 +262,42 @@ fn report_limits_and_absence() {
     assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
+/// A report states its acceptance only with `Accepted:` lines whose first word is yes, partly or no, every one: a
+/// missing or unreadable one leaves the default `no`, and a synonym (`none`, `passed`) is read but not stated.
+#[test]
+fn report_states_its_acceptance_only_with_a_readable_accepted_line() {
+    let stated = |text: &str| report::parse_lane_report_stated(text, 10).unwrap();
+    let (r, _, ok) = stated(REPORT);
+    assert!(ok && r.accepted == Accepted::Yes);
+    assert!(stated("Slice: G1-S2\nAccepted: Partly, the bar is missed\n").2);
+    assert!(stated("Slice: G1-S2\nAccepted: no\n").2);
+    let (r, problems, ok) = stated("Slice: G1-S2\nCommit: 9c1e2d4\nGate: passed full 1m\n");
+    assert!(
+        !ok && r.accepted == Accepted::No && problems.is_empty(),
+        "missing: {problems:?}"
+    );
+    let (r, problems, ok) = stated("Slice: G1-S2\nAccepted: FIX 1-4, all applied\nGate: passed full 1m\n");
+    assert!(!ok && r.accepted == Accepted::No, "unreadable");
+    assert_eq!(problems, ["`Accepted:` is not yes, partly or no"]);
+    let (r, _, ok) = stated("Slice: G1-S2\nAccepted: yes\nAcceptance: FIX 1-4\n");
+    assert!(!ok && r.accepted == Accepted::Yes, "one unreadable line of two");
+    let (r, problems, ok) = stated(
+        "Slice: G1-S2
+Accepted: none (all FIX items applied)
+",
+    );
+    assert!(
+        !ok && r.accepted == Accepted::No && problems.is_empty(),
+        "a synonym is read, not stated"
+    );
+    let (r, _, ok) = stated(
+        "Slice: G1-S2
+Accepted: passed
+",
+    );
+    assert!(!ok && r.accepted == Accepted::Yes);
+}
+
 #[test]
 fn report_round_trip() {
     let r = report::parse_lane_report(REPORT, 10).unwrap();

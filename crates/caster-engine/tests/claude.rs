@@ -1565,6 +1565,34 @@ fn a_refused_build_report_is_sent_back_once() {
     assert_eq!(ledger(&project, "lane.reported").len(), 1);
 }
 
+/// What goes back to a build or fix step whose report has no readable `Accepted:` line.
+const ACCEPTED_SENT_BACK: &str = "Your report's `Accepted:` line must be yes, partly or no: whether the slice's \
+                                  acceptance holds at your commit. End with the lane report of your contract as your \
+                                  final message, and nothing else.";
+
+/// A build's report without an `Accepted:` line would be recorded as `no`, the parser's default, and its slice read
+/// `rejected` though its lane never said so: it goes back once, before `lane report`, and only the corrected report
+/// is recorded.
+#[test]
+fn a_build_report_without_its_acceptance_is_sent_back_once() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    let unstated = REPORT_AT_HEAD.replace("Accepted: yes\n", "");
+    assert!(!unstated.contains("Accepted"), "{unstated}");
+    queue.push("01-build", &[init(), result(&unstated, None)], &commit_env());
+    queue.push("02-build-again", &[init(), result(REPORT_AT_HEAD, None)], &[]);
+    let build = run_until_ended(&project, agents(), &queue, StepKind::Build);
+    assert_eq!((build.state, build.refused), (StepState::Done, 1), "{build:#?}");
+    let sent = prompts(&project, &build.step);
+    assert_eq!(sent.len(), 2, "one send-back: {sent:#?}");
+    assert_eq!(sent[1], ACCEPTED_SENT_BACK);
+    let reported = ledger(&project, "lane.reported");
+    assert_eq!(reported.len(), 1, "only the corrected report: {reported:#?}");
+    assert_eq!(reported[0]["report"]["accepted"], "yes");
+}
+
 #[test]
 fn a_brief_refused_twice_fails() {
     let project = Project::new();
@@ -3437,6 +3465,79 @@ fn a_fix_beyond_its_items_goes_back_to_review() {
     let kinds: Vec<StepKind> = steps_of(&project, S1).into_iter().map(|(k, _)| k).collect();
     assert_eq!(kinds, [StepKind::Fix, StepKind::Review], "a re-review, no merge");
     assert!(ledger(&project, "merged").is_empty());
+}
+
+/// A fixer whose report's `Accepted:` names its FIX items (`Accepted: FIX 1-4`) instead of the slice's acceptance
+/// would have its report recorded as `no` and its slice read `rejected`, which nothing relaunches: the engine sends
+/// it back once and records neither the report nor the fix; the corrected report is recorded, `accepted: yes`, then
+/// the fix, and the slice merges.
+#[test]
+fn a_fix_report_naming_its_items_as_accepted_is_sent_back_then_recorded() {
+    let project = Project::new();
+    reviewed_with_findings(&project, S1, 1, Some("fix"));
+    let queue = Queue::new(&project);
+    let items = REPORT_AT_HEAD.replace("Accepted: yes", "Accepted: FIX 1-4, all applied");
+    queue.push(
+        "01-fix",
+        &[init(), said("Fixing."), result(&items, None)],
+        &[
+            ("FAKE_EXEC_COMMIT", FILE.to_string()),
+            (
+                "FAKE_EXEC_COMMIT_MESSAGE",
+                format!("{S1}: end the greeting with a period"),
+            ),
+        ],
+    );
+    // The send-back is held after its first line until the test has looked at what was recorded meanwhile.
+    queue.push(
+        "02-fix-again",
+        &[init(), said("Correcting the report."), result(REPORT_AT_HEAD, None)],
+        &[
+            queue.gate("02-fix-again"),
+            ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02"))),
+        ],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the fix's report goes back", 120, |_| {
+        queue.dump("02").is_file() && first(&project, StepKind::Fix).is_some_and(|s| s.refused == 1)
+    });
+    let reported = ledger(&project, "lane.reported");
+    assert_eq!(reported.len(), 1, "only the build's report, by hand: {reported:#?}");
+    let shown = project.op("review.show", json!({"id": S1}));
+    assert!(shown["review"]["fixed"].is_null(), "no fix recorded: {shown:#}");
+
+    queue.release("02-fix-again");
+    tick_until(&mut engine, &project, "the slice merges", 120, |steps| {
+        steps
+            .iter()
+            .any(|s| s.kind == StepKind::Merge && s.state == StepState::Done)
+    });
+    let fix = first(&project, StepKind::Fix).unwrap();
+    assert_eq!((fix.state, fix.refused), (StepState::Done, 1), "{fix:#?}");
+    let sent = prompts(&project, &fix.step);
+    assert_eq!(sent.len(), 2, "one send-back: {sent:#?}");
+    assert!(
+        sent[0].contains("Accepted: yes|partly|no\n")
+            && sent[0].contains("whether the slice's acceptance holds at your commit"),
+        "the prompt names the report: {}",
+        sent[0]
+    );
+    assert_eq!(sent[1], ACCEPTED_SENT_BACK);
+    let reported = ledger(&project, "lane.reported");
+    assert_eq!(reported.len(), 2, "{reported:#?}");
+    assert_eq!(reported[1]["report"]["accepted"], "yes");
+    let shown = project.op("review.show", json!({"id": S1}));
+    let head = shown["review"]["fixed"]["sha"].as_str().unwrap().to_string();
+    assert_eq!(shown["review"]["fixed"]["step"], fix.step.as_str());
+    assert_eq!(
+        fix.result,
+        format!(
+            "fix {S1}: report recorded (accepted yes, commit {h}); the review's fix is recorded at {h}",
+            h = &head[..7]
+        )
+    );
+    assert_eq!(ledger(&project, "merged").len(), 1);
 }
 
 /// Engine §6 (E3): a merge whose stage conflicts is aborted (the engine's own stage only), and the next tick makes
