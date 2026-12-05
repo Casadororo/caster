@@ -6,12 +6,12 @@
 mod common;
 
 use caster_contracts::ErrorCode;
-use caster_contracts::flow::BriefMode;
-use caster_contracts::input::{BriefCommitInput, BriefLintInput, BriefNewInput, BriefShowInput};
-use caster_flow::{BriefCommitOp, BriefLintOp, BriefNewOp, BriefShowOp, PLACEHOLDER_RULE, SECRET_RULE};
+use caster_contracts::flow::{BriefMode, GateResult};
+use caster_contracts::input::{BriefCommitInput, BriefLintInput, BriefNewInput, BriefShowInput, GateInstallInput};
+use caster_flow::{BriefCommitOp, BriefLintOp, BriefNewOp, BriefShowOp, GateInstallOp, PLACEHOLDER_RULE, SECRET_RULE};
 use caster_op::{Op, RenderOpts, RenderText, fakes};
 use caster_testkit::{FixtureRepo, brief_text};
-use common::{ID, World, code, config, config_full, err};
+use common::{ID, World, code, config, config_full, err, make_executable};
 
 fn lint(w: &World, id: Option<&str>, all: bool) -> caster_contracts::flow::BriefLint {
     let mut i = BriefLintInput::default();
@@ -103,6 +103,83 @@ fn brief_ops_lint_secrets_and_placeholders() {
     w.repo.git(&["switch", "-q", "-c", "side"]);
     w.repo.write(&s.path, &format!("{}\nmore\n", brief_text(ID)));
     assert_eq!(code(commit(&w, &[ID])), ErrorCode::GitFailed);
+}
+
+/// The tree of a commit in the world's main checkout.
+fn tree_of(w: &World, rev: &str) -> String {
+    w.repo
+        .git(&["rev-parse", &format!("{rev}^{{tree}}")])
+        .trim()
+        .to_string()
+}
+
+/// A brief commit through caster's gate hook leaves a pass for its exact tree, or nothing (a run of 2026-12-05 had
+/// one brief committed while another slice's working copy sat untracked in the integration worktree: the hook's gate
+/// passed but recorded nothing, and the push refused `GATE_MISSING`). Another file in the worktree refuses it before
+/// it runs (`DIRTY_TREE`), the brief left unstaged; a hook that records no pass gets its commit put back
+/// (`GATE_MISSING`), HEAD and the brief's index entry as before.
+#[test]
+fn brief_commit_through_the_gate_records_a_pass_for_its_tree_or_does_not_stay() {
+    let w = World::with_config(&config());
+    GateInstallOp::run(&w.ctx(), GateInstallInput::default()).expect("gate install");
+    w.repo.git(&["add", "--all"]);
+    w.repo.git(&["commit", "-q", "--no-verify", "-m", "hooks"]);
+    w.repo.git(&["config", "core.hooksPath", ".caster/hooks"]);
+    let rel = "docs/process/briefs/G1-S1.md";
+    let other = "docs/process/briefs/G1-S2.md";
+    w.repo.write(rel, &brief_text(ID));
+    w.repo.write(other, &brief_text("G1-S2"));
+
+    let before = w.repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let e = err(commit(&w, &[ID]));
+    assert_eq!(e.code, ErrorCode::DirtyTree, "{}", e.message);
+    assert!(e.message.contains(other), "{}", e.message);
+    assert_eq!(w.repo.git(&["rev-parse", "HEAD"]).trim(), before, "nothing committed");
+    assert!(
+        w.repo.git(&["ls-files", "--", rel]).trim().is_empty(),
+        "the brief is not left staged"
+    );
+
+    // Alone in the worktree, it commits through the hook, which records the pass for the commit's tree.
+    std::fs::remove_file(w.root().join(other)).unwrap();
+    let done = commit(&w, &[ID]).expect("brief commit");
+    let tree = tree_of(&w, &done.sha);
+    assert!(
+        w.gate_records()
+            .iter()
+            .any(|r| r.tree == tree && r.result == GateResult::Pass),
+        "{:?}",
+        w.gate_log()
+    );
+
+    // A hook that says it is caster's but records nothing: the commit is put back.
+    w.repo.write(
+        ".caster/hooks/pre-commit",
+        "#!/bin/sh\n# records no pass\ncaster_verify_sha8='0123abcd'\nexit 0\n",
+    );
+    make_executable(&w.root().join(".caster/hooks/pre-commit"));
+    w.repo
+        .git(&["commit", "-q", "--no-verify", "-am", "a hook that records nothing"]);
+    let head = w.repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let staged = w.repo.git(&["ls-files", "-s", "--", rel]);
+    w.repo.write(rel, &format!("{}\nmore\n", brief_text(ID)));
+    let e = err(commit(&w, &[ID]));
+    assert_eq!(e.code, ErrorCode::GateMissing, "{}", e.message);
+    assert!(e.message.contains("put back"), "{}", e.message);
+    assert_eq!(
+        w.repo.git(&["rev-parse", "HEAD"]).trim(),
+        head,
+        "the commit did not stay"
+    );
+    assert_eq!(
+        w.repo.git(&["ls-files", "-s", "--", rel]),
+        staged,
+        "its index entry as before"
+    );
+    assert!(
+        std::fs::read_to_string(w.root().join(rel)).unwrap().ends_with("more\n"),
+        "the working copy stays"
+    );
 }
 
 #[test]

@@ -626,7 +626,7 @@ pub(crate) fn commit_op(ctx: &Ctx, input: LaneCommitInput) -> Result<LaneCommitO
     let common = git.common_dir()?;
     let g = gate_cfg(&site, &top)?;
     let digest = gatelog::verify_digest(&verify_command(&g.cfg.gate.verify));
-    if let Some(hook_digest) = hook_digest(&hooks.join("pre-commit"))
+    if let Some(hook_digest) = gatelog::hook_digest(&hooks.join("pre-commit"))
         && hook_digest != digest
     {
         return Err(CasterError::new(
@@ -665,17 +665,6 @@ pub(crate) fn commit_op(ctx: &Ctx, input: LaneCommitInput) -> Result<LaneCommitO
         .with_run("caster gate run"));
     }
     Ok(out)
-}
-
-/// The verify digest a generated pre-commit hook was written for (its `caster_verify_sha8=` line), if it is one.
-fn hook_digest(hook: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(hook).ok()?;
-    let v = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("caster_verify_sha8="))?
-        .trim()
-        .trim_matches(['\'', '"']);
-    (v.len() == 8 && v.bytes().all(|b| b.is_ascii_hexdigit())).then(|| v.to_ascii_lowercase())
 }
 
 /// The error of a commit that git refused or that timed out. When the hooks ran (their `caster:` lines are in the

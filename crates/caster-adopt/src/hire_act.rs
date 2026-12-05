@@ -864,7 +864,9 @@ fn slices_text(slices: &[caster_contracts::flow::PlannedSlice]) -> String {
     text
 }
 
-/// Stages `rels` and commits them through the gate hook in `hooks`, refused when anything else is staged by then.
+/// Stages `rels` and commits them through the gate hook in `hooks`, refused when anything else is staged by then;
+/// with caster's hook, also when the worktree holds anything else, and put back when no pass is recorded for the
+/// commit's tree (`Git::commit_gated`).
 fn commit_alone(
     ctx: &Ctx,
     root: &Path,
@@ -892,7 +894,7 @@ fn commit_alone(
             ),
         ));
     }
-    git.commit(subject, "", trailers, hooks)
+    git.commit_gated(subject, "", trailers, hooks)
 }
 
 /// After a commit that did not happen: the index entries and the transaction put back. The error says what is left.

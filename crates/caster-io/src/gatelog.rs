@@ -131,6 +131,18 @@ pub fn verify_digest(cmd: &str) -> String {
     err::sha256_hex(cmd.as_bytes())[..8].to_string()
 }
 
+/// The verify digest a generated pre-commit hook was written for (its `caster_verify_sha8=` line), when the file is
+/// one: the digest its passes are recorded with. `None` for a missing hook or one caster did not generate.
+pub fn hook_digest(hook: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(hook).ok()?;
+    let v = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("caster_verify_sha8="))?
+        .trim()
+        .trim_matches(['\'', '"']);
+    (v.len() == 8 && v.bytes().all(|b| b.is_ascii_hexdigit())).then(|| v.to_ascii_lowercase())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

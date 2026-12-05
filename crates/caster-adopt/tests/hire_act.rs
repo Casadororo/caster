@@ -338,9 +338,13 @@ fn hire_opens_no_head_slice_for_an_instrument_planned_or_present() {
     assert_eq!(real[0].slices[2].depends, ["HQ0-S1"]);
     assert_eq!(real[0].slices[2].after, [1]);
 
-    // The instrument is in the integration worktree: nothing waits for it.
+    // The instrument is in the integration worktree: nothing waits for it. (Committed: an untracked file there would
+    // refuse the hire's commit, whose gate could record no pass for its tree.)
     let w = team();
     w.write("tools/proof/run-checks.py", "raise SystemExit(0)\n");
+    w.git(&["add", "--", "tools/proof/run-checks.py"]).expect("add");
+    w.git(&["commit", "--no-verify", "-q", "-m", "the instrument"])
+        .expect("commit");
     draft(&w, &alpha());
     hire(&owner_ctx(&w), "alpha", None).expect("hires");
     let real = recorded_opens(&w);

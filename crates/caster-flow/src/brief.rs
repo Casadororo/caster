@@ -570,6 +570,11 @@ pub(crate) fn commit_op(ctx: &Ctx, input: BriefCommitInput) -> Result<BriefCommi
     if ctx.plan_only() {
         return Ok(out);
     }
+    // The briefs' index entries before they are staged, put back when the commit does not happen or does not stay.
+    let before = rels
+        .iter()
+        .map(|rel| git.index_entry(rel).map(|e| (rel.as_str(), e)))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut add: Vec<&str> = vec!["add", "--"];
     add.extend(rels.iter().map(String::as_str));
     git_text(ctx, &top, &add)?;
@@ -582,7 +587,17 @@ pub(crate) fn commit_op(ctx: &Ctx, input: BriefCommitInput) -> Result<BriefCommi
         )));
     }
     let hooks = site.main_root().join(site.cfg.git.hooks_path.trim());
-    out.sha = git.commit(&subject, "", &trailers, &hooks)?;
+    // Through the gate hook, and only with a pass recorded for the commit's exact tree: another file in the
+    // integration worktree (another slice's brief, say) refuses it before it runs. A commit that stayed though it
+    // reports an error (HEAD moved) keeps its index.
+    let head = git.head().ok();
+    out.sha = git.commit_gated(&subject, "", &trailers, &hooks).inspect_err(|_| {
+        if git.head().ok() == head {
+            for (rel, entry) in &before {
+                let _ = git.restore_index_entry(rel, entry.as_ref());
+            }
+        }
+    })?;
     Ok(out)
 }
 

@@ -1194,6 +1194,39 @@ fn brief_file(ctx: &Ctx, id: &str) -> Result<PathBuf, CasterError> {
     Ok(integration.join(format!("{briefs}/{id}.md")))
 }
 
+/// What a brief step's output that goes back to its session asks for.
+const BRIEF_AGAIN: &str = r#"Return the whole corrected brief as your structured output: {"brief": "<the brief>"}."#;
+
+/// Puts back the brief working copy `file` after an apply that did not commit it: `before` again (the owner's
+/// working copy), or no file. Only when the file still holds the brief the apply `wrote` (an edit made since stays)
+/// and `git status` names it (one that matches `HEAD` and the index was committed after all); when git cannot say,
+/// the file stays.
+fn put_back_brief(ctx: &Ctx, file: &Path, wrote: &[u8], before: Option<&[u8]>) {
+    if std::fs::read(file).ok().as_deref() != Some(wrote) {
+        return;
+    }
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return;
+    };
+    let name = name.to_string_lossy();
+    let args = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--",
+        name.as_ref(),
+    ];
+    let named = crate::mech::git(ctx, dir, &args).is_ok_and(|o| o.success() && !o.stdout.is_empty());
+    if !named {
+        return;
+    }
+    let _ = match before {
+        Some(old) => caster_io::fsx::atomic_write(file, old).is_ok(),
+        None => std::fs::remove_file(file).is_ok(),
+    };
+}
+
 /// The slice's plan entry (`slice show`), as JSON.
 fn plan_entry(ctx: &Ctx, id: &str) -> Value {
     op(ctx, "slice.show", json!({"id": id}))
@@ -1490,13 +1523,19 @@ fn prompt_of(ctx: &Ctx, kind: StepKind, id: &str) -> Result<(String, Option<Stri
         }
         StepKind::Brief => {
             let file = brief_file(ctx, id)?;
-            if !file.is_file() {
+            let made = !file.is_file();
+            if made {
                 op(ctx, "brief.new", json!({"id": id}))?;
             }
-            let skeleton = std::fs::read_to_string(&file).map_err(|e| {
-                CasterError::new(ErrorCode::Io, format!("cannot read {}: {}", file.display(), e.kind()))
-            })?;
-            Ok((brief_prompt(id, &plan_entry(ctx, id), &skeleton), None))
+            let skeleton = std::fs::read_to_string(&file)
+                .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot read {}: {}", file.display(), e.kind())));
+            // The skeleton this start wrote goes again once read: an untracked file left in the integration
+            // worktree while the step runs keeps the gate from recording a pass for any commit made there meanwhile
+            // (another slice's brief, a plan, a merge), so such a commit is refused (`Git::commit_gated`).
+            if made {
+                let _ = std::fs::remove_file(&file);
+            }
+            Ok((brief_prompt(id, &plan_entry(ctx, id), &skeleton?), None))
         }
         other => Err(CasterError::new(
             ErrorCode::Usage,
@@ -1977,7 +2016,6 @@ impl ClaudeAgents {
     }
 
     fn apply_brief(ctx: &Ctx, _rec: &StepRecord, id: &str, r: &StepResult) -> Result<String, Problem> {
-        const AGAIN: &str = r#"Return the whole corrected brief as your structured output: {"brief": "<the brief>"}."#;
         let text = r
             .structured_output
             .as_ref()
@@ -1986,13 +2024,29 @@ impl ClaudeAgents {
             .filter(|t| !t.is_empty());
         let Some(text) = text else {
             return Err(Problem::Refused(format!(
-                "Your session ended without the brief's text in its structured output. {AGAIN}"
+                "Your session ended without the brief's text in its structured output. {BRIEF_AGAIN}"
             )));
         };
         let fail = |e: CasterError| Problem::Fail(format!("{}: {}", e.code.as_str(), e.message));
         let file = brief_file(ctx, id).map_err(fail)?;
-        caster_io::fsx::atomic_write(&file, format!("{text}\n").as_bytes()).map_err(fail)?;
-        let lint = op(ctx, "brief.lint", json!({"id": id})).map_err(|e| refused_or_fail("brief lint", e, AGAIN))?;
+        // The working copy is there only while its lint and commit run: unless the brief is committed, what was there
+        // before (the owner's working copy, or nothing) goes back. A brief left in the integration worktree while the
+        // step goes back to its session would keep the gate from recording a pass for any other commit made there
+        // meanwhile, so that commit would be refused.
+        let before = std::fs::read(&file).ok();
+        let wrote = format!("{text}\n");
+        caster_io::fsx::atomic_write(&file, wrote.as_bytes()).map_err(fail)?;
+        let applied = Self::lint_and_commit_brief(ctx, id);
+        if applied.is_err() {
+            put_back_brief(ctx, &file, wrote.as_bytes(), before.as_deref());
+        }
+        applied
+    }
+
+    /// `brief lint`, then `brief commit`, of the working copy [`Self::apply_brief`] wrote; the step's result line.
+    fn lint_and_commit_brief(ctx: &Ctx, id: &str) -> Result<String, Problem> {
+        let lint =
+            op(ctx, "brief.lint", json!({"id": id})).map_err(|e| refused_or_fail("brief lint", e, BRIEF_AGAIN))?;
         let findings: Vec<String> = lint["briefs"]
             .as_array()
             .into_iter()
@@ -2009,7 +2063,7 @@ impl ClaudeAgents {
             .collect();
         if !findings.is_empty() {
             return Err(Problem::Lint(format!(
-                "`caster brief lint {id}` found {} problem(s) in the brief you returned:\n{}\n{AGAIN}",
+                "`caster brief lint {id}` found {} problem(s) in the brief you returned:\n{}\n{BRIEF_AGAIN}",
                 findings.len(),
                 findings.join("\n")
             )));

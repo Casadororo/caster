@@ -567,6 +567,86 @@ fn brief_step_writes_lints_sends_findings_back_and_commits() {
     assert_eq!(args[7], "caster:brief-writer", "{args}");
 }
 
+/// Whether `gate.log` of the project holds a pass of its gate for the tree of `rev`: what `push` asks of main.
+fn gate_passed(project: &Project, rev: &str) -> bool {
+    let tree = project.git(&["rev-parse", &format!("{rev}^{{tree}}")]);
+    let common = project.root().join(".git");
+    caster_io::gatelog::find_pass(&common, &tree, &caster_io::gatelog::verify_digest(VERIFY)).is_some()
+}
+
+/// Two brief steps at once (`[engine] max_agents = 2`; a real run of 2026-12-05): the first to end commits while
+/// the other still runs, and each commit leaves a gate pass for its exact tree. The skeleton a brief step starts
+/// from no longer stays in the integration worktree while it runs: there its untracked file kept the hook from
+/// recording the first commit's pass, and the engine's push of main refused it twice (`GATE_MISSING`).
+#[test]
+fn two_brief_steps_at_once_each_commit_with_a_gate_pass_for_its_tree() {
+    const S2: &str = "G1-S2";
+    let project = Project::new();
+    project.plan_slice(S1, "Add the greeting");
+    project.plan_slice(S2, "Add the farewell");
+    project.push();
+    let queue = Queue::new(&project);
+    let first_brief = brief(S1, "Add the greeting", FILE);
+    queue.push(
+        "01-brief",
+        &[init(), result("Here it is.", Some(json!({"brief": first_brief})))],
+        &[],
+    );
+    // The second run is held after its first line until the first brief is committed.
+    let second_brief = brief(S2, "Add the farewell", "src/farewell.txt");
+    queue.push(
+        "02-brief",
+        &[init(), result("Here it is.", Some(json!({"brief": second_brief})))],
+        &[queue.gate("02-brief")],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    let brief_of = |id: &str| {
+        files::read_steps(&project.ops())
+            .into_iter()
+            .find(|s| s.kind == StepKind::Brief && s.slice.as_deref() == Some(id))
+    };
+    tick_until(
+        &mut engine,
+        &project,
+        "the first brief ends while the second runs",
+        120,
+        |_| {
+            brief_of(S1).is_some_and(|s| s.state.is_final())
+                && brief_of(S2).is_some_and(|s| s.state == StepState::Running)
+        },
+    );
+    let one = brief_of(S1).unwrap();
+    assert_eq!(one.state, StepState::Done, "{one:#?}");
+    let note = of_type(&stream(&project, &one.step), "system")[0]["note"].clone();
+    assert!(
+        note.as_str()
+            .unwrap()
+            .starts_with(&format!("Write the brief of slice {S1}.")),
+        "the first run is the first slice's: {note}"
+    );
+    assert!(gate_passed(&project, "HEAD"), "the first brief's commit has its pass");
+    assert_eq!(
+        project.git(&["status", "--porcelain", "--untracked-files=all"]),
+        "",
+        "the running brief leaves nothing in the integration worktree"
+    );
+
+    queue.release("02-brief");
+    tick_until(&mut engine, &project, "the second brief ends", 120, |_| {
+        brief_of(S2).is_some_and(|s| s.state.is_final())
+    });
+    let two = brief_of(S2).unwrap();
+    assert_eq!(two.state, StepState::Done, "{two:#?}");
+    assert!(gate_passed(&project, "HEAD"), "the second brief's commit has its pass");
+    assert!(gate_passed(&project, "HEAD~1"), "and the first's still");
+    let subjects = project.git(&["log", "-2", "--format=%s"]);
+    assert!(
+        subjects.contains(S1) && subjects.contains(S2),
+        "both briefs are committed: {subjects}"
+    );
+}
+
 /// A goal as a brief step's prompt quotes it: each line after `> `, a blank one as `>`.
 fn quoted_goal(goal: &str) -> String {
     goal.trim()

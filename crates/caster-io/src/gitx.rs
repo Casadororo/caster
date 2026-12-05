@@ -837,6 +837,109 @@ impl Git {
         self.head().map(Ok)
     }
 
+    /// [`Git::commit`] of what is staged, for a commit caster makes on the integration branch: when `hooks_path`
+    /// holds caster's generated pre-commit hook ([`crate::gatelog::hook_digest`]), the commit must leave a gate
+    /// pass for its exact tree in `gate.log`, or it does not stay.
+    ///
+    /// - Before the commit, any change it leaves out ([`Git::left_out`]: an unstaged change, an untracked file)
+    ///   refuses it with `DIRTY_TREE`: the hook's gate would run on those files too, so it records no pass, and the
+    ///   commit would land without one.
+    /// - After the commit, no pass recorded for the new tree with the hook's digest puts it back: `HEAD`'s branch
+    ///   moves to the parent again (only while it still points at the commit), its changes stay staged, and the
+    ///   error is `GATE_MISSING`. A commit that cannot be put back (a root commit, or a branch that moved on) is
+    ///   still `GATE_MISSING`, saying so.
+    ///
+    /// Without caster's hook (none, or another program's) it is [`Git::commit`]: no gate runs, so none can record.
+    /// A caller restores its own index entries on any error, as after a refusing hook.
+    pub fn commit_gated(
+        &self,
+        subject: &str,
+        body: &str,
+        trailers: &[(String, String)],
+        hooks_path: &Path,
+    ) -> Result<String, CasterError> {
+        let Some(digest) = crate::gatelog::hook_digest(&hooks_path.join("pre-commit")) else {
+            return self.commit(subject, body, trailers, hooks_path);
+        };
+        let left = self.left_out()?;
+        if !left.is_empty() {
+            return Err(CasterError::new(
+                ErrorCode::DirtyTree,
+                format!(
+                    "{} holds changes this commit leaves out ({}): the gate would run on them too and record no pass \
+                     for the commit's tree, so nothing was committed; commit, move or remove them first",
+                    self.dir.display(),
+                    one_line(&left.join(", "), 160)
+                ),
+            ));
+        }
+        let sha = self.commit(subject, body, trailers, hooks_path)?;
+        let tree = self.text(&["rev-parse", "--verify", &format!("{sha}^{{tree}}")])?;
+        let common = self.common_dir()?;
+        if crate::gatelog::find_pass(&common, tree.trim(), &digest).is_some() {
+            return Ok(sha);
+        }
+        let short = |s: &str| s.chars().take(7).collect::<String>();
+        let parent = self
+            .text(&["rev-parse", "--verify", "--quiet", &format!("{sha}^1^{{commit}}")])
+            .map(|p| p.trim().to_string())
+            .unwrap_or_default();
+        let put_back = !parent.is_empty()
+            && self
+                .exec(
+                    &[
+                        "update-ref",
+                        "-m",
+                        "caster: no gate pass recorded for the commit's tree",
+                        "HEAD",
+                        &parent,
+                        &sha,
+                    ],
+                    None,
+                )
+                .is_ok_and(|o| o.success());
+        let what = if put_back {
+            format!(
+                "so it was put back: HEAD is at {} again, its changes staged",
+                short(&parent)
+            )
+        } else {
+            "and it could not be put back".to_string()
+        };
+        let e = CasterError::new(
+            ErrorCode::GateMissing,
+            format!(
+                "committed {} ({}), but the gate recorded no pass for its tree, {what}",
+                short(&sha),
+                one_line(subject, 80)
+            ),
+        );
+        Err(if put_back {
+            e
+        } else {
+            e.with_run("caster gate run --full")
+        })
+    }
+
+    /// The paths a commit of the index leaves out of its tree: unstaged changes to tracked files and untracked
+    /// files that are not ignored, each once. The generated pre-commit hook records its gate's result only when
+    /// there are none.
+    pub fn left_out(&self) -> Result<Vec<String>, CasterError> {
+        let changed = self.text(&["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--"])?;
+        let untracked = self.text(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        let mut out: Vec<String> = Vec::new();
+        for p in changed
+            .split('\0')
+            .chain(untracked.split('\0'))
+            .filter(|p| !p.is_empty())
+        {
+            if !out.iter().any(|q| q == p) {
+                out.push(p.to_string());
+            }
+        }
+        Ok(out)
+    }
+
     /// Never `--force`: `git -c push.default=nothing push --porcelain --no-recurse-submodules --no-follow-tags
     /// <remote> refs/heads/<b>:refs/heads/<b>`, so a configured `remote.*.push` cannot force.
     ///

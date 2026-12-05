@@ -1107,9 +1107,13 @@ fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterEr
     if let Some(c) = commit {
         out.subject = c.subject.clone();
         if !ctx.plan_only() {
+            let head = c.head();
             out.sha = c.commit().inspect_err(|_| {
-                let old = existed.then_some(text.as_str());
-                undo_plan_write(&p.ops_dir, &path, &new_text, old);
+                // A commit that stayed holds the plan written: nothing to undo.
+                if c.head() == head {
+                    let old = existed.then_some(text.as_str());
+                    undo_plan_write(&p.ops_dir, &path, &new_text, old);
+                }
             })?;
         }
     }
@@ -1229,15 +1233,25 @@ impl PlanCommit {
         })
     }
 
-    /// Stages the plan file and commits it; returns the SHA. When the commit fails (a refusing gate hook), the
-    /// plan's index entry is put back as it was, so nothing stays staged.
-    pub(crate) fn commit(self) -> Result<String, CasterError> {
+    /// Stages the plan file and commits it through the gate (`Git::commit_gated`: refused before it runs while
+    /// the integration worktree holds anything else, put back when no pass is recorded for its tree); returns the
+    /// SHA. When the commit fails or does not stay, the plan's index entry is put back as it was, so nothing stays
+    /// staged; a commit that stayed though it reports an error ([`PlanCommit::head`] moved) keeps its index.
+    pub(crate) fn commit(&self) -> Result<String, CasterError> {
+        let head = self.head();
         self.git.add(&[&self.rel])?;
         self.git
-            .commit(&self.subject, "", &self.trailers, &self.hooks)
+            .commit_gated(&self.subject, "", &self.trailers, &self.hooks)
             .inspect_err(|_| {
-                let _ = self.git.restore_index_entry(&self.rel, self.staged_before.as_ref());
+                if self.head() == head {
+                    let _ = self.git.restore_index_entry(&self.rel, self.staged_before.as_ref());
+                }
             })
+    }
+
+    /// The integration worktree's `HEAD`, `None` before its first commit.
+    pub(crate) fn head(&self) -> Option<String> {
+        self.git.head().ok()
     }
 }
 
