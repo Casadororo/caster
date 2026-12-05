@@ -4,7 +4,8 @@
 //! - `plan` prints the stages, the caps and the cut items each stage waits for; it starts nothing.
 //! - `run --go [--stages 0-4] [--hours 3] [--max-steps 60] [--budget-usd 30] [--resume <stamp>]` runs them;
 //!   `--scripted <file>` runs them against an engine built with `fake-agents`, at no quota. Without `--go` it
-//!   prints the plan and exits 2.
+//!   prints the plan and exits 2. `--resume <stamp> --rebin` copies the invoking build into the run first
+//!   ([`rebin`]), so a fix reaches a resumed run.
 //! - `stop <stamp>` holds the project and stops its engine; `report <stamp>` writes the report again.
 //!
 //! A new run makes its record in `build/acceptance/<stamp>/` of the worktree ([`record`]), copies `xtask`,
@@ -279,6 +280,11 @@ pub struct RunArgs {
     /// The fake agents' script: the engine must be a `fake-agents` build, and no step reaches Claude Code.
     #[arg(long, value_name = "FILE", conflicts_with = "resume")]
     pub scripted: Option<PathBuf>,
+    /// With --resume: copy this build's xtask, caster and caster-engine (and the plugin) into the run again
+    /// before it goes on, recorded as a new build. Refused while the run's engine or another invocation runs,
+    /// and for an engine that does not fit the run (a `fake-agents` one for a real run).
+    #[arg(long, requires = "resume")]
+    pub rebin: bool,
     /// The worktree whose `build/` holds the record; defaults to this workspace.
     #[arg(long, value_name = "DIR")]
     pub root: Option<PathBuf>,
@@ -586,13 +592,339 @@ fn run_cmd(args: &RunArgs) -> ExitCode {
     let copy = record::bin(&dir, "xtask");
     let me = std::env::current_exe().ok();
     if me.as_deref().is_some_and(|m| caster_op::same_path(m, &copy)) {
+        if args.rebin {
+            return fail(
+                "acceptance",
+                &anyhow::anyhow!(
+                    "--rebin copies a build into the run: run it from that build's xtask (`cargo run -p xtask \
+                     --locked -- acceptance run --go --resume {stamp} --rebin`), not from the run's own copy"
+                ),
+            );
+        }
         return match invocation(&root, &stamp, args) {
             Ok(StopReason::Done) => ExitCode::SUCCESS,
             Ok(_) => ExitCode::from(EXIT_FINDINGS),
             Err(e) => fail("acceptance", &e),
         };
     }
+    if args.rebin
+        && let Err(e) = rebin_run(&root, &dir, &env)
+    {
+        return fail("acceptance", &e);
+    }
     exec_copy(&root, &dir, &stamp, args)
+}
+
+/// `--rebin` from this build: the run's record, its owner, the build's binaries and the worktree it was built
+/// from, handed to [`rebin`]. The three binaries must sit together, beside this xtask: one build, whose
+/// worktree's HEAD the record names.
+fn rebin_run(root: &Path, dir: &Path, env: &BTreeMap<String, String>) -> Result<()> {
+    let mut rec = Record::load(dir)?;
+    guards(Path::new(&rec.root), env)?;
+    record::install_redactor(dir);
+    let sources = source_bins(root)?;
+    let home = sources
+        .iter()
+        .find(|(n, _)| *n == "xtask")
+        .and_then(|(_, p)| p.parent())
+        .context("cannot locate the xtask binary")?;
+    for (name, path) in &sources {
+        if !path.parent().is_some_and(|p| caster_op::same_path(p, home)) {
+            bail!(
+                "refusing --rebin: {} is not beside this xtask in {}: build the binaries with `cargo build \
+                 --workspace --bins --locked` where this xtask was built",
+                name,
+                home.display()
+            );
+        }
+    }
+    let owner = owner_of(dir, &rec, env);
+    let built_from = worktree_commit(&crate::util::workspace_root());
+    rebin(dir, &mut rec, &sources, || engine_live(&owner), built_from)?;
+    Ok(())
+}
+
+/// Whether the run's engine runs, from `engine status` on its project, once that is the run's own project (its
+/// nonce and its origin); a project not adopted has none.
+fn engine_live(owner: &Owner) -> Result<bool> {
+    if !owner.project.join("caster.toml").is_file() {
+        return Ok(false);
+    }
+    let ctx = owner
+        .ctx()
+        .map_err(|e| anyhow::anyhow!("{}: {}", e.code.as_str(), e.message))?;
+    owner.verify(Some(&ctx))?;
+    let out = caster::registry()
+        .run_json(&ctx, "engine.status", json!({"limit": 1}))
+        .map_err(|e| anyhow::anyhow!("{}: {}", e.code.as_str(), e.message))?;
+    let status: EngineStatus = serde_json::from_value(out.json).context("engine status: unexpected output")?;
+    Ok(status.live)
+}
+
+/// Another invocation of the run that beat within the watchdog's window, `(n, when)`: it still runs.
+fn live_invocation(dir: &Path) -> Option<(u32, DateTime<Utc>)> {
+    match record::read_heartbeat(dir) {
+        Some(Heartbeat::Beat(n, at))
+            if (Utc::now() - at).num_seconds() < i64::try_from(WATCHDOG_STALE_SECS).unwrap_or(i64::MAX) =>
+        {
+            Some((n, at))
+        }
+        _ => None,
+    }
+}
+
+/// Refuses an engine that does not fit the run: a scripted run's no-quota guarantee rests on a `fake-agents`
+/// engine, and a real run must not take the one a test build leaves.
+fn check_engine_fits(engine: &Path, scripted: bool) -> Result<()> {
+    let fake = is_fake_engine(engine);
+    if scripted && !fake {
+        bail!(
+            "--scripted needs a `fake-agents` engine, and {} is not one: build it with `cargo build -p \
+             caster-engine --features fake-agents --locked` (or `cargo test -p caster-engine --no-run --locked`)",
+            engine.display()
+        );
+    }
+    if !scripted && fake {
+        bail!(
+            "{} is a `fake-agents` engine (a test build leaves one), and this run is real: build it plain with \
+             `cargo build --workspace --bins --locked` first",
+            engine.display()
+        );
+    }
+    Ok(())
+}
+
+/// What `--rebin` stages and sets aside, beside `bin/` and `plugin/` in the record dir.
+const REBIN_STAGED: &str = "rebin.new";
+const REBIN_ASIDE: &str = "rebin.old-";
+
+/// Copies a build into the run (acceptance §1, `--rebin`): `sources` (xtask, caster, caster-engine) go into
+/// `bin/` again and the plugin is materialised again (its files from this xtask's build, its paths naming
+/// `bin/caster`), the way the run was made; then the record keeps the new hashes as `bins` and as a new
+/// [`record::BinariesRecord`] after the earlier ones (the first build's is written from the record when it has
+/// none), and `progress.log` says so. `built_from` is the HEAD of the worktree the build came from, and whether
+/// it had changes.
+///
+/// Refused, with nothing changed, while another invocation's heartbeat is fresh, when the engine does not fit
+/// the run ([`check_engine_fits`]) or while `engine_live` says the run's engine runs (or cannot tell). The new
+/// files are staged first and swapped in with the old ones moved aside ([`swap_in`]); a swap or a save of the
+/// record that fails moves the old ones back. Only when that fails too does `bin/` stay unlike the record, and the
+/// next invocation refuses to start until a `--rebin` goes through.
+pub fn rebin(
+    dir: &Path,
+    rec: &mut Record,
+    sources: &[(&str, PathBuf)],
+    engine_live: impl FnOnce() -> Result<bool>,
+    built_from: (String, bool),
+) -> Result<record::BinariesRecord> {
+    let stamp = rec.stamp.clone();
+    if let Some((n, at)) = live_invocation(dir) {
+        bail!(
+            "refusing --rebin: invocation {n} of run {stamp} beat at {} (a fresh heartbeat): wait for it to end, \
+             or `xtask acceptance stop {stamp}`",
+            at.to_rfc3339()
+        );
+    }
+    let source = |name: &str| sources.iter().find(|(n, _)| *n == name).map(|(_, p)| p);
+    if let Some(name) = record::BINS.iter().find(|name| source(name).is_none()) {
+        bail!("refusing --rebin: no {name} to copy");
+    }
+    let engine = source("caster-engine").expect("checked above");
+    check_engine_fits(engine, rec.scripted).context("refusing --rebin")?;
+    match engine_live() {
+        Ok(false) => {}
+        Ok(true) => bail!(
+            "refusing --rebin: the engine of run {stamp} is running: stop it with `xtask acceptance stop {stamp}` \
+             first"
+        ),
+        Err(e) => bail!(
+            "refusing --rebin: cannot tell whether the engine of run {stamp} runs ({e:#}): stop it with `xtask \
+             acceptance stop {stamp}` first"
+        ),
+    }
+
+    // Stage the build and its plugin beside the run's, so a copy that fails changes nothing. What an earlier
+    // `--rebin` staged or set aside (an old binary still running on Windows) goes first, as far as it can.
+    let staged = dir.join(REBIN_STAGED);
+    let aside = dir.join(format!("{REBIN_ASIDE}{}", Utc::now().format("%Y%m%dT%H%M%S%.3fZ")));
+    // `every_aside`: every dir an earlier `--rebin` set aside too, not only this one's.
+    let sweep = |every_aside: bool| {
+        let _ = std::fs::remove_dir_all(&staged);
+        let _ = std::fs::remove_dir_all(&aside);
+        if every_aside {
+            let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            for old in entries.filter(|e| e.file_name().to_string_lossy().starts_with(REBIN_ASIDE)) {
+                let _ = std::fs::remove_dir_all(old.path());
+            }
+        }
+    };
+    sweep(true);
+    // A failure drops what it staged, and the aside dir only once it is empty: old files that could not be moved
+    // back stay there.
+    let drop_staged = || {
+        let _ = std::fs::remove_dir_all(&staged);
+        let _ = std::fs::remove_dir(&aside);
+    };
+    let exe = std::env::consts::EXE_SUFFIX;
+    let copied = (|| -> Result<BTreeMap<String, String>> {
+        std::fs::create_dir_all(staged.join("bin"))?;
+        let mut bins = BTreeMap::new();
+        for name in record::BINS {
+            let from = source(name).expect("checked above");
+            let to = staged.join("bin").join(format!("{name}{exe}"));
+            std::fs::copy(from, &to).with_context(|| format!("cannot copy {} to {}", from.display(), to.display()))?;
+            bins.insert((*name).to_string(), record::file_sha256(&to)?);
+        }
+        materialise_plugin(dir, &staged.join("plugin"))?;
+        Ok(bins)
+    })();
+    let bins = match copied {
+        Ok(b) => b,
+        Err(e) => {
+            drop_staged();
+            return Err(e.context("--rebin: the run is unchanged"));
+        }
+    };
+
+    // Swap them in, xtask first; then the record.
+    let mut pairs: Vec<(PathBuf, PathBuf)> = record::BINS
+        .iter()
+        .map(|name| (staged.join("bin").join(format!("{name}{exe}")), record::bin(dir, name)))
+        .collect();
+    pairs.push((staged.join("plugin"), dir.join("plugin")));
+    let moved = match swap_in(&pairs, &aside) {
+        Ok(m) => m,
+        Err(e) => {
+            drop_staged();
+            return Err(e.context("--rebin"));
+        }
+    };
+    let mut next = rec.clone();
+    if next.binaries.is_empty() {
+        next.binaries.push(record::BinariesRecord {
+            n: 1,
+            at: next.invocation.first().and_then(|i| i.started),
+            from_invocation: 1,
+            commit: next.commit.clone(),
+            dirty: next.dirty,
+            bins: next.bins.clone(),
+        });
+    }
+    let entry = record::BinariesRecord {
+        n: u32::try_from(next.binaries.len() + 1).unwrap_or(u32::MAX),
+        at: Some(Utc::now()),
+        from_invocation: u32::try_from(next.invocation.len() + 1).unwrap_or(u32::MAX),
+        commit: built_from.0,
+        dirty: built_from.1,
+        bins: bins.clone(),
+    };
+    next.binaries.push(entry.clone());
+    next.bins = bins;
+    if let Err(e) = next.save(dir) {
+        let state = restore(&moved).map_or_else(|r| unrestored(&r), |()| UNCHANGED.to_string());
+        drop_staged();
+        return Err(e.context(format!("--rebin: cannot save run.toml; {state}")));
+    }
+    sweep(false);
+    *rec = next;
+    let short = |name: &str| entry.bins.get(name).map_or("?", |s| &s[..s.len().min(8)]).to_string();
+    record::progress(
+        dir,
+        &format!(
+            "rebin: bin/ holds build {} from {}{} (xtask {}, caster {}, caster-engine {}); invocation {} runs on it",
+            entry.n,
+            entry.commit,
+            if entry.dirty { ", with changes" } else { "" },
+            short("xtask"),
+            short("caster"),
+            short("caster-engine"),
+            entry.from_invocation
+        ),
+    );
+    Ok(entry)
+}
+
+const UNCHANGED: &str = "the run is unchanged";
+
+/// What a `--rebin` that could not move the old files back leaves.
+fn unrestored(e: &anyhow::Error) -> String {
+    format!(
+        "{e:#}: bin/ and plugin/ no longer match run.toml, and the next invocation refuses to start until a \
+         `--rebin` goes through"
+    )
+}
+
+/// A file or dir of the run that [`swap_in`] replaced, and where its old one went (none when it had none).
+#[derive(Debug)]
+struct Moved {
+    at: PathBuf,
+    old: Option<PathBuf>,
+}
+
+/// Moves each `(new, target)` pair in, the old target moved aside into `aside` first: Windows renames a running
+/// exe (the last invocation's watchdog runs `bin/xtask` for a few seconds after it ends) but neither replaces
+/// nor deletes it. On a failure it moves back what it moved, and its error says whether the run is unchanged.
+fn swap_in(pairs: &[(PathBuf, PathBuf)], aside: &Path) -> Result<Vec<Moved>> {
+    let mut moved: Vec<Moved> = Vec::new();
+    for (new, target) in pairs {
+        let step = (|| -> Result<Moved> {
+            let name = target.file_name().context("a target with no name")?;
+            let old = if std::fs::symlink_metadata(target).is_ok() {
+                std::fs::create_dir_all(aside)?;
+                let old = aside.join(name);
+                std::fs::rename(target, &old).with_context(|| format!("cannot move {} aside", target.display()))?;
+                Some(old)
+            } else {
+                None
+            };
+            if let Err(e) = std::fs::rename(new, target) {
+                let back = old.as_ref().map_or(Ok(()), |o| std::fs::rename(o, target));
+                let e = anyhow::Error::from(e).context(format!("cannot move the new {} in", target.display()));
+                return Err(match back {
+                    Ok(()) => e,
+                    Err(b) => e.context(format!("and cannot move the old one back ({b})")),
+                });
+            }
+            Ok(Moved {
+                at: target.clone(),
+                old,
+            })
+        })();
+        match step {
+            Ok(m) => moved.push(m),
+            Err(e) => {
+                let state = restore(&moved).map_or_else(|r| unrestored(&r), |()| UNCHANGED.to_string());
+                return Err(e.context(state));
+            }
+        }
+    }
+    Ok(moved)
+}
+
+/// Moves back what [`swap_in`] moved, last first.
+fn restore(moved: &[Moved]) -> Result<()> {
+    let mut failed = Vec::new();
+    for m in moved.iter().rev() {
+        let back = (|| -> std::io::Result<()> {
+            match std::fs::symlink_metadata(&m.at) {
+                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&m.at)?,
+                Ok(_) => std::fs::remove_file(&m.at)?,
+                Err(_) => {}
+            }
+            match &m.old {
+                Some(old) => std::fs::rename(old, &m.at),
+                None => Ok(()),
+            }
+        })();
+        if let Err(e) = back {
+            failed.push(format!("{} ({e})", m.at.display()));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        bail!("cannot move back {}", failed.join(", "))
+    }
 }
 
 /// Runs the copied xtask with `--resume <stamp>` and this invocation's caps, and exits with its code.
@@ -644,27 +976,10 @@ fn create_run(root: &Path, args: &RunArgs, env: &BTreeMap<String, String>) -> Re
         }
         None => None,
     };
-    let bins: Vec<(&str, PathBuf)> = record::BINS
-        .iter()
-        .map(|name| {
-            let path = if *name == "xtask" {
-                std::env::current_exe().context("cannot locate the xtask binary")
-            } else {
-                crate::util::workspace_bin(root, name)
-                    .with_context(|| format!("{name} is not built: run `cargo build --workspace --bins --locked`"))
-            };
-            path.map(|p| (*name, p))
-        })
-        .collect::<Result<_>>()?;
+    let bins = source_bins(root)?;
     if script.is_some() {
         let engine = &bins.iter().find(|(n, _)| *n == "caster-engine").expect("listed").1;
-        if !is_fake_engine(engine) {
-            bail!(
-                "--scripted needs a `fake-agents` engine, and {} is not one: build it with `cargo build -p \
-                 caster-engine --features fake-agents --locked` (or `cargo test -p caster-engine --no-run --locked`)",
-                engine.display()
-            );
-        }
+        check_engine_fits(engine, true)?;
     }
     let parent = root.join("build").join("acceptance");
     std::fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
@@ -687,6 +1002,39 @@ fn create_run(root: &Path, args: &RunArgs, env: &BTreeMap<String, String>) -> Re
         let _ = std::fs::remove_dir_all(&dir);
     }
     made.map(|()| stamp)
+}
+
+/// The invoking build's binaries, which a run copies into its `bin/`: this xtask, and `caster` and
+/// `caster-engine` beside it (else in the root's target dir).
+fn source_bins(root: &Path) -> Result<Vec<(&'static str, PathBuf)>> {
+    record::BINS
+        .iter()
+        .map(|name| {
+            let path = if *name == "xtask" {
+                std::env::current_exe().context("cannot locate the xtask binary")
+            } else {
+                crate::util::workspace_bin(root, name)
+                    .with_context(|| format!("{name} is not built: run `cargo build --workspace --bins --locked`"))
+            };
+            path.map(|p| (*name, p))
+        })
+        .collect()
+}
+
+/// Writes the plugin into `into`, materialised against the run's copied `caster` (`<dir>/bin/caster`).
+fn materialise_plugin(dir: &Path, into: &Path) -> Result<()> {
+    let files = caster_adopt::materialise(&record::bin(dir, "caster")).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    for (rel, bytes) in files {
+        let Some(rel) = rel.strip_prefix("plugin/") else {
+            continue;
+        };
+        let path = rel.split('/').fold(into.to_path_buf(), |p, s| p.join(s));
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, bytes).with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn fill_run(
@@ -748,18 +1096,7 @@ fn fill_run(
     config.insert("claude".into(), toml::Value::Table(claude));
     std::fs::write(dir.join("config.toml"), toml::to_string(&config)?)?;
     // The plugin, materialised against the copied caster.
-    let files = caster_adopt::materialise(&record::bin(dir, "caster")).map_err(|e| anyhow::anyhow!("{}", e.message))?;
-    let plugin = dir.join("plugin");
-    for (rel, bytes) in files {
-        let Some(rel) = rel.strip_prefix("plugin/") else {
-            continue;
-        };
-        let path = rel.split('/').fold(plugin.clone(), |p, s| p.join(s));
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, bytes).with_context(|| format!("cannot write {}", path.display()))?;
-    }
+    materialise_plugin(dir, &dir.join("plugin"))?;
     if let Some(text) = script {
         std::fs::write(dir.join("agents.json"), text)?;
     }
@@ -846,9 +1183,7 @@ impl Harness {
         guards(Path::new(&rec.root), env)?;
         record::install_redactor(&dir);
         // One invocation at a time: another one that beat within the watchdog's window still runs.
-        if let Some(Heartbeat::Beat(n, at)) = record::read_heartbeat(&dir)
-            && (Utc::now() - at).num_seconds() < i64::try_from(WATCHDOG_STALE_SECS).unwrap_or(i64::MAX)
-        {
+        if let Some((n, at)) = live_invocation(&dir) {
             bail!(
                 "invocation {n} of this run beat at {}: wait for it to end, or `xtask acceptance stop {}`",
                 at.to_rfc3339(),

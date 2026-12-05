@@ -1,10 +1,11 @@
 //! The record of an acceptance run (docs/design/acceptance.md §1, §4): `build/acceptance/<stamp>/` of the
 //! worktree that runs it. `run.toml` is the run: its nonce, its project and origin, the hashes of its copied
-//! binaries, every invocation with its caps and stop reason, every stage with its checks, every owner act with its
-//! card, and the canaries. `progress.log` is what the agent reads while the run goes on; `report.toml` is written
-//! from both and from the project's ledger. Beside them: `bin/` (the copied binaries), `plugin/` (the materialised
-//! plugin), `config.toml` (the run's user config), `ops/` (its ops root), `origin.git` (the project's bare origin),
-//! `agents.json` (a scripted run's script), `heartbeat` and `watchdog.log`.
+//! binaries (each build's, once `--rebin` copied another), every invocation with its caps and stop reason, every
+//! stage with its checks, every owner act with its card, and the canaries. `progress.log` is what the agent reads
+//! while the run goes on; `report.toml` is written from both and from the project's ledger. Beside them: `bin/`
+//! (the copied binaries), `plugin/` (the materialised plugin), `config.toml` (the run's user config), `ops/` (its
+//! ops root), `origin.git` (the project's bare origin), `agents.json` (a scripted run's script), `heartbeat` and
+//! `watchdog.log`.
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -131,6 +132,23 @@ pub struct Fact {
     pub evidence: String,
 }
 
+/// A build the run's `bin/` held (acceptance §1): the one the run was made with, then each `--rebin`'s.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BinariesRecord {
+    /// 1 for the build the run was made with.
+    pub n: u32,
+    /// When `bin/` took it: the run's first invocation for the first build, the `--rebin` for the others.
+    pub at: Option<DateTime<Utc>>,
+    /// The first invocation that ran on it.
+    pub from_invocation: u32,
+    /// HEAD of the worktree it was built from, and whether that had changes.
+    pub commit: String,
+    pub dirty: bool,
+    /// SHA-256 of each copied binary.
+    pub bins: BTreeMap<String, String>,
+}
+
 /// `run.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -155,8 +173,11 @@ pub struct Record {
     pub held_by_harness: bool,
     /// `CLAUDE_CODE_ENTRYPOINT` of the harness's environment, the one environment value the report holds.
     pub entrypoint: String,
-    /// SHA-256 of each copied binary.
+    /// SHA-256 of each copied binary: the build `bin/` holds now, which every invocation checks.
     pub bins: BTreeMap<String, String>,
+    /// Every build `bin/` held, oldest first; empty until the first `--rebin`, which records the run's first build
+    /// beside its own.
+    pub binaries: Vec<BinariesRecord>,
     pub facts: BTreeMap<String, Fact>,
     pub invocation: Vec<Invocation>,
     pub stage: Vec<StageRecord>,
@@ -203,6 +224,15 @@ impl Record {
 
     pub fn project_dir(&self) -> PathBuf {
         PathBuf::from(&self.project)
+    }
+
+    /// The `n` of the build invocation `inv` ran on, once a `--rebin` recorded the builds.
+    pub fn build_of(&self, inv: u32) -> Option<u32> {
+        self.binaries
+            .iter()
+            .rev()
+            .find(|b| b.from_invocation <= inv)
+            .map(|b| b.n)
     }
 }
 

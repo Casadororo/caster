@@ -1,14 +1,15 @@
 //! `report.toml` (docs/design/acceptance.md §4): the run (commit, binary hashes, stop reason, steps, turns, cost,
-//! time), each stage with its status and its checks' evidence, every owner act with its card, the ledger's owner
-//! acts, the facts in `xtask real`'s shape, and the canaries. It is written from `run.toml`, the step records and
-//! the project's ledger, so `acceptance report <stamp>` writes it again at any time.
+//! time), each build `bin/` held once a `--rebin` copied another, each stage with its status, its build and its
+//! checks' evidence, every owner act with its card, the ledger's owner acts, the facts in `xtask real`'s shape,
+//! and the canaries. It is written from `run.toml`, the step records and the project's ledger, so `acceptance
+//! report <stamp>` writes it again at any time.
 //!
 //! The text passes caster's secret redactor (the one `caster::context_in` installs for op errors). No environment
 //! value is in it but `CLAUDE_CODE_ENTRYPOINT`, and no prompt or transcript: a step's stream is read for its
 //! `num_turns` only.
 
 use super::owner::{OWNER_USER, Owner};
-use super::record::{self, ActRecord, CanaryRecord, Check, Fact, Invocation, REPORT_FILE, Record};
+use super::record::{self, ActRecord, BinariesRecord, CanaryRecord, Check, Fact, Invocation, REPORT_FILE, Record};
 use super::{STAGES, STEP_LIMIT, usage};
 use anyhow::{Context, Result};
 use caster_contracts::engine::{EngineStatus, StepRecord};
@@ -52,6 +53,9 @@ struct StagePart {
     why: String,
     waits_for: Vec<String>,
     invocation: u32,
+    /// The `n` of the build its invocation ran on, once a `--rebin` recorded the builds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<String>,
     check: Vec<Check>,
@@ -87,6 +91,9 @@ struct FactPart {
 #[derive(Debug, Clone, Default, Serialize)]
 struct Report {
     run: RunPart,
+    /// Every build `bin/` held, with the first invocation that ran on it; empty when the run never took another.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    binaries: Vec<BinariesRecord>,
     invocation: Vec<Invocation>,
     stage: Vec<StagePart>,
     act: Vec<ActRecord>,
@@ -233,6 +240,7 @@ pub fn render(rec: &Record, owner: Option<&Owner>) -> Result<String> {
             .map(|(ts, act, user, reason)| LedgerAct { ts, act, user, reason })
             .collect();
     }
+    r.binaries = rec.binaries.clone();
     r.invocation = rec.invocation.clone();
     let mut ids: Vec<String> = rec.stages.clone();
     for s in &rec.stage {
@@ -249,6 +257,7 @@ pub fn render(rec: &Record, owner: Option<&Owner>) -> Result<String> {
             status: done.map_or_else(|| "not-run".to_string(), |s| s.status.clone()),
             why: done.map(|s| s.why.clone()).unwrap_or_default(),
             invocation: done.map_or(0, |s| s.invocation),
+            build: done.and_then(|s| rec.build_of(s.invocation)),
             at: done.and_then(|s| s.at).map(|t| t.to_rfc3339()),
             check: done.map(|s| s.check.clone()).unwrap_or_default(),
             id,

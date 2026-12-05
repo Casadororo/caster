@@ -11,6 +11,9 @@ to end on a new project the harness makes; the owner does no step.
 - `plan`: prints the stages, the caps and the cut items each stage waits for; starts nothing.
 - `run --go [--stages 0-4] [--hours 3] [--max-steps 60] [--budget-usd 30] [--resume <stamp>]`; `--scripted <file>`
   runs the stages against an engine built with `fake-agents`, at no quota, before a real run.
+- `run --go --resume <stamp> --rebin` (A7) copies the invoking build's binaries and plugin into the run again, so a
+  fix reaches a resumed run; refused while its engine or another invocation runs, or for a `fake-agents` engine on a
+  real run. The record and the report keep every build's hashes and name the build each stage ran on.
 - `stop <stamp>` holds the project and stops its engine; `report <stamp>` writes the report again from the ledger.
 - `script [--out <file>]` writes the agents script of a scripted pass of stages 0 to 4: every agent step the
   scenario causes, played by the `fake-agents` engine (questions asked and structured outputs applied as a `claude

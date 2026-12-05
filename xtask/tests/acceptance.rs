@@ -8,8 +8,9 @@
 //! `cargo test --workspace` and `cargo test -p caster-engine` build the engine with `fake-agents` (its own
 //! dev-dependency turns the feature on); `cargo build --workspace --bins` builds it without. With a plain engine
 //! beside xtask, the test checks that `--scripted` refuses it and leaves no record; with a fake one, it runs the
-//! whole path: a first invocation stopped at its deadline before the stage, a `--resume` that passes it, `stop`,
-//! `report`, and the watchdog acting on a stale heartbeat.
+//! whole path: a first invocation stopped at its deadline before the stage, a `--resume` that passes it, a
+//! `--resume --rebin` refused under a fresh heartbeat and then recorded as a second build, `stop`, `report`, and
+//! the watchdog acting on a stale heartbeat.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -142,6 +143,26 @@ fn acceptance_harness_refuses_markers_projects_and_a_run_without_go() {
         assert_eq!(out.status.code(), Some(2), "{k}: {}", text(&out));
         assert!(String::from_utf8_lossy(&out.stderr).contains(k), "{}", text(&out));
     }
+    // --rebin copies a build into a run to resume, and only into one.
+    let out = w.xtask(
+        &[
+            "acceptance",
+            "run",
+            "--go",
+            "--rebin",
+            "--stages",
+            "smoke",
+            "--root",
+            &root,
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--resume"),
+        "{}",
+        text(&out)
+    );
     // A worktree inside a caster project.
     std::fs::write(w.base.join("caster.toml"), "schema = 1\n").unwrap();
     let out = w.xtask(
@@ -259,13 +280,57 @@ fn acceptance_harness_runs_the_smoke_stage_scripted_end_to_end() {
         !ops_dir.join("engine").join("engine.lock").exists(),
         "the engine stopped"
     );
-    wait_for("the watchdogs end", 20, || {
+    let watchdogs_ended = || {
         std::fs::read_to_string(dir.join("watchdog.log"))
             .unwrap_or_default()
             .matches("ended; done")
             .count()
-            >= 2
-    });
+    };
+    wait_for("the watchdogs end", 20, || watchdogs_ended() >= 2);
+
+    // `--rebin` copies this build into the run again: refused while a heartbeat is fresh, then recorded as a
+    // second build beside the first, and the resume goes on from the new copy (its stage passed already).
+    let before = toml_of(&dir.join("run.toml"));
+    std::fs::write(
+        dir.join("heartbeat"),
+        format!("3 {}\n", chrono::Utc::now().to_rfc3339()),
+    )
+    .unwrap();
+    let refused = run(&["--resume", &stamp, "--rebin"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("fresh heartbeat"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(
+        toml_of(&dir.join("run.toml")),
+        before,
+        "a refused --rebin changes nothing"
+    );
+    std::fs::write(dir.join("heartbeat"), "2 done\n").unwrap();
+    let rebinned = run(&["--resume", &stamp, "--rebin"]);
+    assert_eq!(rebinned.status.code(), Some(0), "{}", text(&rebinned));
+    let rec = toml_of(&dir.join("run.toml"));
+    let builds = rec["binaries"].as_array().unwrap();
+    assert_eq!(builds.len(), 2, "{rec:#?}");
+    assert_eq!(builds[0]["n"].as_integer(), Some(1));
+    assert_eq!(builds[0]["from_invocation"].as_integer(), Some(1));
+    assert_eq!(builds[0]["bins"], before["bins"], "the first build is kept");
+    assert_eq!(builds[1]["n"].as_integer(), Some(2));
+    assert_eq!(builds[1]["from_invocation"].as_integer(), Some(3));
+    assert_eq!(rec["bins"], builds[1]["bins"], "the run checks the new build");
+    let report = toml_of(&dir.join("report.toml"));
+    assert_eq!(report["run"]["stop"].as_str(), Some("done"), "{report:#?}");
+    assert_eq!(report["run"]["invocations"].as_integer(), Some(3));
+    assert_eq!(report["binaries"].as_array().map(Vec::len), Some(2));
+    let stage = &report["stage"].as_array().unwrap()[0];
+    assert_eq!(
+        stage["build"].as_integer(),
+        Some(1),
+        "the stage passed on the first build: {stage:#?}"
+    );
+    wait_for("the third watchdog ends", 20, || watchdogs_ended() >= 3);
 
     // `stop` holds the project and stops the engine; `report` writes the report again.
     let stop = w.xtask(&["acceptance", "stop", &stamp, "--root", &root], &[]);
