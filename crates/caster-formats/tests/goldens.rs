@@ -1,7 +1,7 @@
 //! Goldens: one snapshot per format, rendered from the fixtures in `fixtures/formats/`.
 
 use caster_contracts::config::{BriefSection, ReviewSection};
-use caster_contracts::flow::{PlannedSlice, ReviewPacket};
+use caster_contracts::flow::{PacketAffected, PacketRubricItem, PlannedSlice, ReviewPacket};
 use caster_contracts::locale::Locale;
 use caster_contracts::owner::{DecisionEntry, NewQuestion, QuestionOption, StatusEntry};
 use caster_formats::brief::{self, LintCtx};
@@ -94,6 +94,43 @@ fn golden_review_packet_prompt() {
         "An empty file gives the defaults.".into(),
     ];
     p.report = Some(report::parse_lane_report(REPORT, 10).unwrap());
+    insta::assert_snapshot!(review::packet_prompt(&p));
+}
+
+/// The proof part of a packet prompt (docs/design/specialists.md §5.3, §7.4, §7.8): the rubric, the evidence and the
+/// affected items, in that order after the claims, every lane-written text quoted as data (a newline and a bidi
+/// control shown as `?`).
+#[test]
+fn golden_review_packet_prompt_with_proof() {
+    use caster_contracts::review::Severity;
+    let mut p = ReviewPacket::default();
+    p.id = "DOC1-S1".into();
+    p.sha = "9c1e2d4".into();
+    p.base = "main".into();
+    p.lenses = vec!["look".into(), "correctness".into()];
+    p.claims = vec!["The guide renders.".into()];
+    let mut r = PacketRubricItem::default();
+    r.id = "alpha.edge".into();
+    r.specialist = "alpha".into();
+    r.question = "Is the edge\nvisible \u{202e}at 1\u{3164}px?".into();
+    r.golden = "specialists/alpha/proof/golden/g.png".into();
+    let mut r2 = PacketRubricItem::default();
+    r2.id = "alpha.tone".into();
+    r2.specialist = "alpha".into();
+    r2.question = "Does the tone read \"calm\"?".into();
+    r2.severity = Severity::Nice;
+    p.rubric = vec![r, r2];
+    let mut files = std::collections::BTreeMap::new();
+    files.insert("specialists/alpha/proof/golden/g.png".to_string(), "1".repeat(64));
+    files.insert("alpha.style@scene=a/manifest.json".to_string(), "2".repeat(64));
+    files.insert("alpha.style@scene=a/shot.png".to_string(), "3".repeat(64));
+    files.insert("alpha.style@scene=a/result.json".to_string(), "4".repeat(64));
+    (p.evidence, _) = review::packet_evidence(&files);
+    p.evidence_unlisted = 2;
+    let mut a = PacketAffected::default();
+    a.item = "beta.budget".into();
+    a.specialist = "beta".into();
+    p.affected = vec![a];
     insta::assert_snapshot!(review::packet_prompt(&p));
 }
 

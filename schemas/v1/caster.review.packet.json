@@ -71,6 +71,37 @@
       ],
       "default": null
     },
+    "rubric": {
+      "description": "The rubric questions the reviewer answers from the evidence (docs/design/specialists.md §7.8): every item of\n`specialists/<id>/proof/rubric.toml` as the integration head has it, for the slice's specialist and each\nspecialist whose exam item its proof runs, so a lane's rubric rewrite is reviewed under the old one.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PacketRubricItem"
+      },
+      "default": []
+    },
+    "evidence": {
+      "description": "The files of the reviewer's evidence copy the packet names (§7.4): the engine's review step passes its staged\ncopy; empty for a packet built outside the engine.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PacketEvidence"
+      },
+      "default": []
+    },
+    "evidence_unlisted": {
+      "description": "How many more files the copy holds, each named, with its SHA-256, only by its run's `manifest.json`.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "affected": {
+      "description": "The selected proof items whose `affected_by` the slice's diff touches, whoever owns them (§5.3).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PacketAffected"
+      },
+      "default": []
+    },
     "warnings": {
       "description": "Coded warnings (`W_BRIEF_AFTER: ...`), passed to the envelope.",
       "type": "array",
@@ -80,7 +111,7 @@
       "default": []
     },
     "prompt": {
-      "description": "The exact prompt the reviewer must be launched with.",
+      "description": "The exact prompt the reviewer must be launched with. Every field above that the reviewer reads is in it.",
       "type": "string",
       "default": ""
     },
@@ -103,6 +134,10 @@
     "brief_after_sha",
     "claims",
     "report",
+    "rubric",
+    "evidence",
+    "evidence_unlisted",
+    "affected",
     "warnings",
     "prompt",
     "prompt_sha256"
@@ -181,6 +216,99 @@
           "type": "string",
           "const": "no"
         }
+      ]
+    },
+    "PacketRubricItem": {
+      "description": "One rubric question of a review packet (docs/design/specialists.md §7.6, §7.8).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The item's `id` as the rubric writes it (`<specialist>.<name>`).",
+          "type": "string",
+          "default": ""
+        },
+        "specialist": {
+          "description": "The specialist whose rubric holds it.",
+          "type": "string",
+          "default": ""
+        },
+        "question": {
+          "description": "The binary question, text a charter lane wrote: the prompt quotes it as data.",
+          "type": "string",
+          "default": ""
+        },
+        "severity": {
+          "description": "What a `no` weighs. An item that names no severity weighs MUST.",
+          "$ref": "#/$defs/Severity",
+          "default": "MUST"
+        },
+        "golden": {
+          "description": "The golden it is asked against, by its repository path (`specialists/<id>/proof/golden/g2.png`); empty for\nnone.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "id",
+        "specialist",
+        "question",
+        "severity",
+        "golden"
+      ]
+    },
+    "Severity": {
+      "description": "How much a finding matters.",
+      "type": "string",
+      "enum": [
+        "MUST",
+        "SHOULD",
+        "NICE"
+      ]
+    },
+    "PacketEvidence": {
+      "description": "One file of the reviewer's evidence copy a review packet names (docs/design/specialists.md §7.4, fact F-IMG).",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Its path in the copy, `/`-separated: `<run>/<file>` for a proof run's (its `manifest.json` included),\n`specialists/<id>/proof/<golden>` for a rubric's golden.",
+          "type": "string",
+          "default": ""
+        },
+        "sha256": {
+          "description": "Its SHA-256 as the engine staged it, lowercase hex.",
+          "type": "string",
+          "default": ""
+        },
+        "view": {
+          "description": "One of the at most 12 images the reviewer may open as images.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "view"
+      ]
+    },
+    "PacketAffected": {
+      "description": "A proof item a slice's diff affects (docs/design/specialists.md §5.3).",
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "The item, `<specialist>.<name>`.",
+          "type": "string",
+          "default": ""
+        },
+        "specialist": {
+          "description": "The specialist whose exam names it.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "item",
+        "specialist"
       ]
     }
   }

@@ -696,6 +696,12 @@ pub struct ReviewPacketInput {
     pub id: String,
     #[arg(long, value_name = "SHA")]
     pub sha: Option<String>,
+    /// The engine's review step whose staged evidence copy the packet names (its listing
+    /// `@ops/engine/steps/<step>.evidence.json`, docs/design/specialists.md §7.4). Only the engine's review step
+    /// passes one: not on the command line, nor in the schema.
+    #[arg(skip)]
+    #[schemars(skip)]
+    pub evidence_step: Option<String>,
 }
 
 /// `review record <ID>`.

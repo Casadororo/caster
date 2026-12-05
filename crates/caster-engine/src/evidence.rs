@@ -32,7 +32,6 @@ use caster_contracts::{CasterError, ErrorCode};
 use caster_io::fsx;
 use caster_io::gitx::Git;
 use caster_op::{Ctx, ProjectHandle};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
@@ -41,34 +40,9 @@ use std::path::{Path, PathBuf};
 /// The directory of the reviewers' copies under `[engine] worktrees`.
 pub const STAGE_DIR: &str = ".evidence";
 
-/// A review step's listing file beside its record: `steps/<step>.evidence.json`.
-const LISTING_SUFFIX: &str = "evidence.json";
-
-/// A review step's staged copy (`steps/<step>.evidence.json`): where it is and every file it holds.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Staged {
-    /// `[engine] worktrees`, absolute: no link may lie below it on the way to the copy.
-    pub root: String,
-    /// The copy, `<root>/.evidence/<nonce>`.
-    pub dir: String,
-    /// The proof step whose receipt the copy holds the evidence of.
-    pub receipt: String,
-    /// The lane head that receipt measured, a full SHA: the review packet's commit must be it.
-    pub lane_head: String,
-    /// Every file of the copy, by its `/`-separated path.
-    pub files: BTreeMap<String, StagedFile>,
-}
-
-/// One file of a copy as it was staged: its SHA-256 and its last write time, which a write changes even when the
-/// bytes are put back.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StagedFile {
-    pub sha256: String,
-    /// Nanoseconds since the Unix epoch; 0 when the file system gives none.
-    pub modified_ns: u64,
-}
+/// The listing of a copy, `steps/<step>.evidence.json`: one type for the engine, which writes and checks it, and
+/// the review packet, which names the copy's files from it.
+pub use caster_io::staged::{Staged, StagedFile, listing_path, read_listing};
 
 /// A file's last write time, in nanoseconds since the Unix epoch; 0 when it cannot be read.
 fn modified_ns(m: &fs::Metadata) -> u64 {
@@ -76,18 +50,6 @@ fn modified_ns(m: &fs::Metadata) -> u64 {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
-}
-
-/// The listing of review step `step`'s copy.
-pub fn listing_path(ops: &Path, step: &str) -> PathBuf {
-    caster_state::engine::steps_dir(ops).join(format!("{step}.{LISTING_SUFFIX}"))
-}
-
-/// The listing of review step `step`'s copy, when it has one that reads.
-pub fn read_listing(ops: &Path, step: &str) -> Option<Staged> {
-    fs::read(listing_path(ops, step))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
 }
 
 fn slash(p: &Path) -> String {

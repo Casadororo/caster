@@ -268,12 +268,34 @@ impl<'a> Repo<'a> {
             .find(|s| s.id == id.raw)
     }
 
-    /// The lenses a slice is reviewed with: its own (`[[slice]] lenses`), else `[review] lenses`.
-    pub fn lenses(&self, id: &SliceId) -> Vec<String> {
-        self.planned(id)
-            .map(|s| s.lenses)
-            .filter(|l| !l.is_empty())
-            .unwrap_or_else(|| self.cfg.review.lenses.clone())
+    /// The lenses a slice is reviewed with (docs/design/specialists.md §3.5, §5.3): under `trusted` (the config the
+    /// merge's proof gate reads, committed at the integration head), its specialist's `lenses` (`specialist_of`), the
+    /// Head's, those of each specialist of `affected` (whose items its diff affects), then its plan entry's
+    /// (`[[slice]] lenses`), each once (case ignored), in that order; `[review] lenses` when all of them are empty. A
+    /// plan entry adds lenses and never takes one away; a project without specialists reviews a slice with its plan
+    /// entry's lenses, else `[review] lenses`, as before.
+    pub fn lenses(&self, trusted: &ProjectConfig, id: &SliceId, affected: &[String]) -> Vec<String> {
+        let section = |s: &str| trusted.specialists.get(s).map(|s| s.lenses.clone()).unwrap_or_default();
+        let mut out: Vec<String> = Vec::new();
+        let mut add = |lenses: Vec<String>| {
+            for l in lenses.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+                if !out.iter().any(|o| o.eq_ignore_ascii_case(l)) {
+                    out.push(l.to_string());
+                }
+            }
+        };
+        if let Some(own) = caster_core::config::specialist_of(trusted, &id.raw) {
+            add(section(own));
+        }
+        add(section(caster_core::owner::HEAD));
+        for s in affected {
+            add(section(s));
+        }
+        add(self.planned(id).map(|s| s.lenses).unwrap_or_default());
+        if out.is_empty() {
+            out = self.cfg.review.lenses.clone();
+        }
+        out
     }
 
     /// The brief's path for a slice, repository-relative.

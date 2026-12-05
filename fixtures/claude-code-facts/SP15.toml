@@ -1,0 +1,19 @@
+# Claude Code facts behind the reviewer's evidence (docs/design/specialists.md §7.4, §13), recorded by SP15.b on
+# 2026-12-05. Both are `live`: they need a reviewer step that reads images from its evidence copy, which builders may
+# not start. Each ships with its fallback active, and this file is merged into fixtures/claude-code-facts.toml.
+
+[F-PNG]
+fact = "the Read tool of a `claude -p` reviewer step returns a PNG file of its evidence copy (outside its working directory) as an image the model sees, and the other image formats the packet opens (JPEG, GIF, WebP) the same way"
+method = "live"
+status = "unverified"
+checked = "2026-12-05"
+evidence = "Needs a review step of a slice with a receipt whose evidence holds images, its stream read for the Read tool's result, and a question the model can answer only from the image. Not run: builders start no real session."
+fallback = "active: instruments write contact sheets and 1:1 crops of at most 1,000 px (specialists §7.4); the packet names every file with its SHA-256 and marks as openable only `.png`, `.jpg`, `.jpeg`, `.gif` and `.webp` files (caster_formats::review::is_image); a rubric question the reviewer cannot answer from what it opened goes to `also` with what is missing, and the per-item `cant_tell` verdict (SP15.c) takes it to the owner."
+
+[F-IMG]
+fact = "a reviewer step can open at least 12 images in one review, and 1-px lines in a 2,576x1,449 PNG survive the image the model sees"
+method = "live"
+status = "unverified"
+checked = "2026-12-05"
+evidence = "Needs a review step given 12 images of known content (one a 2,576x1,449 PNG with 1-px lines) and asked what each shows. Not run: builders start no real session."
+fallback = "active: the review packet lets the reviewer open at most 12 images (caster_formats::review::PACKET_IMAGES): the rubric's goldens first, then the runs' images in item order; a run's image past the twelfth is named only by its run's `manifest.json`, whose path and SHA-256 the packet carries, and other run files past 48 the same way. Image rubric questions the reviewer cannot answer go to the owner."

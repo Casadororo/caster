@@ -1387,6 +1387,24 @@ the table in `caster proof show`.
 - `packet` (`crates/caster-merge/src/review.rs:250`) fills `rubric`, `evidence` and `affected`; `packet_prompt`
   (`crates/caster-formats/src/review.rs:239`) prints them deterministically (R-REV-03). `Repo::lenses`
   (`crates/caster-merge/src/repo.rs:271`) returns the specialist's lenses, the Head's and the plan entry's.
+  As built (SP15.b): the packet reads the selection the merge's proof gate makes at the integration head
+  (`caster_merge::proof::selection`, under the config committed there, as the gate reads it). `affected` is each
+  selected item with `Reason::Affected` and its specialist; `rubric` is every item of the rubric of the slice's
+  specialist and of each specialist with a selected run, sorted by specialist, read there (a regular file of at most
+  256 KiB that parses, else `EXAM_INVALID`; none when absent; an item with no severity weighs MUST; its golden by
+  repository path). `evidence` comes from the engine's review step only: it passes its step ID
+  (`ReviewPacketInput.evidence_step`, on no command line and in no schema), and the packet reads that step's listing
+  (`caster_io::staged`, the one the engine re-hashes the copy against), refusing with `TXN_CONFLICT` a missing
+  listing, one of another lane head, or a path or hash the engine never writes. It names every golden and every run's
+  `manifest.json`, lets the reviewer open at most 12 images (goldens first, then runs in name order, which is item
+  order) and names other run files up to 48 (`caster_formats::review::packet_evidence`); the rest are counted in
+  `evidence_unlisted`, each named by its manifest's line. The prompt prints the rubric, the evidence and the affected
+  items after the claims, each lane-written text a JSON string, never cut, with invisible, control and filler
+  characters shown as `?`; the engine still appends where the copy is (`evidence_note`), text of its own. The lenses
+  are the slice's specialist's, the Head's, those of the affected items' specialists (§5.3) and the plan entry's, each
+  once, case ignored; `[review] lenses` when all are empty. `review record` accepts those, recomputed for the reviewed
+  commit, and those of the recorded packet of that commit when its prompt still hashes to it and is the prompt its own
+  fields print; a selection that cannot be made there refuses no review for a lens.
 - `launches` (`next.rs:285-333`) skips paused or held specialists and caps each at `max_parallel`. `TickView`
   (`crates/caster-state/src/lib.rs:199-201`) gains `requests_open` (cut B: `handoffs_open`). In cut B,
   `unmet_depends` reads the ledger for `audit:` and `gate:` dependencies, which `slice new` refuses today

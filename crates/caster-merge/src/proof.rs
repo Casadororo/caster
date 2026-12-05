@@ -488,8 +488,9 @@ fn class_of(repo: &Repo, rev: &str, id: &str) -> Result<String, CasterError> {
 }
 
 /// The selection of slice `id`'s lane head `lane` at the integration head `head`, under `cfg` (its config) and
-/// `exams` (its exams): the inputs the engine's proof step selects from (`caster_state::proof::selection_of`).
-fn selection(
+/// `exams` (its exams): the inputs the engine's proof step selects from (`caster_state::proof::selection_of`). The
+/// review packet reads it too, for the items the diff affects and the rubrics it asks.
+pub(crate) fn selection(
     repo: &Repo,
     cfg: &ProjectConfig,
     exams: &BTreeMap<String, Exam>,

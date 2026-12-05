@@ -12,7 +12,8 @@
 //! ends, by itself too, what it left running is killed ([`headless::kill_left_tree`], specialists §7.4). The role's
 //! `timeout_min` counts the step's run time only (`ran_ms` on the step record). The engine's thread never waits
 //! more than [`SPAWN_WAIT`] for a run's pid: a pid that comes later reaches the record at a later poll. A review
-//! with an evidence copy ([`crate::evidence`]) has its place in its prompt ([`evidence_note`]).
+//! with an evidence copy ([`crate::evidence`]) has its files named in its packet (the step passes its ID as
+//! `evidence_step`) and its place in its prompt ([`evidence_note`]).
 //!
 //! **An end** is applied through ops on the engine's thread: `lane report` with a build's final message, `review
 //! record` with a review's structured output (its `id` and `sha` checked against the review packet, its
@@ -1237,7 +1238,7 @@ fn plan_entry(ctx: &Ctx, id: &str) -> Value {
 /// The prompt a brief step of slice `id` starts with ([`brief_prompt`]); the slice's skeleton is written first
 /// (`brief new`) when it has no brief yet.
 pub fn brief_step_prompt(ctx: &Ctx, id: &str) -> Result<String, CasterError> {
-    prompt_of(ctx, StepKind::Brief, id).map(|(prompt, _)| prompt)
+    prompt_of(ctx, StepKind::Brief, id, None).map(|(prompt, _)| prompt)
 }
 
 /// The prompt of a brief step: the slice's title and goal from its plan entry, each line quoted after `> ` and
@@ -1471,7 +1472,15 @@ fn prompt_for(ctx: &Ctx, task: &AgentTask) -> Result<(String, Option<String>), C
             let (review, sha) = review_of(ctx, id)?;
             Ok((fix_prompt(ctx, task, id, &sha, &review)?, Some(sha)))
         }
-        kind => prompt_of(ctx, kind, id),
+        // A review with an evidence copy builds its packet from the copy's listing (specialists §7.4): the packet
+        // names the copy's files in its hashed prompt, and the start appends where the copy is (`evidence_note`).
+        StepKind::Review => prompt_of(
+            ctx,
+            StepKind::Review,
+            id,
+            task.evidence.as_ref().map(|_| task.step.as_str()),
+        ),
+        kind => prompt_of(ctx, kind, id, None),
     }
 }
 
@@ -1500,8 +1509,14 @@ pub fn evidence_note(dir: &Path, cwd: &Path) -> String {
 }
 
 /// What a brief, build or review step starts with: its prompt, and for a review the review packet's commit, which the
-/// step pins.
-fn prompt_of(ctx: &Ctx, kind: StepKind, id: &str) -> Result<(String, Option<String>), CasterError> {
+/// step pins. A review step with an evidence copy passes its step ID (`evidence_step`), so the packet names the
+/// copy's files.
+fn prompt_of(
+    ctx: &Ctx,
+    kind: StepKind,
+    id: &str,
+    evidence_step: Option<&str>,
+) -> Result<(String, Option<String>), CasterError> {
     match kind {
         StepKind::Build => Ok((
             op(ctx, "lane.plan", json!({"id": id}))?["prompt"]
@@ -1511,7 +1526,11 @@ fn prompt_of(ctx: &Ctx, kind: StepKind, id: &str) -> Result<(String, Option<Stri
             None,
         )),
         StepKind::Review => {
-            let packet = op(ctx, "review.packet", json!({"id": id}))?;
+            let mut input = json!({"id": id});
+            if let Some(step) = evidence_step {
+                input["evidence_step"] = json!(step);
+            }
+            let packet = op(ctx, "review.packet", input)?;
             let sha = packet["sha"].as_str().map(str::trim).unwrap_or_default().to_string();
             if sha.is_empty() {
                 return Err(CasterError::new(

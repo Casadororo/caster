@@ -2,7 +2,7 @@
 //! (architecture §6.6, §8.2, §8.3).
 
 use crate::report::LaneReport;
-use crate::review::Finding;
+use crate::review::{Finding, Severity};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use schemars::JsonSchema;
@@ -417,12 +417,66 @@ pub struct ReviewPacket {
     pub brief_after_sha: bool,
     pub claims: Vec<String>,
     pub report: Option<LaneReport>,
+    /// The rubric questions the reviewer answers from the evidence (docs/design/specialists.md §7.8): every item of
+    /// `specialists/<id>/proof/rubric.toml` as the integration head has it, for the slice's specialist and each
+    /// specialist whose exam item its proof runs, so a lane's rubric rewrite is reviewed under the old one.
+    pub rubric: Vec<PacketRubricItem>,
+    /// The files of the reviewer's evidence copy the packet names (§7.4): the engine's review step passes its staged
+    /// copy; empty for a packet built outside the engine.
+    pub evidence: Vec<PacketEvidence>,
+    /// How many more files the copy holds, each named, with its SHA-256, only by its run's `manifest.json`.
+    pub evidence_unlisted: u32,
+    /// The selected proof items whose `affected_by` the slice's diff touches, whoever owns them (§5.3).
+    pub affected: Vec<PacketAffected>,
     /// Coded warnings (`W_BRIEF_AFTER: ...`), passed to the envelope.
     pub warnings: Vec<String>,
-    /// The exact prompt the reviewer must be launched with.
+    /// The exact prompt the reviewer must be launched with. Every field above that the reviewer reads is in it.
     pub prompt: String,
     /// SHA-256 of `prompt`, recorded in `<ops>/reviews/<key>.packet.json`.
     pub prompt_sha256: String,
+}
+
+/// One rubric question of a review packet (docs/design/specialists.md §7.6, §7.8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PacketRubricItem {
+    /// The item's `id` as the rubric writes it (`<specialist>.<name>`).
+    pub id: String,
+    /// The specialist whose rubric holds it.
+    pub specialist: String,
+    /// The binary question, text a charter lane wrote: the prompt quotes it as data.
+    pub question: String,
+    /// What a `no` weighs. An item that names no severity weighs MUST.
+    pub severity: Severity,
+    /// The golden it is asked against, by its repository path (`specialists/<id>/proof/golden/g2.png`); empty for
+    /// none.
+    pub golden: String,
+}
+
+/// One file of the reviewer's evidence copy a review packet names (docs/design/specialists.md §7.4, fact F-IMG).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PacketEvidence {
+    /// Its path in the copy, `/`-separated: `<run>/<file>` for a proof run's (its `manifest.json` included),
+    /// `specialists/<id>/proof/<golden>` for a rubric's golden.
+    pub path: String,
+    /// Its SHA-256 as the engine staged it, lowercase hex.
+    pub sha256: String,
+    /// One of the at most 12 images the reviewer may open as images.
+    pub view: bool,
+}
+
+/// A proof item a slice's diff affects (docs/design/specialists.md §5.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PacketAffected {
+    /// The item, `<specialist>.<name>`.
+    pub item: String,
+    /// The specialist whose exam names it.
+    pub specialist: String,
 }
 
 /// One slice in `merge plan`.

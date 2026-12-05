@@ -13,18 +13,22 @@
 
 use crate::lane::Lanes;
 use crate::repo::{Repo, usage};
-use caster_contracts::flow::{AcceptanceKind, ReviewPacket};
+use caster_contracts::flow::{AcceptanceKind, PacketAffected, PacketEvidence, PacketRubricItem, ReviewPacket};
+use caster_contracts::ids::SliceId;
 use caster_contracts::input::{
     ReviewCheckInput, ReviewDecideInput, ReviewPacketInput, ReviewRecordInput, ReviewShowInput,
 };
 use caster_contracts::ledger::{Event, FindingDecided, ReviewRecorded};
+use caster_contracts::proof::RubricSeverity;
 use caster_contracts::review::{
     Decision, DecisionValue, Finding, Review, ReviewCheck, ReviewCheckRow, ReviewDecideOutput, ReviewRecordOutput,
-    ReviewShow,
+    ReviewShow, Severity,
 };
 use caster_contracts::{CasterError, ErrorCode};
+use caster_core::config::specialist_of;
 use caster_core::owner::charter_opened;
-use caster_formats::{brief, review, secrets};
+use caster_core::proof::Reason;
+use caster_formats::{brief, review, rubric, secrets};
 use caster_io::fsx::sha256_hex;
 use caster_io::opsfs;
 use caster_io::text::one_line;
@@ -305,11 +309,20 @@ pub fn packet(ctx: &Ctx, input: ReviewPacketInput) -> Result<ReviewPacket, Caste
             &sha[..sha.len().min(7)]
         ));
     }
+    // What the proof asks of the review (specialists §5.3, §7.4, §7.8), all of it inside the hashed prompt.
+    if let Some(step) = input.evidence_step.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        (p.evidence, p.evidence_unlisted) = evidence_of(&repo, step, &sha)?;
+    }
+    let asks = proof_asks(&repo, &id, &head, &sha)?;
+    for specialist in &asks.rubrics {
+        p.rubric.extend(rubric_at(&repo, &head, specialist)?);
+    }
+    p.lenses = repo.lenses(&asks.cfg, &id, &owners(&asks.affected));
+    p.affected = asks.affected;
     p.sha = sha;
     p.base = base;
     p.brief_path = brief_path;
     p.brief_commit = brief_commit;
-    p.lenses = repo.lenses(&id);
     p.max_findings = repo.cfg.review.max_findings;
     p.goal = brief::parse(&brief_text)
         .ok()
@@ -326,6 +339,199 @@ pub fn packet(ctx: &Ctx, input: ReviewPacketInput) -> Result<ReviewPacket, Caste
         opsfs::write_json(&packet_path(repo.ops_dir(), &key), &p)?;
     }
     Ok(p)
+}
+
+/// What the proof of slice `id`'s commit `sha` asks of its review at the integration head `head`.
+struct ProofAsks {
+    /// The config the merge's proof gate reads: committed at the integration head (`Repo::trusted_at`), or, in a
+    /// project with neither specialists nor exams, the one the review ops always read.
+    cfg: caster_contracts::config::ProjectConfig,
+    /// The selected items whose `affected_by` the diff touches, with their specialists, in item order (§5.3).
+    affected: Vec<PacketAffected>,
+    /// The specialists whose rubric the review answers (§7.8), sorted by ID: the slice's own and each one whose exam
+    /// item its proof runs.
+    rubrics: Vec<String>,
+}
+
+/// [`ProofAsks`] for slice `id`'s commit `sha` at the integration head `head`, from the selection the merge's proof
+/// gate makes there (`crate::proof::selection` under the config committed at `head`, as `merge stage` judges: the
+/// exams there, the slice's diff, its plan entry's class and its brief's `proof:` lines). A project with no exam
+/// affects nothing and asks its own specialist's rubric only. An exam at `head` that cannot be used selects nothing
+/// here, as at the gate, which refuses every slice it guards (`EXAM_INVALID`).
+fn proof_asks(repo: &Repo, id: &SliceId, head: &str, sha: &str) -> Result<ProofAsks, CasterError> {
+    let exams = crate::proof::exams_at(&repo.git, head)?;
+    let cfg = if exams.is_empty() && repo.cfg.specialists.is_empty() {
+        repo.cfg.clone()
+    } else {
+        repo.trusted_at(head)?
+    };
+    let mut rubrics: BTreeSet<String> = specialist_of(&cfg, &id.raw).map(str::to_string).into_iter().collect();
+    let mut affected: Vec<PacketAffected> = Vec::new();
+    if !exams.is_empty() {
+        let sel = crate::proof::selection(repo, &cfg, &exams, &id.raw, head, sha)?;
+        for run in &sel.runs {
+            rubrics.insert(run.specialist.clone());
+            if run.reasons.contains(&Reason::Affected) && !affected.iter().any(|a| a.item == run.item) {
+                let mut a = PacketAffected::default();
+                a.item = run.item.clone();
+                a.specialist = run.specialist.clone();
+                affected.push(a);
+            }
+        }
+    }
+    Ok(ProofAsks {
+        cfg,
+        affected,
+        rubrics: rubrics.into_iter().collect(),
+    })
+}
+
+/// The specialists of `affected`, each once, in its order: the lenses they add (§5.3).
+fn owners(affected: &[PacketAffected]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in affected {
+        if !out.contains(&a.specialist) {
+            out.push(a.specialist.clone());
+        }
+    }
+    out
+}
+
+/// Every item of `specialist`'s rubric as the integration head `head` has it (`specialists/<id>/proof/rubric.toml`,
+/// specialists §7.8), in the file's order, so a lane's rubric rewrite is reviewed under the old one: none when there
+/// is no such file. One that is not a regular file, is over `rubric::RUBRIC_MAX_BYTES` or does not parse (only an
+/// owner's commit can leave one there: the merge's ratchet lints every rubric a slice changes) is `EXAM_INVALID`, so
+/// no review starts without the questions it owes. An item that names no severity weighs MUST.
+fn rubric_at(repo: &Repo, head: &str, specialist: &str) -> Result<Vec<PacketRubricItem>, CasterError> {
+    let path = rubric::rubric_path(specialist);
+    let Some(entry) = repo
+        .git
+        .children(head, &format!("specialists/{specialist}/proof"))?
+        .into_iter()
+        .find(|e| e.path == path)
+    else {
+        return Ok(Vec::new());
+    };
+    let invalid = |why: &str| {
+        CasterError::new(
+            ErrorCode::ExamInvalid,
+            format!(
+                "{path} at the integration head {} {why}, so no review can ask its questions; the owner fixes it on \
+                 the integration branch",
+                &head[..head.len().min(8)]
+            ),
+        )
+    };
+    if !matches!(entry.mode.as_str(), "100644" | "100755") {
+        return Err(invalid("is not a regular file"));
+    }
+    if !entry.size.is_some_and(|n| n <= rubric::RUBRIC_MAX_BYTES) {
+        return Err(invalid(&format!("is over {} bytes", rubric::RUBRIC_MAX_BYTES)));
+    }
+    let text = repo
+        .git
+        .show_file(head, &path)?
+        .ok_or_else(|| invalid("cannot be read"))?;
+    let parsed =
+        rubric::parse(&text).map_err(|e| invalid(&format!("does not parse ({})", one_line(&e.to_string(), 200))))?;
+    Ok(parsed
+        .item
+        .into_iter()
+        .map(|i| {
+            let mut r = PacketRubricItem::default();
+            r.id = i.id.trim().to_string();
+            r.specialist = specialist.to_string();
+            r.question = i.question.trim().to_string();
+            r.severity = match i.severity {
+                Some(RubricSeverity::Should) => Severity::Should,
+                Some(RubricSeverity::Nice) => Severity::Nice,
+                _ => Severity::Must,
+            };
+            let golden = i.golden.trim();
+            if !golden.is_empty() {
+                r.golden = format!("specialists/{specialist}/proof/{golden}");
+            }
+            r
+        })
+        .collect())
+}
+
+/// Whether `p` is a path of an evidence copy as the engine writes one (the rule its staging holds every manifest
+/// line to): `/`-separated parts, none empty, `.` or `..`, with no backslash, colon or control character.
+fn copy_path_ok(p: &str) -> bool {
+    !p.is_empty()
+        && !p.contains(['\\', ':'])
+        && !p.chars().any(char::is_control)
+        && p.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// The files of review step `step`'s evidence copy the packet names, and how many it leaves to their manifests
+/// (`caster_formats::review::packet_evidence`, specialists §7.4, fact F-IMG), from the listing the engine wrote when
+/// it staged the copy (`caster_io::staged`), the one it checks the copy against before the review is recorded.
+/// Refused (`TXN_CONFLICT`, the engine's code for a copy that is not what it must be) when the step has no listing
+/// that reads, when the listing holds the proof of another lane head than the reviewed commit `sha`, or when it names
+/// a path or a hash the engine does not write.
+fn evidence_of(repo: &Repo, step: &str, sha: &str) -> Result<(Vec<PacketEvidence>, u32), CasterError> {
+    let conflict = |why: String| CasterError::new(ErrorCode::TxnConflict, why);
+    let shown = one_line(step, 80);
+    let listing = Some(step)
+        .filter(|s| caster_io::staged::step_ok(s))
+        .and_then(|s| caster_io::staged::read_listing(repo.ops_dir(), s))
+        .ok_or_else(|| conflict(format!("review step {shown} has no evidence listing that reads")))?;
+    if !listing.lane_head.trim().eq_ignore_ascii_case(sha) {
+        return Err(conflict(format!(
+            "the evidence copy of review step {shown} is the proof of lane head {}, not of the reviewed commit {}",
+            one_line(&listing.lane_head, 12),
+            &sha[..sha.len().min(12)]
+        )));
+    }
+    let mut files = BTreeMap::new();
+    for (path, f) in &listing.files {
+        let hex = f.sha256.len() == 64
+            && f.sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !copy_path_ok(path) || !hex {
+            return Err(conflict(format!(
+                "the evidence listing of review step {shown} names a file or a hash the engine does not write"
+            )));
+        }
+        files.insert(path.clone(), f.sha256.clone());
+    }
+    Ok(review::packet_evidence(&files))
+}
+
+/// The lenses a review of slice `id` at `sha` may score: [`Repo::lenses`] with the items its diff affects at the
+/// integration head now, and the lenses of the packet recorded for that commit when it is whole, so an integration
+/// head that moved between the packet and the record refuses no lens the reviewer was given. A selection that cannot
+/// be made (no integration head, a git error) adds no affected specialist and the main root's config is read, as
+/// before: lenses only score a review, and a review is never refused for that.
+fn review_lenses(repo: &Repo, id: &SliceId, sha: &str) -> Vec<String> {
+    let mut lenses = match repo
+        .integration_head()
+        .and_then(|head| proof_asks(repo, id, &head, sha))
+    {
+        Ok(asks) => repo.lenses(&asks.cfg, id, &owners(&asks.affected)),
+        Err(_) => repo.lenses(&repo.cfg, id, &[]),
+    };
+    // A recorded packet counts only when it is whole: its prompt hashes to its `prompt_sha256` and is the prompt its
+    // own fields print, so its lenses are the ones the reviewer was told.
+    let stored: Option<ReviewPacket> = std::fs::read(packet_path(repo.ops_dir(), &repo.review_key(id)))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    if let Some(p) = stored.filter(|p| {
+        p.id == id.raw
+            && p.sha.eq_ignore_ascii_case(sha)
+            && sha256_hex(p.prompt.as_bytes()) == p.prompt_sha256
+            && review::packet_prompt(p) == p.prompt
+    }) {
+        for l in p.lenses {
+            if !lenses.iter().any(|x| x.eq_ignore_ascii_case(&l)) {
+                lenses.push(l);
+            }
+        }
+    }
+    lenses
 }
 
 /// The text of a review input: `--file F` (relative to the working directory) or `--stdin`.
@@ -396,12 +602,16 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
             format!("the review is for {}, not {}", one_line(&claimed, 40), id.raw),
         ));
     }
-    let problems = review::validate_lenses(&r, &repo.cfg.review, &repo.lenses(&id));
-    if !problems.is_empty() {
-        return Err(CasterError::new(
+    let invalid = |problems: Vec<String>| {
+        CasterError::new(
             ErrorCode::ReviewInvalid,
             format!("the review does not follow [review]: {}", problems.join("; ")),
-        ));
+        )
+    };
+    // Its shape first, then its lenses, which depend on the commit it reviews.
+    let problems = review::validate_lenses(&r, &repo.cfg.review, &[]);
+    if !problems.is_empty() {
+        return Err(invalid(problems));
     }
     r.sha = repo.git.rev_parse(r.sha.trim()).map_err(|_| {
         CasterError::new(
@@ -412,6 +622,10 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
             ),
         )
     })?;
+    let problems = review::validate_lenses(&r, &repo.cfg.review, &review_lenses(&repo, &id, &r.sha));
+    if !problems.is_empty() {
+        return Err(invalid(problems));
+    }
     // The engine's findings from the receipt for the reviewed commit, after the reviewer's (specialists §5.4).
     let receipts = repo.receipts()?;
     review::add_proof_findings(&mut r, receipts.of(&id.raw)).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
