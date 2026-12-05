@@ -1,0 +1,79 @@
+# Claude Code facts confirmed live by `cargo xtask real --owner-go` (xtask/src/real.rs), recorded by change A4 of the
+# agent-run acceptance (docs/design/acceptance.md §6; `ACC-` keeps it apart from build-plan slice A4). Four runs on
+# 2026-12-04 against Claude Code 2.1.337 (`claude --version`), each from this repository's worktree on Windows, in
+# print mode only: one session in the first run (build/real/20261204T233241Z), then three sessions in each of three
+# runs of the A4 probe (build/real/20261205T000444Z, 20261205T000803Z and 20261205T002108Z, UTC stamps), in a
+# throw-away repository in the system temp dir. The probe sessions: one exact Agent call of a plugin agent without
+# the Skill tool whose `skills:` names a nonce-holding skill by bare name, one of a control agent naming a missing
+# skill, and one `--agent` session of a plugin agent loaded with `--plugin-dir`; each with --max-turns 8, 180 s and
+# `--model sonnet` (the last run also with --max-budget-usd 1.00). These records supersede the builders' records of
+# the same facts (later `checked`), and are merged into fixtures/claude-code-facts.toml.
+
+[V1]
+fact = "exec-form hooks and MCP servers resolve `caster` on PATH on Windows"
+method = "live"
+status = "unverified"
+checked = "2026-12-04"
+claude_version = "2.1.337"
+evidence = "Hooks: verified in all four runs. A plugin SessionStart hook in exec form (`command` plus `args`) naming `caster-real-probe` by bare name ran from a private dir put first on the session's PATH, next to the same hook by absolute path, in a print session started from a terminal. Not probed: an MCP server's command, and a Claude Code launched from the GUI, whose PATH may differ."
+fallback = "active: `caster setup --plugin local` materialises the plugin with the absolute path of the running caster binary as the command of .mcp.json and of every hooks.json entry, so neither depends on PATH; doctor MCP001 and HK001 check that the command resolves."
+
+[V2]
+fact = "skills: in plugin agents takes bare names (or needs the caster: prefix)"
+method = "live"
+status = "verified"
+checked = "2026-12-04"
+claude_version = "2.1.337"
+evidence = "All three runs of the A4 probe. A plugin agent with `tools: Glob` (no Skill tool, no tool that reads a file) and `skills: [probe-word]`, the bare name of a skill of the same plugin whose body (not its description) holds a run nonce, returned the nonce in its own final message (SubagentStop `last_assistant_message`). A control agent of the same plugin, identical but naming a missing skill, launched and its session ran to a clean end without the nonce. No probe session ran the Skill tool. So the bare name resolves the plugin's skill and its body text reaches the subagent's context at start; whether the `caster:`-prefixed form also resolves was not probed."
+value = "bare names"
+
+[V4]
+fact = "CLAUDE_ENV_FILE is available to plugin SessionStart hooks"
+method = "live"
+status = "verified"
+checked = "2026-12-04"
+claude_version = "2.1.337"
+evidence = "All four runs: CLAUDE_ENV_FILE was set, non-empty, in every plugin SessionStart hook of every print session (ten sessions), with the launching session's own CLAUDE_ENV_FILE removed from the child's environment in the A4 runs. It was absent in the other events' hooks. Not probed: whether an export written to the file reaches a later Bash call, and interactive sessions."
+
+[V5]
+fact = "how print/SDK sessions are identified (CLAUDE_CODE_ENTRYPOINT or SessionStart fields)"
+method = "live"
+status = "verified"
+checked = "2026-12-04"
+claude_version = "2.1.337"
+evidence = "All four runs: every hook of a `claude -p` session saw CLAUDE_CODE_ENTRYPOINT=sdk-cli, whether the launching session's own value was inherited (first run) or removed (A4 runs), and in an `--agent` session too; SessionStart's input carries `source` = startup and no entrypoint field. So a print session is identified by CLAUDE_CODE_ENTRYPOINT, which the user-prompt hook's print/SDK test (a value starting with `sdk`) catches. xtask real reports this as `observed`; it is recorded verified because the value answers the fact. An Agent SDK host's own value was not probed."
+value = { entrypoint = "sdk-cli", session_start_source = "startup" }
+
+[V11]
+fact = "the agent_type string of plugin subagents (caster:lane?), and whether SubagentStart carries the prompt or description"
+method = "live"
+status = "verified"
+checked = "2026-12-04"
+claude_version = "2.1.337"
+evidence = "All three runs of the A4 probe: SubagentStart and SubagentStop (and, in the second and third runs, the subagent's own PreToolUse and PostToolUse) carried agent_type `caster-real-probe:probe` and `caster-real-probe:control` for agents `probe` and `control` of plugin `caster-real-probe`, so caster's agents are `caster:<name>`. SubagentStart's input keys were session_id, transcript_path, cwd, prompt_id, agent_id, agent_type and hook_event_name: no prompt, task_prompt or description, so subagent-start can match a pending launch only by its agent type, then by the lane's first command."
+value = { agent_type = "<plugin>:<agent name>", subagent_start_launch_fields = [] }
+
+[V12]
+fact = "whether the environment of `claude --bg` reaches hook processes (CASTER_UP_TOKEN), and whether UserPromptSubmit fires for the initial --bg prompt and for slash skills"
+method = "live"
+status = "unverified"
+checked = "2026-12-04"
+claude_version = "2.1.337"
+evidence = "Print mode: verified in all four runs. A random token set in the `claude -p` session's environment reached every hook process (four records, then 24, 28 and 28 over three sessions each), and UserPromptSubmit fired for the prompt given on the command line and on stdin. A session with an Agent call fired UserPromptSubmit and Stop twice. Not probed: `claude --bg`, which no run may start, and slash skills."
+fallback = "active: both routes are wired. session-start consumes <ops>/up-token.json when CASTER_UP_TOKEN matches it; user-prompt consumes it when the prompt is exactly `/caster:orchestrate <nonce>`. The token is one-time (deleted under the ops lock) and expires after ten minutes; CASTER_ROLE alone registers nothing."
+
+[F-AT]
+fact = "agent_type and agent_id reach hook input"
+method = "live"
+status = "verified"
+checked = "2026-12-04"
+claude_version = "2.1.337"
+evidence = "All three runs of the A4 probe: SubagentStart and SubagentStop carried agent_type and a non-empty agent_id; in the second and third runs, so did the PreToolUse and PostToolUse of each subagent's own Glob call. The PreToolUse and PostToolUse of the main session's Agent call carried neither. The session's MCP server environment (F-MCPENV) was not probed."
+
+[AgentSession]
+fact = "`claude -p --agent <plugin>:<agent>` runs a plugin agent loaded with --plugin-dir, and the hook input of such a session carries agent_type"
+method = "live"
+status = "verified"
+checked = "2026-12-04"
+claude_version = "2.1.337"
+evidence = "All three runs of the A4 probe: `claude -p --plugin-dir <dir> --agent caster-real-probe:session` (with --model, --permission-mode dontAsk and --max-turns) ran the plugin's agent, whose prompt's nonce was the session's whole final result. The plugin's hooks fired, and SessionStart, UserPromptSubmit and Stop carried agent_type `caster-real-probe:session`, the scoped name given to --agent, with no agent_id."

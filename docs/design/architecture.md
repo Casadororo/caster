@@ -2107,9 +2107,9 @@ The case study contains no names, private paths, private IDs or private content.
 
 - `docs`: confirmed from the current Claude Code docs by the builder named in the build plan;
 - `cli-readonly`: confirmed with read-only commands (`claude --help`, `claude plugin validate`, `claude agents --json`);
-- `live`: needs a running session, which builders may not start (build plan §1.7). These ship with the fallback active, doctor check `FCT001` reports them as "unverified", and `cargo xtask real` confirms them locally with the owner's go.
+- `live`: needs a running session. These ship with the fallback active, doctor check `FCT001` reports them as "unverified", and `cargo xtask real --owner-go`, an agent-run session that spends quota, confirms them locally.
 
-Builders record each answer in `fixtures/claude-code-facts/<slice>.toml`; integration merges these into `fixtures/claude-code-facts.toml`. When a fact fails, the fallback is used.
+Builders record each answer in `fixtures/claude-code-facts/<slice>.toml`; integration merges these into `fixtures/claude-code-facts.toml`, where a fact's record checked later supersedes an earlier one. When a fact fails, the fallback is used.
 
 | ID | Fact | Method | Fallback |
 |---|---|---|---|

@@ -1,9 +1,11 @@
 //! FCT001: the Claude Code facts of architecture §20 that are not verified yet. Each ships with its fallback
-//! active; `cargo xtask real` confirms the `live` ones locally with the owner's go.
+//! active; `cargo xtask real --owner-go`, an agent-run real session that spends quota, confirms the `live` ones
+//! locally.
 //!
 //! The verdicts come from the facts files embedded at build time (`fixtures/claude-code-facts.toml` and the
 //! per-slice files under `fixtures/claude-code-facts/`), keyed by fact ID with a `status` of `verified`,
-//! `unverified` or `failed`. A fact of the table below that no file records counts as unverified.
+//! `unverified` or `failed`; the record checked latest wins. A fact of the table below that no file records counts
+//! as unverified.
 
 use super::{Shared, pass, warn};
 use caster_contracts::adopt::CheckResult;
@@ -124,10 +126,13 @@ pub(crate) struct Recorded {
     pub status: String,
     pub fact: String,
     pub fallback: String,
+    /// When the verdict was checked (an ISO date), empty when its record names none.
+    pub checked: String,
 }
 
-/// The verdicts of the given facts files, by fact ID. A `failed` verdict is kept over a later `verified` one; a
-/// file that does not parse is ignored.
+/// The verdicts of the given facts files, by fact ID. The record checked latest (`checked`, an ISO date) wins, so a
+/// live run's verdict supersedes a builder's; on the same date, or with none, a `failed` verdict is kept over a later
+/// file's `verified` one. A file that does not parse is ignored.
 pub(crate) fn recorded(files: &[(&str, &str)]) -> BTreeMap<String, Recorded> {
     let mut out: BTreeMap<String, Recorded> = BTreeMap::new();
     for (_, text) in files {
@@ -143,16 +148,22 @@ pub(crate) fn recorded(files: &[(&str, &str)]) -> BTreeMap<String, Recorded> {
             if status.is_empty() {
                 continue;
             }
+            let checked = field("checked");
             let entry = out.entry(id).or_default();
-            if entry.status != "failed" {
+            let wins = entry.status.is_empty()
+                || checked > entry.checked
+                || (checked == entry.checked && entry.status != "failed");
+            if wins {
                 entry.status = status;
+                entry.checked = checked;
             }
-            if entry.fact.is_empty() {
-                entry.fact = field("fact");
-            }
-            let fallback = field("fallback");
-            if !fallback.is_empty() {
-                entry.fallback = fallback;
+            for (slot, value) in [
+                (&mut entry.fact, field("fact")),
+                (&mut entry.fallback, field("fallback")),
+            ] {
+                if !value.is_empty() && (wins || slot.is_empty()) {
+                    *slot = value;
+                }
             }
         }
     }
@@ -202,7 +213,7 @@ fn facts_result(files: &[(&str, &str)]) -> CheckResult {
             lines.len()
         ),
         lines,
-        "cargo xtask real  (caster maintainers, with the owner's go)",
+        "cargo xtask real --owner-go  (caster maintainers; real sessions that spend quota)",
     )
 }
 
@@ -229,6 +240,30 @@ mod tests {
         assert!(!lines.iter().any(|l| l.starts_with("V3 ")));
         assert!(lines.iter().any(|l| l.starts_with("V14 (live, failed)")));
         assert!(lines.iter().any(|l| l == "Extra (unverified): x; fallback active: y"));
+    }
+
+    #[test]
+    fn doctor_facts_the_record_checked_latest_wins() {
+        // The merged file comes first and the slice files after it, so file order alone would let an older
+        // builder's record override a live run's.
+        let merged = "[V2]\nstatus = \"verified\"\nchecked = \"2026-12-04\"\n\
+                      [V12]\nstatus = \"unverified\"\nchecked = \"2026-12-04\"\nfact = \"bg env\"\nfallback = \"token\"\n\
+                      [V14]\nstatus = \"verified\"\nchecked = \"2026-12-04\"\n";
+        let builder = "[V2]\nstatus = \"unverified\"\nchecked = \"2026-11-14\"\nfallback = \"inline\"\n\
+                       [V12]\nstatus = \"unverified\"\nchecked = \"2026-11-14\"\nfallback = \"old\"\n\
+                       [V14]\nstatus = \"failed\"\nchecked = \"2026-11-14\"\n";
+        let lines = unverified(&[("claude-code-facts.toml", merged), ("A4.toml", builder)]);
+        assert!(!lines.iter().any(|l| l.starts_with("V2 ")), "{lines:?}");
+        assert!(
+            !lines.iter().any(|l| l.starts_with("V14 ")),
+            "a later verified beats an older failed: {lines:?}"
+        );
+        let r = recorded(&[("claude-code-facts.toml", merged), ("A4.toml", builder)]);
+        assert_eq!(r["V12"].fallback, "token", "the latest record's fallback");
+        assert_eq!(r["V2"].checked, "2026-12-04");
+        let later_failure = "[V2]\nstatus = \"failed\"\nchecked = \"2026-12-20\"\n";
+        let lines = unverified(&[("claude-code-facts.toml", merged), ("X.toml", later_failure)]);
+        assert!(lines.iter().any(|l| l.starts_with("V2 (live, failed)")), "{lines:?}");
     }
 
     #[test]

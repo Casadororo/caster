@@ -468,7 +468,7 @@ These are the hexbore findings of 2026-11-20.
 E6 was dropped on 2026-11-26; the 0.3 acceptance (`docs/design/specialists.md` §11) confirms these facts instead, and
 "E6" elsewhere in this document now means that run.
 
-- The hook input of a `claude -p --agent caster:<role>` session, and whether `agent_type` is present.
+- The hook input of a `claude -p --agent caster:<role>` session, and whether `agent_type` is present. *Confirmed live (`xtask real`, 2026-12-04, Claude Code 2.1.337):* a plugin agent loaded with `--plugin-dir` runs as `--agent <plugin>:<agent>`, and SessionStart, UserPromptSubmit and Stop carry `agent_type`, the scoped name given to `--agent`, and no `agent_id` (AgentSession).
 - A usage-limit hit in `-p`: exit code, `subtype`, text, and whether it names its reset; E3 detects the forms of §4.4 (`caster_engine::claude::LIMIT_PREFIXES`, from an error result only), and cuts no run that succeeded until this confirms the form a limit takes there.
 - `--resume` of a finished `-p` session with a new prompt.
 - Plugin hooks firing in `-p` inside a worktree.
@@ -478,3 +478,12 @@ E6 was dropped on 2026-11-26; the 0.3 acceptance (`docs/design/specialists.md` �
 - Whether an `--agent` session's tools are limited to its frontmatter `tools:` as well as `--allowedTools` (E2 lists `ask_add` in both for the lane). *Confirmed live (E6, 2026-11-22):* they are. The planner's step failed because its agent did not list `StructuredOutput`, the tool `--json-schema` adds; since E6a every engine role's agent lists `ask_add`, and those whose steps have a schema (brief-writer, reviewer, planner, decider) list `StructuredOutput`, as their `--allowedTools` do.
 - That the plugin's MCP server of a `-p` session inherits the session's environment, `CASTER_ENGINE_STEP` included, which `ask.add` reads for the asking step (E2).
 - Whether a `--json-schema` step can end its turn with a plain final message (the waiting line of §7) and no `structured_output`, and how the result reports it.
+
+`cargo xtask real --owner-go` confirmed these live on 2026-12-04 with Claude Code 2.1.337, in print sessions started from a terminal on Windows (`fixtures/claude-code-facts/ACC-A4.toml`):
+
+- V2: a bare name in a plugin agent's `skills:` puts that plugin skill's body into the subagent's context at start; the subagent needs no Skill tool for it.
+- V4: `CLAUDE_ENV_FILE` is set in plugin SessionStart hooks of print sessions; whether an export written to it reaches a later Bash call was not probed.
+- V5: every hook of a `-p` session sees `CLAUDE_CODE_ENTRYPOINT=sdk-cli`, whether the launching session's value was inherited or removed; SessionStart's `source` is `startup`.
+- V11: a plugin subagent's `agent_type` is `<plugin>:<name>`, so caster's are `caster:<name>`; SubagentStart carries no `prompt`, `task_prompt` or `description`.
+- F-AT: SubagentStart, SubagentStop and a subagent's own tool events carry `agent_type` and `agent_id`; the main session's tool events carry neither.
+- V1 and V12, print-mode halves only: an exec-form hook resolves a bare command on PATH, and the session's environment reaches every hook. MCP servers, a GUI-launched Claude Code and `--bg` were not probed, so both stay unverified with their fallbacks.

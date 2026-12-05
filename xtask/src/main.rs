@@ -62,7 +62,7 @@ enum Cmd {
     Ci(ci::CiArgs),
     /// Build the release binaries on this machine, scan them, and write them with SHA-256 sums to build/dist.
     Dist(dist::DistArgs),
-    /// Verify the live facts against a real Claude Code (local only, with the owner's go).
+    /// Verify the live facts against a real Claude Code: agent-run, local only, spends quota (`--owner-go`).
     Real(real::RealArgs),
     /// The hook side of `real`: records one hook input.
     #[command(hide = true)]

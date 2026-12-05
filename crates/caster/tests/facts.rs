@@ -1,11 +1,11 @@
 //! `fixtures/claude-code-facts.toml` (architecture §20): the per-slice records merged into one file, which doctor
-//! check FCT001 reads. Every slice record is in it verbatim, every fact of the §20 table is recorded, and each
-//! record is well formed for its method.
+//! check FCT001 reads. The latest slice record of each fact is in it verbatim, every fact of the §20 table is
+//! recorded, and each record is well formed for its method.
 
 mod common;
 
 use common::repo_root;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 
 /// The facts of architecture §20 and their methods.
@@ -56,29 +56,58 @@ fn slice_files() -> Vec<String> {
 #[test]
 fn facts_merged_file_holds_every_slice_record() {
     let merged = merged();
-    let mut from_slices = BTreeSet::new();
+    // The latest record of each fact by `checked` (an ISO date): a live run's record supersedes a builder's.
+    let mut latest: BTreeMap<String, (String, String, Table)> = BTreeMap::new();
     for stem in slice_files() {
         for (id, record) in parse(&format!("fixtures/claude-code-facts/{stem}.toml")) {
-            let mut m = merged
-                .get(&id)
-                .and_then(Value::as_table)
+            let record = record
+                .as_table()
                 .cloned()
-                .unwrap_or_else(|| panic!("{id} of {stem}.toml is not in the merged file"));
-            assert_eq!(
-                m.remove("slice")
-                    .and_then(|s| s.as_str().map(str::to_string))
-                    .as_deref(),
-                Some(stem.as_str()),
-                "{id} names its slice"
+                .unwrap_or_else(|| panic!("{id} of {stem}.toml is a table"));
+            let checked = record
+                .get("checked")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            // Dates compare as text, so each must be YYYY-MM-DD.
+            let shape: Vec<usize> = checked.split('-').map(str::len).collect();
+            assert!(
+                shape == [4, 2, 2] && checked.chars().all(|c| c.is_ascii_digit() || c == '-'),
+                "{id} of {stem}.toml: checked {checked:?} is not YYYY-MM-DD"
             );
-            assert_eq!(Some(&m), record.as_table(), "{id} is {stem}'s record verbatim");
-            assert!(from_slices.insert(id.clone()), "{id} is recorded by two slices");
+            // Two records of one fact on the same date leave the merged file ambiguous (doctor would keep a failed
+            // one): fold them into one record instead.
+            match latest.get(&id) {
+                Some((at, other, _)) if *at == checked => {
+                    panic!("{id} is recorded by {other} and {stem} on the same date")
+                }
+                Some((at, ..)) if *at > checked => {}
+                _ => {
+                    latest.insert(id, (checked, stem.clone(), record));
+                }
+            }
         }
     }
-    let merged_ids: BTreeSet<String> = merged.keys().cloned().collect();
+    for (id, (_, stem, record)) in &latest {
+        let mut m = merged
+            .get(id)
+            .and_then(Value::as_table)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} of {stem}.toml is not in the merged file"));
+        assert_eq!(
+            m.remove("slice")
+                .and_then(|s| s.as_str().map(str::to_string))
+                .as_deref(),
+            Some(stem.as_str()),
+            "{id} names the slice that checked it last"
+        );
+        assert_eq!(&m, record, "{id} is {stem}'s record verbatim");
+    }
+    let merged_ids: BTreeSet<&String> = merged.keys().collect();
     assert_eq!(
-        merged_ids, from_slices,
-        "the merged file holds the slice records and nothing else"
+        merged_ids,
+        latest.keys().collect(),
+        "the merged file holds the latest slice records and nothing else"
     );
 }
 
@@ -112,9 +141,12 @@ fn facts_records_are_well_formed() {
             "{id}: status {}",
             get("status")
         );
-        // Builders never start a session (build plan §1.7): a live fact stays unverified until `xtask real`.
-        if get("method") == "live" {
-            assert_eq!(get("status"), "unverified", "{id} is live");
+        // A live fact stays unverified until a real run (`xtask real`) confirms or refutes it, on a version it names.
+        if get("method") == "live" && get("status") != "unverified" {
+            assert!(
+                !get("claude_version").trim().is_empty(),
+                "{id} names the Claude Code version it was checked on"
+            );
         }
         if get("status") != "verified" {
             assert!(!get("fallback").trim().is_empty(), "{id} names its active fallback");
