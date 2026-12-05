@@ -743,6 +743,14 @@ result. The worker is no registry op, so no agent can call it, and a run the eng
 `lane setup` moves onto the same runner (it runs inside the tick today, `crates/caster-engine/src/mech.rs:443-481`),
 so a lane's first long import or build never freezes the loop.
 
+As built (SP11.b, docs/design/engine.md §3.4): the tick polls job steps in its step 1 beside agent steps, and job
+steps take no `max_agents` slot. Recovery follows a live worker again and gives a gone one a new worker once (a fresh
+token for the same `job.json`), which runs only the items with no result; an item an earlier worker started is failed,
+never run twice. A launch's worktree step keeps `git worktree add` and `lane setup`'s record, links and copies in the
+tick (`no_steps`) and runs its `[lane] setup` commands as a job, one item per command; the build starts on the tick
+that reads the job's end, from the plan's rule for a done worktree step that is its slice's last step. `engine stop`
+leaves a job's worker running. A process that left its tree is still missed (no Job Object).
+
 ### 7.4 Evidence
 
 - **Canonical copy.** `@ops/evidence/<ID>/<sha>/<item>/` plus `manifest.json` (sha256, item, instrument hash,

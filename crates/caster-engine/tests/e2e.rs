@@ -3,7 +3,8 @@
 //!
 //! - E1b: the engine runs a briefed slice through scripted fake agents (the build, then the review), merges it
 //!   mechanically and pushes it to the fixture's local bare origin, whose privacy the setup attested; `caster
-//!   engine status` reads it back through the built `caster` binary.
+//!   engine status` reads it back through the built `caster` binary. The lane's `[lane] setup` command runs as a
+//!   job of the binary's own `caster-engine job` worker (SP11.b).
 //! - E1c: the engine runs its agent steps as `claude -p` sessions through `ClaudeAgents`, whose `claude` is the
 //!   `fake-exec` binary (the user config's `[claude] cli`) playing a queue of runs: it briefs a planned slice,
 //!   builds it, reviews it, merges it and pushes it.
@@ -81,6 +82,8 @@ fn log_tail(ops: &Path) -> String {
 fn engine_start_launches_a_lane_merges_and_pushes_end_to_end() {
     let project = Project::new();
     project.briefed(SLICE, "Add the greeting", FILE);
+    let marker = project.repo.scratch().join("setup-ran");
+    project.lane_setup(&[format!("pwd > {}", sh_quoted(&marker))]);
     project.push();
     let ops = project.ops();
 
@@ -173,6 +176,21 @@ fn engine_start_launches_a_lane_merges_and_pushes_end_to_end() {
     }
     let lane = caster_engine::mech::lane_dir(project.ctx().project().unwrap(), SLICE);
     assert!(!lane.exists(), "the lane's worktree is removed after the merge");
+    // The setup command ran in the lane's worktree, as a job of the engine's own worker.
+    let ran_in = std::fs::read_to_string(&marker).unwrap_or_default();
+    assert!(ran_in.trim().ends_with(SLICE), "{ran_in}");
+    let worktree = files::read_steps(&ops)
+        .into_iter()
+        .find(|s| s.kind == StepKind::Worktree)
+        .unwrap();
+    assert!(
+        worktree.result.ends_with("; lane setup ran 1 step"),
+        "{}",
+        worktree.result
+    );
+    let job = worktree.job.expect("the setup ran as a job");
+    assert_eq!((job.items, job.done), (1, 1));
+    assert!(job.pid.is_some());
     assert_eq!(
         project.repo.git(&["show", &format!("refs/heads/main:{FILE}")]).trim(),
         "hello"

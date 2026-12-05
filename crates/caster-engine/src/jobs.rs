@@ -13,7 +13,12 @@
 //!
 //! The token, the digest and the pid-plus-start-time check keep an agent from starting a worker for the engine's
 //! job or feeding it results by accident, not against lane code, which runs with the owner's rights (specialists
-//! §7.9). The tick does not start jobs yet (SP11.b).
+//! §7.9).
+//!
+//! The tick (SP11.b) records a job step with its job ([`planned`]) before it starts the worker, polls its running
+//! job steps beside its agent steps, and starts a new worker ([`Jobs::restart`], a fresh token for the same
+//! `job.json`: [`rearm`]) for a job whose worker is gone with items left, once; the new worker runs only the items
+//! with no result. Its first job is a launch's `[lane] setup` commands.
 
 use crate::agents::{process_matches, process_started};
 use caster_contracts::engine::{StepJob, StepKind, StepRecord};
@@ -231,7 +236,7 @@ pub enum JobPoll {
     /// The worker runs; the step's `job.done` counts the items with a result so far.
     Running,
     /// The worker is gone and items are left with no result, none of them decisive: a new worker would run only
-    /// those (SP11.b decides whether one starts).
+    /// those, and the engine starts one once ([`Jobs::restart`]).
     Lost,
     Ended(JobEnd),
 }
@@ -271,9 +276,45 @@ pub trait Jobs: Send {
     /// Kills the worker's process tree and the item it runs.
     fn cancel(&mut self, step: &mut StepRecord);
 
+    /// Starts a new worker for the job the step records, whose worker is gone (or never started): a fresh one-time
+    /// token for the same `job.json` (the record's digest), in the same directory, so the new worker runs only the
+    /// items with no result and fails one an earlier worker started. Returns the step's job record with the new
+    /// worker.
+    fn restart(&mut self, ctx: &Ctx, step: &StepRecord) -> Result<StepJob, CasterError>;
+
     /// Whether the job's recorded worker is still alive: its pid runs and started when it was recorded.
     fn alive(&self, job: &StepJob) -> bool {
         process_matches(job.pid, job.pid_started)
+    }
+}
+
+/// The jobs of an engine that runs none: every start fails. The default of [`crate::Engine::new`]; the binary runs
+/// [`ProcessJobs`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoJobs;
+
+/// The error of [`NoJobs`].
+fn no_jobs() -> CasterError {
+    CasterError::new(ErrorCode::ProviderUnavailable, "this engine runs no jobs")
+}
+
+impl Jobs for NoJobs {
+    fn start(&mut self, _ctx: &Ctx, _task: &JobTask) -> Result<StepJob, CasterError> {
+        Err(no_jobs())
+    }
+
+    fn poll(&mut self, _ctx: &Ctx, _step: &mut StepRecord) -> JobPoll {
+        JobPoll::Ended(JobEnd::failed(no_jobs().message))
+    }
+
+    fn cancel(&mut self, _step: &mut StepRecord) {}
+
+    fn restart(&mut self, _ctx: &Ctx, _step: &StepRecord) -> Result<StepJob, CasterError> {
+        Err(no_jobs())
+    }
+
+    fn alive(&self, _job: &StepJob) -> bool {
+        false
     }
 }
 
@@ -332,6 +373,22 @@ impl Jobs for ProcessJobs {
             return;
         };
         kill_job(&step.step, job);
+    }
+
+    fn restart(&mut self, ctx: &Ctx, step: &StepRecord) -> Result<StepJob, CasterError> {
+        let ops = ctx.project()?.ops_dir.clone();
+        let Some(job) = step.job.as_ref() else {
+            return Err(usage("the step records no job"));
+        };
+        let nonce = rearm(&ops, &step.step, job, ctx.now())?;
+        let dir = files::job_dir(&ops, &step.step);
+        let (pid, started) = spawn_worker(&self.program, &dir, &nonce, &ctx.env).inspect_err(|_| {
+            let _ = std::fs::remove_file(dir.join(files::JOB_TOKEN_FILE));
+        })?;
+        let mut job = job.clone();
+        job.pid = Some(pid);
+        job.pid_started = started;
+        Ok(job)
     }
 }
 
@@ -475,6 +532,46 @@ pub fn check(spec: &JobSpec) -> Result<(), CasterError> {
     Ok(())
 }
 
+/// `job.json` as the engine writes it (pretty JSON and a newline), and its SHA-256.
+fn spec_bytes(spec: &JobSpec) -> Result<(Vec<u8>, String), CasterError> {
+    let mut bytes = serde_json::to_vec_pretty(spec)
+        .map_err(|_| CasterError::new(ErrorCode::Internal, "cannot serialise job.json"))?;
+    bytes.push(b'\n');
+    let digest = caster_io::fsx::sha256_hex(&bytes);
+    Ok((bytes, digest))
+}
+
+/// The job record a step holds before its worker starts: the directory [`create`] makes for the task, the digest of
+/// the `job.json` it writes, and the item count; no worker. Nothing is written. The engine records it first, so a
+/// recovery after a crash during the start finds the job's directory ([`rearm`]) instead of a step that names none.
+pub fn planned(ops: &Path, task: &JobTask) -> Result<StepJob, CasterError> {
+    let spec = task.spec();
+    check(&spec)?;
+    let (_, digest) = spec_bytes(&spec)?;
+    let mut job = StepJob::default();
+    job.dir = slash(&files::job_dir(ops, &task.step));
+    job.digest = digest;
+    job.items = u32::try_from(spec.items.len()).unwrap_or(u32::MAX);
+    Ok(job)
+}
+
+/// A fresh one-time token for the job a step records, whose worker is gone: the directory must be
+/// `@ops/engine/jobs/<step>`, the record's and a real directory, and its `job.json` the one the record's digest names.
+/// Returns the nonce. A token left from before is replaced.
+pub fn rearm(ops: &Path, step: &str, job: &StepJob, now: DateTime<Utc>) -> Result<String, CasterError> {
+    let dir = files::job_dir(ops, step);
+    let denied = |why: String| CasterError::new(ErrorCode::PolicyDenied, why);
+    if !step_ok(step) || job.dir.replace('\\', "/") != slash(&dir) || !real_dir(&dir) {
+        return Err(denied(
+            "the step's job directory is not one the engine made for it".into(),
+        ));
+    }
+    load_spec(&dir, &job.digest).map_err(denied)?;
+    let nonce = caster_adopt::try_nonce()?;
+    files::write_job_token(&dir, &JobToken::new(nonce.clone(), job.digest.clone(), now))?;
+    Ok(nonce)
+}
+
 /// Makes a new job's directory `@ops/engine/jobs/<step>/` (refused when it exists: the engine reads results only
 /// from a directory it made), writes `job.json` create-new and the worker's one-time token. Returns the step's job
 /// record (no worker yet) and the token's nonce.
@@ -497,12 +594,9 @@ pub fn create(ops: &Path, task: &JobTask, now: DateTime<Utc>) -> Result<(StepJob
         }
         Err(e) => return Err(io_err("create", &dir, &e)),
     }
-    let mut bytes = serde_json::to_vec_pretty(&spec)
-        .map_err(|_| CasterError::new(ErrorCode::Internal, "cannot serialise job.json"))?;
-    bytes.push(b'\n');
+    let (bytes, digest) = spec_bytes(&spec)?;
     let path = dir.join(files::JOB_FILE);
     write_new(&path, &bytes).map_err(|e| io_err("write", &path, &e))?;
-    let digest = caster_io::fsx::sha256_hex(&bytes);
     let nonce = caster_adopt::try_nonce()?;
     files::write_job_token(&dir, &JobToken::new(nonce.clone(), digest.clone(), now))?;
     let mut job = StepJob::default();

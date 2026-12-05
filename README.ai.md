@@ -228,7 +228,8 @@ Starting, stopping and releasing answers use in-process owner ops. See [the app 
 - `caster budget --calibrate` reports `n` and `r2`, remaining `uncalibrated` below their thresholds.
 - `next` respects `max_parallel`, each specialist's own `max_parallel`, dependencies and overlapping `touches`, and
   offers no launch, brief, review, decision or lane resume of a retired, held or engine-paused specialist (its
-  merges stay); `[engine] max_agents` caps agent steps.
+  merges stay); `[engine] max_agents` caps agent steps. The engine runs a launch's `[lane] setup` commands as a
+  job outside its tick, which takes no agent slot; the build starts when they end.
 - `caster measure cost`, `timeline`, `context` and `forks` measure spend and incidents. Every engine step sums
   the cost of all its runs.
 

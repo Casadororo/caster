@@ -206,6 +206,55 @@ fn lane_setup_links_and_copies() {
     );
 }
 
+/// SP11.b: the engine's launch runs `lane setup` with `no_steps`, which records, links and copies but runs no
+/// command, and takes the commands from `lane_setup_commands`, each as `lane setup` runs it, to run as a job.
+#[test]
+fn lane_setup_without_steps_leaves_its_commands_to_the_engine() {
+    let cfg = config_full(
+        "\"echo verify\"",
+        "",
+        "",
+        "[lane]\nsetup = [\"echo one > setup.out\", \"exit 0\"]\nlink_dirs = [\"cache/store\"]\n",
+    );
+    let w = World::with_config(&cfg);
+    w.repo.write("cache/store/ab/cdef", "immutable\n");
+    let wt = w.worktree(ID);
+    let mut i = LaneSetupInput::default();
+    i.id = Some(ID.into());
+    i.no_steps = true;
+    let out = LaneSetupOp::run(&w.ctx_at(&wt), i).expect("lane setup").0;
+    assert!(out.steps.is_empty(), "{:?}", out.steps);
+    assert_eq!(out.linked, vec!["cache/store".to_string()]);
+    assert!(!wt.join("setup.out").exists(), "no command ran");
+    let lanes = LaneListOp::run(&w.ctx(), LaneListInput::default())
+        .expect("lane list")
+        .0;
+    assert!(
+        lanes
+            .lanes
+            .iter()
+            .any(|l| l.id.as_deref() == Some(ID) && l.state == "running")
+    );
+
+    let ctx = w.ctx();
+    let cmds = caster_flow::lane_setup_commands(&ctx, &wt).expect("the commands");
+    let names: Vec<&str> = cmds.iter().map(|c| c.command.as_str()).collect();
+    assert_eq!(names, ["echo one > setup.out", "exit 0"]);
+    for c in &cmds {
+        assert_eq!(c.argv, ["-c".to_string(), c.command.clone()]);
+        assert!(caster_op::same_path(&c.cwd, &wt), "{}", c.cwd.display());
+        assert!(c.timeout.as_secs() >= 60);
+        assert!(
+            c.set.iter().all(|(k, v)| ctx.env.get(k) != Some(v.as_str())),
+            "only what the context's environment lacks: {:?}",
+            c.set
+        );
+        assert!(c.remove.iter().any(|k| k == "GIT_DIR"), "{:?}", c.remove);
+    }
+    let main = caster_flow::lane_setup_commands(&ctx, w.root()).unwrap_err();
+    assert_eq!(main.code, ErrorCode::Usage, "{}", main.message);
+}
+
 #[test]
 fn lane_gate_run_stages_the_commit_tree_and_clean_removes_merged() {
     let w = World::with_config(&config());

@@ -602,9 +602,21 @@ fn drop_cancelled(ctx: &Ctx, step: &str, request: &str) -> Result<String, Caster
     ))
 }
 
+/// A lane's worktree, made on launch ([`worktree`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LaneWorktree {
+    pub dir: PathBuf,
+    /// `worktree <dir> on lane/<ID> at <sha7>`.
+    pub line: String,
+    /// Its `[lane] setup` commands, not run yet: the engine runs them as a job (SP11.b).
+    pub setup: Vec<caster_flow::SetupCommand>,
+}
+
 /// A lane's worktree on launch: `git worktree add <worktrees>/<ID> -b lane/<ID> <integration>` (or the branch's
-/// existing worktree, after an earlier attempt), then `lane setup --id <ID>`. Returns the worktree.
-pub fn worktree(reg: &Registry, ctx: &Ctx, id: &str) -> Result<(PathBuf, String), CasterError> {
+/// existing worktree, after an earlier attempt), then `lane setup --id <ID>` without its commands (`no_steps`: the
+/// record, the links and the copies), which it returns for the engine to run as a job.
+pub fn worktree(reg: &Registry, ctx: &Ctx, id: &str) -> Result<LaneWorktree, CasterError> {
     let p = ctx.project()?;
     let root = p.main_root.clone();
     let dir = checked_lane_dir(p, id)?;
@@ -640,16 +652,18 @@ pub fn worktree(reg: &Registry, ctx: &Ctx, id: &str) -> Result<(PathBuf, String)
         }
     }
     let head = git_ok(ctx, &dir, &["rev-parse", "HEAD"])?;
-    let set: LaneSetupOutput = op(reg, ctx, "lane.setup", json!({ "dir": dir_text, "id": id }))?;
-    Ok((
-        dir.clone(),
-        format!(
-            "worktree {dir_text} on {branch} at {}; lane setup ran {} step{}",
-            sha7(&head),
-            set.steps.len(),
-            if set.steps.len() == 1 { "" } else { "s" }
-        ),
-    ))
+    let _: LaneSetupOutput = op(
+        reg,
+        ctx,
+        "lane.setup",
+        json!({ "dir": dir_text, "id": id, "no_steps": true }),
+    )?;
+    let setup = caster_flow::lane_setup_commands(ctx, &dir)?;
+    Ok(LaneWorktree {
+        line: format!("worktree {dir_text} on {branch} at {}", sha7(&head)),
+        dir,
+        setup,
+    })
 }
 
 /// Whether `dir` is a checkout of its own on `branch` (its top level is `dir` itself, its HEAD the branch).

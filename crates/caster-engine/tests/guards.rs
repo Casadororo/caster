@@ -270,7 +270,7 @@ fn cleanup_removes_the_lane_its_branch_and_its_scratch_dir() {
     let project = Project::new();
     project.briefed(S1, "Add the greeting", "src/greeting.txt");
     let ctx = project.ctx();
-    let (dir, _) = mech::worktree(&caster::registry(), &ctx, S1).unwrap();
+    let dir = mech::worktree(&caster::registry(), &ctx, S1).unwrap().dir;
     std::fs::write(dir.join("untracked.txt"), "left behind\n").unwrap();
     let scratch_rel = ctx.project().unwrap().config.paths.scratch.replace("{id}", S1);
     assert!(scratch_rel.contains(S1), "{scratch_rel}");

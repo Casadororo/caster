@@ -6,7 +6,7 @@
 //! an op of the registry.
 
 use caster_contracts::CasterError;
-use caster_engine::{Agents, ClaudeAgents, Engine, EngineOptions};
+use caster_engine::{Agents, ClaudeAgents, Engine, EngineOptions, ProcessJobs};
 use caster_op::EnvFacts;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -100,13 +100,15 @@ fn run(args: &[String]) -> Result<(), CasterError> {
     let agents = agents(&ctx)?;
     let factory_env = env.clone();
     let factory: caster_engine::CtxFactory = Box::new(move |d| caster::context_in(d, factory_env.clone()));
+    // The engine's jobs run this very binary's `job` command.
     let mut engine = Engine::new(
         p.main_root.clone(),
         p.ops_dir.clone(),
         factory,
         agents,
         EngineOptions::default(),
-    );
+    )
+    .with_jobs(Box::new(ProcessJobs::current()?));
     println!(
         "caster-engine {} runs {} (pid {})",
         caster_engine::VERSION,

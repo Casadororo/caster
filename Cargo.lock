@@ -400,6 +400,7 @@ dependencies = [
  "caster-claude",
  "caster-contracts",
  "caster-engine",
+ "caster-flow",
  "caster-formats",
  "caster-hooks",
  "caster-io",

@@ -9,7 +9,7 @@ use caster_contracts::CasterError;
 use caster_contracts::engine::StepKind;
 use caster_contracts::state::{ActionKind, NextAction};
 use caster_engine::scripted::{Script, ScriptStep};
-use caster_engine::{Agents, CtxFactory, Engine, EngineOptions, mech};
+use caster_engine::{Agents, CtxFactory, Engine, EngineOptions, Jobs, mech};
 use caster_op::{Capabilities, Ctx, EnvFacts};
 use caster_testkit::FixtureRepo;
 use serde_json::{Value, json};
@@ -27,6 +27,13 @@ pub const CHARTER: &str = "# Charter\n\n## Never\n\n- Never write outside the ow
 /// A path with forward slashes.
 pub fn fwd(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
+}
+
+/// A path quoted for `sh` (forward slashes; a test's paths hold no single quote).
+pub fn sh_quoted(p: &Path) -> String {
+    let path = fwd(p);
+    assert!(!path.contains('\''), "{path}");
+    format!("'{path}'")
 }
 
 /// A complete brief for `id` whose acceptance checks that `file` exists.
@@ -317,6 +324,29 @@ impl Project {
         let mut opts = EngineOptions::default();
         opts.tick = Duration::from_millis(100);
         Engine::new(self.root().to_path_buf(), self.ops(), self.factory(), agents, opts)
+    }
+
+    /// [`Project::engine`] with `jobs` for its job steps (a launch's `[lane] setup` commands).
+    pub fn engine_with_jobs(&self, agents: Box<dyn Agents>, jobs: Box<dyn Jobs>) -> Engine {
+        self.engine(agents).with_jobs(jobs)
+    }
+
+    /// Sets `[lane] setup` (the generated `setup = []`) to `cmds` and commits it as the owner.
+    pub fn lane_setup(&self, cmds: &[String]) {
+        let path = self.root().join("caster.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\nsetup = []\n"), "{text}");
+        // A JSON string is a TOML basic string.
+        let list: Vec<String> = cmds.iter().map(|c| serde_json::to_string(c).unwrap()).collect();
+        let text = text.replacen("\nsetup = []\n", &format!("\nsetup = [{}]\n", list.join(", ")), 1);
+        std::fs::write(&path, text).unwrap();
+        self.repo.git(&["add", "--", "caster.toml"]);
+        self.repo.git(&[
+            "commit",
+            "-q",
+            "-m",
+            "Owner 2026-01-01: set the lane setup\n\nCaster-Stage: owner",
+        ]);
     }
 
     /// Writes `[engine]` and other settings into `caster.toml` and commits them as the owner.

@@ -545,6 +545,10 @@ pub struct LaneSetupInput {
     /// Record this lane's slice ID.
     #[arg(long, value_name = "ID")]
     pub id: Option<String>,
+    /// Record, link and copy, but run no `[lane] setup` command: the engine's launch, which runs them as a job
+    /// (docs/design/engine.md §3.4). Not on the command line.
+    #[arg(skip)]
+    pub no_steps: bool,
 }
 
 /// `lane commit <ID>`: commit through the main root's gate.

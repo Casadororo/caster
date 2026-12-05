@@ -7,7 +7,8 @@
 //! reports is the script's, which a test may change while the engine runs ([`ScriptedAgents::claude_version_handle`]).
 //!
 //! [`ScriptedJobs`] is the fake [`Jobs`] (SP11.a): per kind and slice, how many polls a job runs and how it ends
-//! (every item done, the first failed, lost, or never), with its calls logged the same way.
+//! (every item done, the first failed, lost, or never), with its calls logged the same way. A job it starts again
+//! ([`Jobs::restart`]) runs its script's polls again, and is lost again only when its script says `lost_again`.
 
 use crate::agents::{AgentEnd, AgentPoll, AgentTask, Agents};
 use crate::jobs::{ItemResult, JobEnd, JobPoll, JobTask, Jobs};
@@ -344,6 +345,8 @@ pub struct JobScriptStep {
     pub outcome: Outcome,
     /// Once its polls are spent, its worker is gone with every item left: [`JobPoll::Lost`].
     pub lost: bool,
+    /// Started again ([`Jobs::restart`]), it is lost again.
+    pub lost_again: bool,
 }
 
 /// A whole job script.
@@ -369,6 +372,9 @@ pub enum JobCall {
         step: String,
     },
     Cancel {
+        step: String,
+    },
+    Restart {
         step: String,
     },
 }
@@ -528,6 +534,43 @@ impl Jobs for ScriptedJobs {
             step: step.step.clone(),
         });
         self.running.remove(&step.step);
+    }
+
+    fn restart(&mut self, _ctx: &Ctx, step: &StepRecord) -> Result<StepJob, CasterError> {
+        self.log(JobCall::Restart {
+            step: step.step.clone(),
+        });
+        let Some(job) = step.job.clone() else {
+            return Err(CasterError::new(ErrorCode::Usage, "the step records no job"));
+        };
+        let Some(mut script) = self
+            .script
+            .jobs
+            .iter()
+            .find(|s| Self::matches(s, step.kind, step.slice.as_deref()))
+            .cloned()
+        else {
+            return Err(CasterError::new(
+                ErrorCode::ProviderUnavailable,
+                "the job script does not know this step",
+            ));
+        };
+        script.lost = script.lost_again;
+        let items = (1..=job.items).map(|n| format!("item {n}")).collect();
+        let polls_left = script.polls;
+        self.running.insert(
+            step.step.clone(),
+            RunningJob {
+                script,
+                polls_left,
+                items,
+            },
+        );
+        self.next_pid += 1;
+        let mut job = job;
+        job.pid = Some(self.next_pid);
+        job.pid_started = None;
+        Ok(job)
     }
 
     fn alive(&self, job: &StepJob) -> bool {

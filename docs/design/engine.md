@@ -79,7 +79,7 @@ An agent step streams to `steps/<step>.jsonl`.
 |---|---|
 | `push` | the `push` op: gate pass, attested private origin, non-agent caller, as today |
 | a clean merge (`merge`, no FIX item left) | `merge stage`, then `merge finish`: acceptance, gate, STATUS line, `merged` |
-| a lane's worktree | `git worktree add <worktrees>/<ID> -b lane/<ID> <base>`, then `lane setup --id <ID>` |
+| a lane's worktree | `git worktree add <worktrees>/<ID> -b lane/<ID> <base>`, then `lane setup --id <ID>`; since SP11.b its `[lane] setup` commands run as a job (§3.4) |
 | after the brief step | write the brief the agent returned, `brief lint`, `brief commit` |
 | after the plan step (the `slices` step, E3) | `slice new <ID> --title … [--depends …] --commit`, once per planned slice |
 | after a review | `review record <ID> --stdin` with the reviewer's JSON |
@@ -173,7 +173,7 @@ The engine runs no shell command that a model wrote. Everything a model decides 
 
 ### 3.4 Jobs: programs outside the tick
 
-*As built in SP11.a (docs/design/specialists.md §7.3).* The tick runs a mechanical step to its end, so a program that runs for minutes (a lane's first import or build, a proof run) runs as a **job** instead: a worker process the engine starts and polls. SP11.a builds the mechanism only. The tick starts no job yet: SP11.b moves `[lane] setup` onto it, and SP13.b adds the proof step.
+*As built in SP11.a (docs/design/specialists.md §7.3).* The tick runs a mechanical step to its end, so a program that runs for minutes (a lane's first import or build, a proof run) runs as a **job** instead: a worker process the engine starts and polls. SP11.a builds the mechanism; SP11.b puts it in the tick (below) with `[lane] setup` as its first job, and SP13.b adds the proof step.
 
 - **The trait.** `caster_engine::jobs::Jobs` sits beside `Agents`, with `start`, `poll`, `cancel` and `alive`. `ProcessJobs` runs the engine's own binary as the worker. `ScriptedJobs`, behind the `fake-agents` feature like the scripted agents, plays per kind and slice how many polls a job runs and how it ends: done, failed, lost or never.
 - **The job's directory.** `@ops/engine/jobs/<step>/` holds:
@@ -210,6 +210,19 @@ The engine runs no shell command that a model wrote. Everything a model decides 
   - A process that left its tree (Windows) or its group (Unix) survives a kill. A Windows Job Object would catch it, but it needs `unsafe`, which the workspace forbids, or a new crate (the cut's "Para o dono").
   - An item started in the instant between its spawn and `running.json` is missed by a cancel on Unix.
   - A worker the engine started but did not record yet survives a crash of the engine (SP11.b records the step before `start`, as it does for agents). A start that failed leaves its directory, so the same step ID cannot start a job again: a retry is a new step.
+
+*As built in SP11.b.* Jobs run in the tick.
+
+- **Lane setup is a job.** A launch's worktree step runs `git worktree add` and `lane setup --id <ID>` in the tick with `no_steps` (an input the engine sets, not on the command line), which records the lane, links and copies but runs no command. The `[lane] setup` commands (`caster_flow::lane_setup_commands`, from the main root's trusted config) become the job's items, one per command, each as `lane setup` runs it: `sh -c <command>` in the worktree, the step environment over the engine's (only the variables that differ from the engine's are written in `job.json`), the gate's timeout. An item is named by its command on one line. The job stops at the first command that fails (no `keep_going`), as `lane setup` does. Without setup commands the step ends done in the tick and the build starts at once, as before.
+- **Recorded first.** The step's record names its job (`jobs::planned`: the directory, the digest of the `job.json` about to be written, the item count) before `Jobs::start`, so a crash during the start leaves a step whose directory recovery can find. A start that fails fails the step. A crash before the directory was made leaves a step none of whose commands ran: the next start starts its job, the commands read again from the trusted config, since `next` proposes no launch of a slice whose lane is recorded.
+- **Step 1 of the tick** polls each running job step beside the agent steps. Its `job.done` follows the results. An end is judged by the engine (§3.4 above): done, the worktree step's result says `lane setup ran <n> steps`; failed, the step fails with `GATE_FAILED: lane setup step <n> of <total> failed (<how>): <command>` and the command's last output lines, as `lane setup` said it, and the launch fails as before.
+- **The build starts on a later tick.** `next` proposes no launch for a slice whose lane is recorded, so the plan starts, before the actions of `next`, the build of every slice whose last step is a worktree step that ended done and that is not merged: an agent step held back as a launch is (the `max_agents` slots, the holds, a blocking question, a specialist that starts nothing). The same rule covers an engine that ended between a worktree step and its build. A build that failed to start is a step after the worktree step, so it is not started again.
+- **Outside `max_agents`.** A job step is not an agent step and takes no agent slot. Setup jobs are bounded by the launches (`[lane] max_parallel`); `[proof] max_jobs` will cap proof jobs only (SP13.b).
+- **A worker that is gone.** A job whose worker is gone with items left (`Lost`) gets a new worker once (`Jobs::restart`: a fresh one-time token for the same `job.json`, `jobs::rearm`), recorded as a resume (`step.started` with `resumed`, `recoveries` 1); the new worker runs only the items with no result and fails one an earlier worker started, so a command never runs twice. A job whose worker never started gets its first without spending that restart. Lost again, the step fails, after `Jobs::cancel` kills the item a dead worker may have left running (only a pid that still started at its recorded time).
+- **Soft spots.** A worker whose start time could not be read right after its spawn counts as gone, as an agent's does: a second worker then fails the item the first still runs, as interrupted, and kills it; nothing runs twice. An engine that dies between a restart's spawn and its record leaves the same two workers, with the same outcome. Job directories stay under `@ops/engine/jobs/` after the lane's cleanup.
+- **Items see no token.** A setup command gets the engine's environment less every caster token (§3.4 above), where the in-process `lane setup` passed the engine's own; a command that ran `caster` as the engine cannot.
+- **Stop.** `engine stop` leaves a running job's worker running (a setup command cut half way could not run again), and the next start re-attaches it.
+- **The binary** runs `ProcessJobs::current()`, its own `job` command. `Engine::new` runs no job (`NoJobs`) until `Engine::with_jobs`.
 
 ## 4. Starting Claude
 
@@ -358,6 +371,7 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
   - An agent step found running with no agent was written but never handed to its agent. It starts again, as the same step and attempt and without counting a recovery. A build or a review needs its lane's worktree to start again (never the main checkout); without it, or without agents, the step fails. The same rule applies when one starts: only a brief (and, from E3, a plan) runs in the main checkout, and a build, review, decide or fix without its worktree fails with "no worktree for lane <ID>".
   - A stop records `engine.stopped` even when `state.json` cannot be written.
   - A mechanical step found running fails ("the engine stopped during this mechanical step"). Its op either completed or rolled back, and the next tick's `next` derives what is left.
+  - *SP11.b.* A job step found running (§3.4) is followed again when its worker is alive (pid and start time). Otherwise its results are read: an end is recorded, and items left with no result get a new worker once, which runs only those. A launch's setup job whose directory was never made (the engine ended before its start) starts now, none of its commands having run; any other such job fails.
   - The acceptance test starts the engine through the registry with the owner's capabilities, since the built binary refuses the owner act without a terminal (which it asserts). It then reads `caster engine status` through the built binary.
 
 ## 9. The app

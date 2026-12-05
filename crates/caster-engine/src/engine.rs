@@ -3,8 +3,9 @@
 //! [`Engine::run`] takes the lock, recovers the steps of an earlier run, then ticks every [`EngineOptions::tick`]
 //! until `engine stop` asks it to stop. Each [`Engine::tick`]:
 //!
-//! 1. reconciles the running agent steps ([`Agents::poll`]); a run that ends waiting on the owner leaves its step
-//!    `waiting_owner` (engine §7);
+//! 1. reconciles the running agent steps ([`Agents::poll`]) and job steps ([`Jobs::poll`]); a run that ends waiting
+//!    on the owner leaves its step `waiting_owner` (engine §7); a job whose worker is gone with items left gets a new
+//!    worker once ([`Jobs::restart`]), which runs only the items with no result;
 //! 2. reads the hold, the budget verdict, the owner's questions and the ranked actions of `next`
 //!    ([`caster_state::tick_view`]), and tends the specialists it paused: a pause whose question the owner answered
 //!    lifts (specialists §9.2, the contract nonce); with the config's retirements and the owner's holds they are the
@@ -15,12 +16,14 @@
 //! 4. plans what may start ([`plan`]): at most `[engine] max_agents` agent steps at once, none during an owner
 //!    hold, no agent step under a budget hold and no opus-role step under a slow verdict, no launch of a slice an
 //!    open question of a waiting step blocks, no agent step of a slice whose specialist starts nothing (retired,
-//!    held by the owner or paused: R-SPEC-05); mechanical steps one at a time, after which the tick ends because
-//!    the project changed;
-//! 5. starts it: a mechanical step runs to its end inside the tick, an agent step is handed to [`Agents`];
+//!    held by the owner or paused: R-SPEC-05); first the build of a launch whose worktree step ended done since;
+//!    mechanical steps one at a time, after which the tick ends because the project changed;
+//! 5. starts it: a mechanical step runs to its end inside the tick, but for a launch's `[lane] setup` commands,
+//!    which run as a job outside it (SP11.b, [`Jobs`]); an agent step is handed to [`Agents`];
 //! 6. writes `state.json`.
 
 use crate::agents::{AgentEnd, AgentPoll, AgentTask, AgentWait, Agents};
+use crate::jobs::{self, JobEnd, JobEnv, JobItem, JobPoll, JobTask, Jobs, NoJobs};
 use crate::sessions::{CachedSessions, SESSIONS_TTL, SessionsMemo};
 use crate::{mech, store};
 use caster_contracts::config::{ProjectConfig, RoleModel};
@@ -489,6 +492,43 @@ fn tag(n: u32) -> String {
     format!("Q{n}")
 }
 
+/// The launches whose build is due: the slice's last step is its worktree step, which ended done (its `[lane]
+/// setup` ran as a job and ended after the tick that started it, or the engine ended between the worktree and its
+/// build), the slice is not merged, and `next` proposes no review, decision or merge of it (work done elsewhere
+/// moved it on). Each such worktree step, in slice order. A worktree step a build, or any other step of the slice,
+/// followed is not one: a build that failed to start fails as it always did.
+fn builds_due<'a>(steps: &'a [StepRecord], view: &TickView) -> Vec<&'a StepRecord> {
+    let mut last: BTreeMap<&str, &StepRecord> = BTreeMap::new();
+    for s in steps {
+        if let Some(id) = s.slice.as_deref() {
+            last.insert(id, s);
+        }
+    }
+    let moved_on = |id: &str| {
+        view.actions.iter().any(|a| {
+            a.id.as_deref() == Some(id) && matches!(a.kind, ActionKind::Review | ActionKind::Decide | ActionKind::Merge)
+        })
+    };
+    last.into_iter()
+        .filter(|(id, s)| {
+            s.kind == StepKind::Worktree
+                && s.state == StepState::Done
+                && !view.merged.iter().any(|m| m == id)
+                && !moved_on(id)
+        })
+        .map(|(_, s)| s)
+        .collect()
+}
+
+/// The action a due build serves: its launch's, as the worktree step recorded it.
+fn launch_action(slice: &str, why: &str) -> NextAction {
+    let mut a = NextAction::default();
+    a.kind = ActionKind::Launch;
+    a.id = Some(slice.to_string());
+    a.why = why.to_string();
+    a
+}
+
 /// The slices that open questions of waiting steps block (their `blocks`): they do not launch (engine §7).
 fn blocked_slices(view: &TickView, steps: &[StepRecord]) -> BTreeSet<String> {
     steps
@@ -516,6 +556,11 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 /// - during an owner hold, nothing;
 /// - first, at most one cleanup, for a slice of `cleanups` (merged, its engine lane still there); it does not end
 ///   the plan;
+/// - then the build of each launch whose worktree step ended done and is still the slice's last step ([`builds_due`]:
+///   its `[lane] setup` commands ran as a job, which ended after the tick that started it, or the engine ended
+///   between the worktree and its build), an agent step held back as a launch is (the slots, the holds, a blocking
+///   question, a specialist that starts nothing); `next` no longer proposes the launch of such a slice, whose lane is
+///   recorded, and an action of `next` for it waits;
 /// - an agent step (a launch's build included) only while fewer than `[engine] max_agents` run, not under a budget
 ///   hold, not for an opus role under a slow verdict, and never when `agents` is false;
 /// - a mechanical step (push, merge) or a launch ends the plan: it changes the project, so the next tick ranks
@@ -636,6 +681,38 @@ pub fn plan(
     let mut held_back: Vec<String> = Vec::new();
     // The specialists that start nothing whose slices had a step to start (R-SPEC-05, specialists §9.2).
     let mut paused_back: BTreeSet<String> = BTreeSet::new();
+    // First the builds of the launches under way (SP11.b): an agent step each, held back as a launch is.
+    let mut due: BTreeSet<String> = BTreeSet::new();
+    for wt in builds_due(steps, view) {
+        let Some(id) = wt.slice.clone() else {
+            continue;
+        };
+        due.insert(id.clone());
+        let slice = Some(id.as_str());
+        if busy(steps, StepKind::Build, false, slice) {
+            continue;
+        }
+        if blocked.contains(&id) {
+            held_back.push(id);
+            continue;
+        }
+        if let Some(sp) = specialist_for(cfg, slice).filter(|sp| view.paused_specialists.contains_key(sp)) {
+            paused_back.insert(sp);
+            continue;
+        }
+        if !may_run(view, cfg, agents, StepKind::Build, slice, free) {
+            continue;
+        }
+        free -= 1;
+        out.starts.push(Start {
+            kind: StepKind::Build,
+            launch: false,
+            slice: Some(id.clone()),
+            attempt: wt.attempt.max(1),
+            action: launch_action(&id, &wt.action),
+            request: None,
+        });
+    }
     // A mechanical step or a launch ends the plan: it changes the project.
     let mut closed = false;
     for a in &view.actions {
@@ -643,7 +720,7 @@ pub fn plan(
             continue;
         };
         let slice = a.id.as_deref();
-        if busy(steps, kind, launch, slice) {
+        if busy(steps, kind, launch, slice) || slice.is_some_and(|id| due.contains(id)) {
             continue;
         }
         if launch && slice.is_some_and(|id| blocked.contains(id)) {
@@ -872,6 +949,8 @@ pub struct Engine {
     ops: PathBuf,
     ctx_for: CtxFactory,
     agents: Box<dyn Agents>,
+    /// The job side ([`Engine::with_jobs`]): none by default.
+    jobs: Box<dyn Jobs>,
     registry: Registry,
     opts: EngineOptions,
     pid: u32,
@@ -906,6 +985,7 @@ impl Engine {
             ops,
             ctx_for,
             agents,
+            jobs: Box::new(NoJobs),
             registry: caster::registry(),
             opts,
             pid: std::process::id(),
@@ -921,6 +1001,14 @@ impl Engine {
             version_read: None,
             sessions: Arc::new(Mutex::new(SessionsMemo::default())),
         }
+    }
+
+    /// The engine with `jobs` for its job steps (a launch's `[lane] setup` commands): the binary's
+    /// [`crate::ProcessJobs`], a test's fake. Without it every job fails to start, and a launch with setup commands
+    /// fails.
+    pub fn with_jobs(mut self, jobs: Box<dyn Jobs>) -> Self {
+        self.jobs = jobs;
+        self
     }
 
     /// The reset of the usage limit that holds the agent steps, while it holds (E3).
@@ -1053,7 +1141,9 @@ impl Engine {
     }
 
     /// Stops: every running agent step is cancelled ([`Agents::cancel`]) and stays resumable; `engine.stopped` is
-    /// recorded and `state.json` says stopped. Returns the cancelled steps.
+    /// recorded and `state.json` says stopped. Returns the cancelled steps. A running job step goes on: its worker
+    /// outlives the engine, and the next start re-attaches it ([`Engine::recover`]); a setup command cut half way
+    /// could not run again.
     pub fn shutdown(&mut self, reason: &str) -> Result<Vec<String>, CasterError> {
         let now = self.ctx().map_or_else(|_| Utc::now(), |c| c.now());
         let mut cancelled = Vec::new();
@@ -1084,10 +1174,12 @@ impl Engine {
 
     /// Recovery (engine §8): a running agent step whose process is alive (pid and start time) is followed again; a
     /// dead one is resumed once, then failed; a running agent step with no agent was lost before its agent started,
-    /// and starts again (not a recovery); a running mechanical step failed with the engine; a step a stop cancelled
-    /// is resumed. A step of a specialist that starts nothing (R-SPEC-05) is not resumed: one a stop cancelled stays
-    /// cancelled and resumable, and a dead one becomes so, its one recovery counted, until a tick finds its
-    /// specialist free again ([`Engine::resume_deferred`]); one with no agent fails, as its start would.
+    /// and starts again (not a recovery); a running job step is re-attached to its live worker, or read and, with
+    /// items left, given a new worker once ([`Engine::recover_job`]); any other running mechanical step failed with
+    /// the engine; a step a stop cancelled is resumed. A step of a specialist that starts nothing (R-SPEC-05) is not
+    /// resumed: one a stop cancelled stays cancelled and resumable, and a dead one becomes so, its one recovery
+    /// counted, until a tick finds its specialist free again ([`Engine::resume_deferred`]); one with no agent fails,
+    /// as its start would.
     pub fn recover(&mut self, ctx: &Ctx) {
         self.version_read = None;
         let now = ctx.now();
@@ -1099,6 +1191,10 @@ impl Engine {
             let Some(agent) = rec.agent.clone() else {
                 if rec.kind.is_agent() {
                     self.start_again(ctx, rec, now);
+                    continue;
+                }
+                if rec.job.is_some() {
+                    self.recover_job(ctx, rec, now);
                     continue;
                 }
                 // A slices step that stopped half way is run again by the next tick: its plan file stays (E3).
@@ -1248,7 +1344,125 @@ impl Engine {
         }
     }
 
-    /// Polls every running agent step and records the ones that ended.
+    /// A running job step at the start (engine §8, SP11.b): a live worker (pid and start time) is followed again; a
+    /// job whose directory was never made (the engine ended before its start) starts now when it is a launch's setup
+    /// (none of its commands ran), and fails otherwise; else its results are read: an end is recorded, and items left
+    /// with no result get a new worker once ([`Engine::restart_job`]), which runs only those and never one an earlier
+    /// worker started.
+    fn recover_job(&mut self, ctx: &Ctx, mut rec: StepRecord, now: DateTime<Utc>) {
+        let Some(job) = rec.job.clone() else {
+            return;
+        };
+        if job.pid.is_some() && self.jobs.alive(&job) {
+            return;
+        }
+        if job.pid.is_none() && !Path::new(&job.dir).exists() {
+            // The engine ended before the job's directory was made: none of its items ran. A launch's setup starts
+            // now, its commands read again from the trusted config, since `next` proposes no launch of a slice whose
+            // lane is recorded; any other job fails.
+            let setup = (rec.kind == StepKind::Worktree)
+                .then(|| {
+                    let slice = rec.slice.clone().unwrap_or_default();
+                    ctx.project()
+                        .and_then(|p| mech::checked_lane_dir(p, &slice))
+                        .and_then(|dir| caster_flow::lane_setup_commands(ctx, &dir))
+                })
+                .transpose();
+            match setup {
+                Ok(Some(cmds)) => {
+                    let worktree = worktree_part(&rec.result).to_string();
+                    self.setup_job(ctx, rec, &worktree, &cmds);
+                }
+                Ok(None) => self.fail(
+                    ctx,
+                    rec,
+                    "the engine stopped before this step's job started; none of its items ran".into(),
+                ),
+                Err(e) => self.fail(
+                    ctx,
+                    rec,
+                    format!(
+                        "the engine stopped before this step's setup job started, and it cannot start again: {}",
+                        e.message
+                    ),
+                ),
+            }
+            return;
+        }
+        let before = rec.clone();
+        match self.jobs.poll(ctx, &mut rec) {
+            JobPoll::Ended(end) => self.job_ended(&mut rec, end, now),
+            JobPoll::Lost => self.restart_job(ctx, rec),
+            JobPoll::Running => {
+                if rec != before {
+                    self.persist(&rec);
+                }
+            }
+        }
+    }
+
+    /// A job step whose worker is gone with items left: a new worker ([`Jobs::restart`]), recorded as a resume, which
+    /// runs only the items with no result; one already restarted fails instead, as an agent step resumes once, its
+    /// left item killed ([`Engine::fail_job`]). A job whose worker never started gets its first without spending
+    /// that restart.
+    fn restart_job(&mut self, ctx: &Ctx, mut rec: StepRecord) {
+        let progress = rec.job.as_ref().map_or_else(String::new, |j| {
+            format!(" ({} of {} items have a result)", j.done, j.items)
+        });
+        // A job whose worker never started (the engine ended between recording it and starting it) lost none: its
+        // first worker does not spend the one restart.
+        let had_worker = rec.job.as_ref().is_some_and(|j| j.pid.is_some());
+        if had_worker && rec.recoveries >= 1 {
+            let why = format!("the job's worker ended again after its one restart{progress}");
+            return self.fail_job(ctx, rec, why);
+        }
+        if had_worker {
+            rec.recoveries += 1;
+        }
+        match self.jobs.restart(ctx, &rec) {
+            Ok(job) => {
+                rec.job = Some(job);
+                self.begin(&rec, true);
+            }
+            Err(e) => {
+                let why = format!("the job's worker could not start again{progress}: {}", e.message);
+                self.fail_job(ctx, rec, why);
+            }
+        }
+    }
+
+    /// Fails a job step whose worker is gone with items left, first killing the item a dead worker may have left
+    /// running ([`Jobs::cancel`]: only a pid that still started at its recorded time), so it does not go on changing
+    /// the lane once the step is failed.
+    fn fail_job(&mut self, ctx: &Ctx, mut rec: StepRecord, error: String) {
+        self.jobs.cancel(&mut rec);
+        self.fail(ctx, rec, error);
+    }
+
+    /// A job step that ended, as the engine judged its results: done when every item passed, else failed. A
+    /// launch's worktree step says how its `[lane] setup` went, as `lane setup` says it.
+    fn job_ended(&mut self, rec: &mut StepRecord, end: JobEnd, now: DateTime<Utc>) {
+        let total = rec.job.as_ref().map_or(0, |j| j.items);
+        rec.state = if end.ok { StepState::Done } else { StepState::Failed };
+        if rec.kind == StepKind::Worktree {
+            let base = worktree_part(&rec.result).to_string();
+            if end.ok {
+                rec.result = clip(&setup_line(&base, total, false));
+                rec.error = None;
+            } else {
+                rec.result = clip(&base);
+                rec.error = Some(setup_error(&end, total));
+            }
+        } else {
+            rec.result = clip(&format!("{} of {total} job items have a result", end.results.len()));
+            rec.error = if end.ok { None } else { end.error };
+        }
+        rec.ended_at = Some(now);
+        self.end(rec);
+    }
+
+    /// Polls every running agent step and job step, and records the ones that ended; a job whose worker is gone
+    /// with items left gets a new worker once ([`Engine::restart_job`]).
     fn reconcile(&mut self, ctx: &Ctx) {
         for mut rec in files::read_steps(&self.ops)
             .into_iter()
@@ -1269,6 +1483,19 @@ impl Engine {
                 // The agents may have updated the step's tallies (run time, stalls, send-backs, cost).
                 _ if rec != before => self.persist(&rec),
                 _ => {}
+            }
+        }
+        for mut rec in files::read_steps(&self.ops)
+            .into_iter()
+            .filter(|s| s.state == StepState::Running && s.agent.is_none() && s.job.is_some())
+        {
+            let before = rec.clone();
+            match self.jobs.poll(ctx, &mut rec) {
+                JobPoll::Ended(end) => self.job_ended(&mut rec, end, ctx.now()),
+                JobPoll::Lost => self.restart_job(ctx, rec),
+                // The count of items with a result may have moved.
+                JobPoll::Running if rec != before => self.persist(&rec),
+                JobPoll::Running => {}
             }
         }
     }
@@ -1722,18 +1949,7 @@ impl Engine {
                 let rec = self.mechanical(ctx, StepKind::Slices, &s, mech::slices);
                 ids.push(rec.step);
             }
-            StepKind::Build if s.launch => {
-                let mut dir = None;
-                let rec = self.mechanical(ctx, StepKind::Worktree, &s, |reg, c| {
-                    let (d, line) = mech::worktree(reg, c, &slice)?;
-                    dir = Some(d);
-                    Ok(line)
-                });
-                ids.push(rec.step);
-                if let Some(d) = dir.filter(|_| rec.state == StepState::Done) {
-                    ids.push(self.start_agent(ctx, p, &s, d));
-                }
-            }
+            StepKind::Build if s.launch => ids.extend(self.launch(ctx, p, &s)),
             kind => {
                 // A plan and a brief run in the main checkout; a build, a review, a decide or a fix without its lane
                 // fails.
@@ -1752,6 +1968,84 @@ impl Engine {
             }
         }
         ids
+    }
+
+    /// A launch (engine §3.1, SP11.b): its worktree step runs `git worktree add` and `lane setup`'s records, links and
+    /// copies in the tick ([`mech::worktree`]); its `[lane] setup` commands run as a job, one item per command, each
+    /// as `lane setup` runs it, stopping at the first that fails. The step records its job before the worker starts,
+    /// so a recovery finds the job's directory; a job that cannot start fails the step. The build starts on a later
+    /// tick, once the job ended done ([`plan`]); without setup commands the step ends done here, and the build starts
+    /// at once. Returns the steps it started.
+    fn launch(&mut self, ctx: &Ctx, p: &ProjectHandle, s: &Start) -> Vec<String> {
+        let slice = s.slice.clone().unwrap_or_default();
+        let mut rec = self.record_for(ctx, StepKind::Worktree, s);
+        self.begin(&rec, false);
+        let lane = match mech::worktree(&self.registry, ctx, &slice) {
+            Ok(lane) => lane,
+            Err(e) => {
+                let step = rec.step.clone();
+                self.fail(ctx, rec, format!("{}: {}", e.code.as_str(), e.message));
+                return vec![step];
+            }
+        };
+        if lane.setup.is_empty() {
+            rec.state = StepState::Done;
+            rec.result = clip(&setup_line(&lane.line, 0, false));
+            rec.ended_at = Some(ctx.now());
+            self.end(&rec);
+            return vec![rec.step.clone(), self.start_agent(ctx, p, s, lane.dir)];
+        }
+        let step = rec.step.clone();
+        self.setup_job(ctx, rec, &lane.line, &lane.setup);
+        vec![step]
+    }
+
+    /// Starts the job of a worktree step's `[lane] setup` commands (`worktree` is the step's own line): the step
+    /// records its planned job first ([`jobs::planned`]), so a recovery finds the job's directory, then
+    /// [`Jobs::start`]; a job that cannot start fails the step. With no command the step ends done.
+    fn setup_job(&mut self, ctx: &Ctx, mut rec: StepRecord, worktree: &str, setup: &[caster_flow::SetupCommand]) {
+        let total = u32::try_from(setup.len()).unwrap_or(u32::MAX);
+        if setup.is_empty() {
+            rec.state = StepState::Done;
+            rec.result = clip(&setup_line(worktree, 0, false));
+            rec.ended_at = Some(ctx.now());
+            self.end(&rec);
+            return;
+        }
+        let task = JobTask {
+            step: rec.step.clone(),
+            kind: StepKind::Worktree,
+            slice: rec.slice.clone(),
+            items: setup_items(setup),
+            keep_going: false,
+        };
+        rec.result = clip(&setup_line(worktree, total, true));
+        match jobs::planned(&self.ops, &task) {
+            Ok(job) => rec.job = Some(job),
+            Err(e) => {
+                let why = format!("the setup job cannot start: {}: {}", e.code.as_str(), e.message);
+                return self.fail(ctx, rec, why);
+            }
+        }
+        self.persist(&rec);
+        match self.jobs.start(ctx, &task) {
+            Ok(job) => {
+                rec.job = Some(job);
+                self.persist(&rec);
+            }
+            Err(e) => {
+                let why = format!("the setup job did not start: {}: {}", e.code.as_str(), e.message);
+                self.fail(ctx, rec, why);
+            }
+        }
+    }
+
+    /// Ends a step failed with `error`.
+    fn fail(&mut self, ctx: &Ctx, mut rec: StepRecord, error: String) {
+        rec.state = StepState::Failed;
+        rec.error = Some(error);
+        rec.ended_at = Some(ctx.now());
+        self.end(&rec);
     }
 
     /// The lane's worktree for a build, a review, a decide or a fix: the engine's own, else the one `lanes.json`
@@ -2006,6 +2300,92 @@ impl Engine {
         s.paused_specialists = self.paused.clone();
         s.confirmed_contracts = self.confirmed.clone();
         store::write_state(&self.ops, &s)
+    }
+}
+
+/// The longest name a setup item gets: its command on one line, cut.
+const SETUP_NAME_MAX: usize = 180;
+
+/// The job items of a launch's `[lane] setup` commands, one per command, each as `lane setup` runs it: its shell,
+/// `-c` and the command, in the worktree, over the engine's environment (the worker's), with the gate's timeout.
+/// An item is named by its command on one line (cut at [`SETUP_NAME_MAX`] characters, and numbered when another
+/// command has the same name).
+fn setup_items(cmds: &[caster_flow::SetupCommand]) -> Vec<JobItem> {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    cmds.iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let flat = c.command.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut name: String = flat.chars().take(SETUP_NAME_MAX).collect();
+            if flat.chars().count() > SETUP_NAME_MAX {
+                name.push_str("...");
+            }
+            if name.is_empty() {
+                name = "(an empty command)".into();
+            }
+            if names.contains(&name) {
+                name = format!("{name} #{}", i + 1);
+            }
+            names.insert(name.clone());
+            let timeout = c.timeout.as_secs().clamp(1, jobs::MAX_TIMEOUT_SECS);
+            let mut item = JobItem::new(
+                name,
+                c.program.clone(),
+                c.cwd.to_string_lossy().replace('\\', "/"),
+                timeout,
+            );
+            item.argv = c.argv.clone();
+            item.env = JobEnv::Overlay {
+                set: c.set.iter().cloned().collect(),
+                remove: c.remove.clone(),
+            };
+            item
+        })
+        .collect()
+}
+
+/// The marker that ends a worktree step's own line in its result, before what `lane setup` did.
+const SETUP_MARK: &str = "; lane setup ";
+
+/// A worktree step's result: the worktree's line, then `lane setup ran 2 steps`, or `runs 2 steps as a job` while its
+/// job runs.
+fn setup_line(worktree: &str, n: u32, running: bool) -> String {
+    let steps = if n == 1 { "step" } else { "steps" };
+    if running {
+        format!("{worktree}{SETUP_MARK}runs {n} {steps} as a job")
+    } else {
+        format!("{worktree}{SETUP_MARK}ran {n} {steps}")
+    }
+}
+
+/// The worktree's own line of a worktree step's result ([`setup_line`]).
+fn worktree_part(result: &str) -> &str {
+    result.split(SETUP_MARK).next().unwrap_or_default()
+}
+
+/// The error of a launch's setup job that failed, as `lane setup` words it: the first failed command, how it ended,
+/// and its output's last lines; else what the job's files said.
+fn setup_error(end: &JobEnd, total: u32) -> String {
+    let code = ErrorCode::GateFailed.as_str();
+    match end.results.iter().find(|r| !r.ok()) {
+        Some(f) => {
+            let mut msg = format!(
+                "{code}: lane setup step {} of {total} failed ({}): {}",
+                f.n,
+                f.status_word(),
+                f.name
+            );
+            let tail = caster_io::gitx::scrub_urls(f.tail.trim_end());
+            if !tail.trim().is_empty() {
+                msg.push('\n');
+                msg.push_str(&tail);
+            }
+            msg
+        }
+        None => format!(
+            "{code}: lane setup: {}",
+            end.error.as_deref().unwrap_or("its job failed")
+        ),
     }
 }
 

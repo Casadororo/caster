@@ -3,8 +3,9 @@
 //! One engine runs per project, detached, started by the owner act `caster engine start` (in the `caster` lib)
 //! as `caster-engine run --project <id>`. It ticks every 2 s: it reads the hold, the budget verdict and the ranked
 //! actions of `next`, runs the mechanical steps itself (push, a clean merge, a lane's worktree, the cleanup after a
-//! merge, the slices of a plan) through the op registry in-process, and hands the agent steps (plan, brief, build,
-//! review, decide, fix) to an [`Agents`] implementation. Its files live under `@ops/engine/`
+//! merge, the slices of a plan) through the op registry in-process, but for a lane's `[lane] setup` commands, which
+//! run as a job ([`Jobs`]), and hands the agent steps (plan, brief, build, review, decide, fix) to an [`Agents`]
+//! implementation. Its files live under `@ops/engine/`
 //! ([`caster_state::engine`] reads them).
 //!
 //! - [`Engine`]: the lock, the loop, the tick, recovery, the usage-limit hold and the stop;
@@ -13,7 +14,7 @@
 //! - [`contract`]: the contract a step's system prompt appends, a specialist's rendered from the integration head;
 //! - [`intake`]: a plan step that takes in an owner request: its roster, prompt, schema, routing and outcome;
 //! - [`jobs`]: programs the engine runs outside its tick, through a [`Jobs`] implementation: [`ProcessJobs`] starts
-//!   `caster-engine job` workers (the tick starts none yet);
+//!   `caster-engine job` workers; a launch's `[lane] setup` commands are the first job the tick starts;
 //! - [`mech`]: the mechanical steps;
 //! - [`sessions`]: the Claude sessions the engine reads, at most once a minute;
 //! - [`store`]: what the engine writes.
@@ -39,4 +40,4 @@ pub use engine::{
     MAX_WAIT_ROUNDS, PLAN_WHY, Plan, Reply, SLICES_WHY, Start, VERSION, intake_why, limit_reset, limit_until, plan,
     reply_to, wrong_project,
 };
-pub use jobs::{ItemResult, JobEnd, JobItem, JobPoll, JobTask, Jobs, ProcessJobs};
+pub use jobs::{ItemResult, JobEnd, JobItem, JobPoll, JobTask, Jobs, NoJobs, ProcessJobs};

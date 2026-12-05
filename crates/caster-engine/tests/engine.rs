@@ -1,6 +1,7 @@
 //! The engine's behaviours (brief E1b): the lock, the tick's scheduling, the mechanical steps, the lane worktree,
 //! stop and recovery, with the scripted fake `Agents` and real ops in a real repository; and its jobs (SP11.a): the
-//! `caster-engine job` worker, its token, results and kills.
+//! `caster-engine job` worker, its token, results and kills; and a launch's `[lane] setup` as a job in the tick
+//! (SP11.b): the tick goes on while it runs, the build starts when it ends, recovery reruns only what has no result.
 
 mod common;
 
@@ -11,7 +12,9 @@ use caster_contracts::engine::{
 };
 use caster_contracts::state::ActionKind;
 use caster_engine::jobs::{self, JobEnv};
-use caster_engine::scripted::{Call, Outcome, Script, ScriptStep, ScriptedAgents};
+use caster_engine::scripted::{
+    Call, JobCall, JobScript, JobScriptStep, Outcome, Script, ScriptStep, ScriptedAgents, ScriptedJobs,
+};
 use caster_engine::{Engine, ItemResult, JobItem, JobPoll, JobTask, Jobs, ProcessJobs, mech, plan, store};
 use caster_op::EnvFacts;
 use caster_state::TickView;
@@ -2363,4 +2366,541 @@ fn job_items_never_see_a_token() {
     assert_eq!(o.get("SET_HERE").map(String::as_str), Some("1"));
     assert!(!o.contains_key("REMOVED"));
     assert!(!c.contains_key("VISIBLE"), "clear keeps only what it names: {c:?}");
+}
+
+/// A `[lane] setup` command that holds until the test releases it (TK.c: an event, not a delay): `fake-exec` writes
+/// its pid to `pid`, prints its first line, then waits for `<gate>.<n>` before its line `n`.
+fn held_setup(pid: &Path, gate: &Path) -> String {
+    format!(
+        "FAKE_EXEC_GATE={} {} --no-stdin --pid-file {}",
+        sh_quoted(gate),
+        sh_quoted(&caster_testkit::built_bin("fake-exec")),
+        sh_quoted(pid)
+    )
+}
+
+/// Lets a command [`held_setup`] holds go on to its end.
+fn release_setup(gate: &Path) {
+    for n in 1..=32 {
+        let mut file = gate.as_os_str().to_owned();
+        file.push(format!(".{n}"));
+        std::fs::write(std::path::PathBuf::from(file), "").unwrap();
+    }
+}
+
+/// Ticks until `ok`, for at most `secs` seconds: a job's worker runs beside the ticks.
+fn ticks_while_jobs_run(engine: &mut Engine, project: &Project, what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !ok() {
+        assert!(Instant::now() < deadline, "{what}: {:#?}", step_states(project));
+        engine.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The worker's own output of a job step, for a failure message.
+fn worker_log(project: &Project, step: &str) -> String {
+    std::fs::read_to_string(files::job_dir(&project.ops(), step).join(jobs::WORKER_LOG)).unwrap_or_default()
+}
+
+/// SP11.b: a launch's `[lane] setup` command runs as a job, so a long one never holds the loop. The tick that starts
+/// it ends at once, the ticks after it go on while it runs and start no build, a stop leaves its worker running and
+/// the next start re-attaches it, and the build starts on the tick that reads its end.
+#[test]
+fn long_setup_job_does_not_block_tick() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    let scratch = project.repo.scratch().to_path_buf();
+    let (pid, gate) = (scratch.join("setup.pid"), scratch.join("setup.gate"));
+    project.lane_setup(&[held_setup(&pid, &gate)]);
+    project.push();
+    let ops = project.ops();
+    let bin = worker_bin(&scratch);
+    let lane = mech::lane_dir(project.ctx().project().unwrap(), S1);
+    let mut engine = project.engine_with_jobs(
+        Box::new(ScriptedAgents::new(hanging_build(S1))),
+        Box::new(ProcessJobs::new(&bin)),
+    );
+    let guard = engine.open().unwrap();
+
+    // The launch's tick: the worktree and the lane's record are made, the command starts as a job, and the tick ends.
+    let started = engine.tick().unwrap();
+    assert_eq!(started.len(), 1, "{started:?}");
+    let step = started[0].clone();
+    let wt = files::read_step(&ops, &step).unwrap();
+    assert_eq!((wt.kind, wt.state), (StepKind::Worktree, StepState::Running), "{wt:#?}");
+    let job = wt.job.clone().expect("the step records its job");
+    assert_eq!((job.items, job.done), (1, 0));
+    assert!(job.pid.is_some(), "{job:?}");
+    assert!(
+        wt.result.ends_with("; lane setup runs 1 step as a job"),
+        "{}",
+        wt.result
+    );
+    assert!(lane.join("README.md").is_file(), "the worktree is made in the tick");
+    let lanes = std::fs::read_to_string(ops.join("lanes.json")).unwrap();
+    assert!(
+        lanes.contains(S1),
+        "the lane is recorded before its command runs: {lanes}"
+    );
+    assert!(appears(&pid, 60), "the command runs: {}", worker_log(&project, &step));
+
+    // The command holds until the test releases it: the ticks go on meanwhile, and none starts the build.
+    for _ in 0..3 {
+        assert!(engine.tick().unwrap().is_empty());
+    }
+    assert_eq!(files::read_step(&ops, &step).unwrap().state, StepState::Running);
+    assert!(builds_of(&project, S1).is_empty());
+
+    // A stop leaves the worker running; the next start re-attaches it, without a restart.
+    engine.shutdown("test restart").unwrap();
+    drop(guard);
+    drop(engine);
+    let held = files::read_step(&ops, &step).unwrap();
+    assert_eq!(held.state, StepState::Running, "{held:#?}");
+    let runner = ProcessJobs::new(&bin);
+    assert!(
+        runner.alive(held.job.as_ref().unwrap()),
+        "the worker outlives the engine"
+    );
+    let agents = ScriptedAgents::new(hanging_build(S1));
+    let calls = agents.calls();
+    let mut engine = project.engine_with_jobs(Box::new(agents), Box::new(ProcessJobs::new(&bin)));
+    let _guard = engine.open().unwrap();
+    let attached = files::read_step(&ops, &step).unwrap();
+    assert_eq!((attached.state, attached.recoveries), (StepState::Running, 0));
+    assert_eq!(
+        attached.job.as_ref().unwrap().pid,
+        job.pid,
+        "the same worker, followed again"
+    );
+
+    // Released, the command ends; the tick that reads its end starts the build, in the lane's worktree.
+    release_setup(&gate);
+    ticks_while_jobs_run(&mut engine, &project, "the build starts", 120, || {
+        !builds_of(&project, S1).is_empty()
+    });
+    let wt = files::read_step(&ops, &step).unwrap();
+    assert_eq!(wt.state, StepState::Done, "{wt:#?}");
+    assert!(wt.result.ends_with("; lane setup ran 1 step"), "{}", wt.result);
+    assert_eq!(wt.job.as_ref().unwrap().done, 1);
+    let build = builds_of(&project, S1).remove(0);
+    assert_eq!(build.state, StepState::Running, "{build:#?}");
+    assert_eq!((build.attempt, build.action.as_str()), (wt.attempt, wt.action.as_str()));
+    assert!(build.started_at >= wt.ended_at, "{build:#?}");
+    assert_eq!(build.agent.as_ref().unwrap().cwd, fwd(&lane));
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [Call::Start {
+            step: build.step.clone(),
+            kind: StepKind::Build,
+            slice: Some(S1.into()),
+        }]
+    );
+    engine.shutdown("test over").unwrap();
+}
+
+/// SP11.b: the build of a launch whose setup job runs starts on the tick its job ends done, and only then; the plan
+/// starts a build for a done worktree step that is its slice's last step, and for no other.
+#[test]
+fn build_starts_after_its_setup_job_ends() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    project.lane_setup(&["echo one".into(), "echo two".into()]);
+    project.push();
+    let ops = project.ops();
+    let jobs = ScriptedJobs::new(JobScript {
+        jobs: vec![JobScriptStep {
+            kind: StepKind::Worktree,
+            slice: Some(S1.into()),
+            polls: 2,
+            ..JobScriptStep::default()
+        }],
+        ..JobScript::default()
+    });
+    let job_calls = jobs.calls();
+    let agents = ScriptedAgents::new(hanging_build(S1));
+    let calls = agents.calls();
+    let mut engine = project.engine_with_jobs(Box::new(agents), Box::new(jobs));
+    let _guard = engine.open().unwrap();
+
+    // The launch: the worktree step starts its job, one item per command, and no build.
+    let started = engine.tick().unwrap();
+    assert_eq!(started.len(), 1, "{started:?}");
+    let step = started[0].clone();
+    assert_eq!(
+        *job_calls.lock().unwrap(),
+        [JobCall::Start {
+            step: step.clone(),
+            kind: StepKind::Worktree,
+            slice: Some(S1.into()),
+            items: vec!["echo one".into(), "echo two".into()],
+        }]
+    );
+    // Two ticks while the job runs: no build.
+    for _ in 0..2 {
+        assert!(engine.tick().unwrap().is_empty());
+        assert!(calls.lock().unwrap().is_empty(), "{:?}", calls.lock().unwrap());
+        assert_eq!(files::read_step(&ops, &step).unwrap().state, StepState::Running);
+    }
+    // The tick that reads the job's end starts the build.
+    let started = engine.tick().unwrap();
+    let wt = files::read_step(&ops, &step).unwrap();
+    assert_eq!(wt.state, StepState::Done, "{wt:#?}");
+    assert!(wt.result.ends_with("; lane setup ran 2 steps"), "{}", wt.result);
+    let builds = builds_of(&project, S1);
+    assert_eq!(started, [builds[0].step.clone()]);
+    assert_eq!(builds[0].state, StepState::Running);
+    assert_eq!(calls.lock().unwrap().len(), 1, "{:?}", calls.lock().unwrap());
+    engine.tick().unwrap();
+    assert_eq!(builds_of(&project, S1).len(), 1, "one build");
+    engine.shutdown("test over").unwrap();
+
+    // The plan: a done worktree step that is its slice's last step has its build due, and a launch `next` proposes
+    // for that slice waits; not once another step follows it, nor for a merged slice, nor without agents.
+    let why = "briefed, dependencies merged";
+    let wt = ended_step(
+        "20260101-0001-worktree-G1-S1",
+        StepKind::Worktree,
+        Some(S1),
+        StepState::Done,
+        why,
+    );
+    let cfg = caster_contracts::config::ProjectConfig::default();
+    let mut view = TickView::default();
+    view.actions = vec![action(ActionKind::Launch, Some(S1), why)];
+    let p = plan(&view, std::slice::from_ref(&wt), &cfg, true, 2, &[], None);
+    assert_eq!(kinds_of(&p), [(StepKind::Build, Some(S1.to_string()))]);
+    assert!(!p.starts[0].launch, "the worktree is there");
+    assert_eq!(p.starts[0].action.why, why);
+    let failed = ended_step(
+        "20260101-0002-build-G1-S1",
+        StepKind::Build,
+        Some(S1),
+        StepState::Failed,
+        why,
+    );
+    let view = TickView::default();
+    assert!(
+        plan(&view, &[wt.clone(), failed], &cfg, true, 2, &[], None)
+            .starts
+            .is_empty()
+    );
+    let mut merged = TickView::default();
+    merged.merged = vec![S1.into()];
+    assert!(
+        plan(&merged, std::slice::from_ref(&wt), &cfg, true, 2, &[], None)
+            .starts
+            .is_empty()
+    );
+    assert!(
+        plan(&view, std::slice::from_ref(&wt), &cfg, false, 2, &[], None)
+            .starts
+            .is_empty()
+    );
+    let mut moved_on = TickView::default();
+    moved_on.actions = vec![action(ActionKind::Review, Some(S1), "reported")];
+    let p = plan(&moved_on, std::slice::from_ref(&wt), &cfg, true, 2, &[], None);
+    assert_eq!(
+        kinds_of(&p),
+        [(StepKind::Review, Some(S1.to_string()))],
+        "the slice moved on"
+    );
+    // A specialist that starts nothing holds its slice's build back, and the reason says how to lift it.
+    let team = team_config(&[], &[]);
+    let doc = ended_step(
+        "20260101-0003-worktree-DOC1-S1",
+        StepKind::Worktree,
+        Some("DOC1-S1"),
+        StepState::Done,
+        why,
+    );
+    let mut held = TickView::default();
+    held.paused_specialists = [("alpha".to_string(), "`alpha` is held by the owner".to_string())].into();
+    let p = plan(&held, std::slice::from_ref(&doc), &team, true, 2, &[], None);
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    assert_eq!(p.state, EngineWord::Waiting, "{}", p.reason);
+    assert!(p.reason.contains("`alpha` is held by the owner"), "{}", p.reason);
+    let mut running = wt.clone();
+    running.state = StepState::Running;
+    assert!(
+        plan(&view, &[running], &cfg, true, 2, &[], None).starts.is_empty(),
+        "its job still runs"
+    );
+}
+
+/// SP11.b: a setup command that fails fails the launch as `lane setup` did: the worktree step fails with the
+/// command, how it ended and its output's tail, the commands after it never run, and no build starts.
+#[test]
+fn failed_setup_job_fails_the_launch() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    let scratch = project.repo.scratch().to_path_buf();
+    let after = scratch.join("after-ran");
+    project.lane_setup(&[
+        "echo preparing the lane; exit 3".into(),
+        format!("echo ran > {}", sh_quoted(&after)),
+    ]);
+    project.push();
+    let ops = project.ops();
+    let agents = ScriptedAgents::new(hanging_build(S1));
+    let calls = agents.calls();
+    let mut engine = project.engine_with_jobs(Box::new(agents), Box::new(ProcessJobs::new(worker_bin(&scratch))));
+    let _guard = engine.open().unwrap();
+    let step = engine.tick().unwrap().remove(0);
+    ticks_while_jobs_run(&mut engine, &project, "the setup job ends", 120, || {
+        files::read_step(&ops, &step).unwrap().state != StepState::Running
+    });
+    let wt = files::read_step(&ops, &step).unwrap();
+    assert_eq!(wt.state, StepState::Failed, "{wt:#?}");
+    let error = wt.error.clone().unwrap_or_default();
+    assert!(
+        error.starts_with("GATE_FAILED: lane setup step 1 of 2 failed (exit 3): echo preparing the lane; exit 3"),
+        "{error}\n{}",
+        worker_log(&project, &step)
+    );
+    assert!(error.contains("\npreparing the lane"), "the output's tail: {error}");
+    assert!(!after.exists(), "the job stops at the first command that fails");
+    for _ in 0..2 {
+        engine.tick().unwrap();
+    }
+    assert!(builds_of(&project, S1).is_empty());
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "no build: {:?}",
+        calls.lock().unwrap()
+    );
+    engine.shutdown("test over").unwrap();
+}
+
+/// Jobs that make a job's files and start no worker: the record names a pid that has ended, as after a crash.
+struct DeadWorkerJobs;
+
+impl Jobs for DeadWorkerJobs {
+    fn start(&mut self, ctx: &caster_op::Ctx, task: &JobTask) -> Result<StepJob, caster_contracts::CasterError> {
+        let ops = ctx.project()?.ops_dir.clone();
+        let (mut job, _) = jobs::create(&ops, task, ctx.now())?;
+        job.pid = Some(dead_pid());
+        Ok(job)
+    }
+
+    fn poll(&mut self, _ctx: &caster_op::Ctx, _step: &mut StepRecord) -> JobPoll {
+        JobPoll::Running
+    }
+
+    fn cancel(&mut self, _step: &mut StepRecord) {}
+
+    fn restart(&mut self, _ctx: &caster_op::Ctx, _step: &StepRecord) -> Result<StepJob, caster_contracts::CasterError> {
+        Err(caster_contracts::CasterError::new(
+            ErrorCode::Internal,
+            "this engine restarts no job",
+        ))
+    }
+}
+
+/// SP11.b: an engine that starts after a setup job's worker died gives it a new worker, which runs only the
+/// commands that have no result: a command that has one never runs again, and the build starts once the job ends.
+#[test]
+fn recovered_job_reruns_only_missing_items() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    let scratch = project.repo.scratch().to_path_buf();
+    let log = scratch.join("setup.log");
+    let cmds: Vec<String> = (1..=3).map(|n| format!("echo {n} >> {}", sh_quoted(&log))).collect();
+    project.lane_setup(&cmds);
+    project.push();
+    let ops = project.ops();
+
+    // The first engine starts the launch's job, whose worker dies after the first command's result; so does the
+    // engine.
+    let mut engine = project.engine_with_jobs(
+        Box::new(ScriptedAgents::new(Script::default())),
+        Box::new(DeadWorkerJobs),
+    );
+    let guard = engine.open().unwrap();
+    let step = engine.tick().unwrap().remove(0);
+    drop(guard);
+    drop(engine);
+    let dead = files::read_step(&ops, &step).unwrap().job.unwrap().pid;
+    assert!(dead.is_some());
+    let dir = files::job_dir(&ops, &step);
+    let spec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(files::JOB_FILE)).unwrap()).unwrap();
+    assert_eq!(spec["items"][0]["name"], cmds[0].as_str());
+    let first = hand_result(&dir, 1, &cmds[0], 0);
+
+    // The next start finds the worker gone with two commands left: a new worker, once, for those two only.
+    let agents = ScriptedAgents::new(hanging_build(S1));
+    let calls = agents.calls();
+    let mut engine = project.engine_with_jobs(Box::new(agents), Box::new(ProcessJobs::new(worker_bin(&scratch))));
+    let _guard = engine.open().unwrap();
+    let rec = files::read_step(&ops, &step).unwrap();
+    assert_eq!((rec.state, rec.recoveries), (StepState::Running, 1), "{rec:#?}");
+    assert_ne!(rec.job.as_ref().unwrap().pid, dead, "a new worker");
+    ticks_while_jobs_run(
+        &mut engine,
+        &project,
+        "the build starts after the recovered job",
+        120,
+        || !builds_of(&project, S1).is_empty(),
+    );
+    let rec = files::read_step(&ops, &step).unwrap();
+    assert_eq!(rec.state, StepState::Done, "{rec:#?}");
+    assert!(rec.result.ends_with("; lane setup ran 3 steps"), "{}", rec.result);
+    let ran: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .collect();
+    assert_eq!(
+        ran,
+        ["2", "3"],
+        "the first command never ran again: {}",
+        worker_log(&project, &step)
+    );
+    assert_eq!(
+        std::fs::read_to_string(files::job_result_path(&dir, 1)).unwrap(),
+        first,
+        "its result is never rewritten"
+    );
+    assert!(
+        worker_log(&project, &step).contains("ran [2, 3], had a result [1]"),
+        "{}",
+        worker_log(&project, &step)
+    );
+    let ledger = std::fs::read_to_string(ops.join("ledger.jsonl")).unwrap();
+    assert!(
+        ledger
+            .lines()
+            .any(|l| l.contains("\"step.started\"") && l.contains(&step) && l.contains("\"resumed\":true")),
+        "the new worker is a resume of the step"
+    );
+    let build = builds_of(&project, S1).remove(0);
+    assert_eq!(build.state, StepState::Running);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    engine.shutdown("test over").unwrap();
+}
+
+/// Jobs whose start dies with the engine, after the step recorded its job and before the job's directory is made.
+struct CrashingJobs;
+
+impl Jobs for CrashingJobs {
+    fn start(&mut self, _ctx: &caster_op::Ctx, _task: &JobTask) -> Result<StepJob, caster_contracts::CasterError> {
+        panic!("the engine dies while it starts a job (on purpose)");
+    }
+
+    fn poll(&mut self, _ctx: &caster_op::Ctx, _step: &mut StepRecord) -> JobPoll {
+        JobPoll::Running
+    }
+
+    fn cancel(&mut self, _step: &mut StepRecord) {}
+
+    fn restart(&mut self, _ctx: &caster_op::Ctx, _step: &StepRecord) -> Result<StepJob, caster_contracts::CasterError> {
+        Err(caster_contracts::CasterError::new(
+            ErrorCode::Internal,
+            "this engine restarts no job",
+        ))
+    }
+}
+
+/// SP11.b: an engine that died after a launch recorded its setup job and before the job's directory existed leaves a
+/// step none of whose commands ran; `next` proposes no launch of a slice whose lane is recorded, so the next start
+/// starts that job, and the build follows.
+#[test]
+fn recovery_starts_a_setup_job_whose_start_never_ran() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    let scratch = project.repo.scratch().to_path_buf();
+    let log = scratch.join("setup.log");
+    project.lane_setup(&[format!("echo ran >> {}", sh_quoted(&log))]);
+    project.push();
+    let ops = project.ops();
+    let mut engine = project.engine_with_jobs(Box::new(ScriptedAgents::new(Script::default())), Box::new(CrashingJobs));
+    let guard = engine.open().unwrap();
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.tick()));
+    assert!(crashed.is_err(), "the start died");
+    drop(guard);
+    drop(engine);
+    let left: Vec<StepRecord> = files::read_steps(&ops);
+    assert_eq!(left.len(), 1, "{left:#?}");
+    let step = left[0].step.clone();
+    let job = left[0].job.clone().expect("the step recorded its job before the start");
+    assert_eq!((left[0].kind, left[0].state), (StepKind::Worktree, StepState::Running));
+    assert!(job.pid.is_none() && !Path::new(&job.dir).exists(), "{job:?}");
+
+    let agents = ScriptedAgents::new(hanging_build(S1));
+    let mut engine = project.engine_with_jobs(Box::new(agents), Box::new(ProcessJobs::new(worker_bin(&scratch))));
+    let _guard = engine.open().unwrap();
+    let rec = files::read_step(&ops, &step).unwrap();
+    assert_eq!(rec.state, StepState::Running, "{rec:#?}");
+    assert!(rec.job.as_ref().is_some_and(|j| j.pid.is_some()), "{rec:#?}");
+    ticks_while_jobs_run(&mut engine, &project, "the build starts after the job", 120, || {
+        !builds_of(&project, S1).is_empty()
+    });
+    let rec = files::read_step(&ops, &step).unwrap();
+    assert_eq!(rec.state, StepState::Done, "{rec:#?}");
+    assert!(rec.result.ends_with("; lane setup ran 1 step"), "{}", rec.result);
+    let ran = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(ran.lines().map(str::trim).collect::<Vec<_>>(), ["ran"], "once");
+    engine.shutdown("test over").unwrap();
+}
+
+/// SP11.b: a setup job whose worker is lost under a running engine gets one new worker, recorded as a resume; lost
+/// again, the step fails, the item a dead worker may have left is killed, and no build starts.
+#[test]
+fn lost_setup_job_gets_one_new_worker_then_fails() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    project.lane_setup(&["echo one".into()]);
+    project.push();
+    let ops = project.ops();
+    let jobs = ScriptedJobs::new(JobScript {
+        jobs: vec![JobScriptStep {
+            kind: StepKind::Worktree,
+            slice: Some(S1.into()),
+            lost: true,
+            lost_again: true,
+            ..JobScriptStep::default()
+        }],
+        ..JobScript::default()
+    });
+    let job_calls = jobs.calls();
+    let agents = ScriptedAgents::new(hanging_build(S1));
+    let calls = agents.calls();
+    let mut engine = project.engine_with_jobs(Box::new(agents), Box::new(jobs));
+    let _guard = engine.open().unwrap();
+    let step = engine.tick().unwrap().remove(0);
+
+    // Lost: a new worker, once.
+    engine.tick().unwrap();
+    let rec = files::read_step(&ops, &step).unwrap();
+    assert_eq!((rec.state, rec.recoveries), (StepState::Running, 1), "{rec:#?}");
+    // Lost again: the step fails, and its job is cancelled.
+    engine.tick().unwrap();
+    let rec = files::read_step(&ops, &step).unwrap();
+    assert_eq!(rec.state, StepState::Failed, "{rec:#?}");
+    let error = rec.error.unwrap_or_default();
+    assert!(error.contains("ended again after its one restart"), "{error}");
+    let kinds: Vec<&str> = job_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| match c {
+            JobCall::Start { .. } => "start",
+            JobCall::Poll { .. } => "poll",
+            JobCall::Restart { .. } => "restart",
+            JobCall::Cancel { .. } => "cancel",
+        })
+        .collect();
+    assert_eq!(kinds, ["start", "poll", "restart", "poll", "cancel"]);
+    let ledger = std::fs::read_to_string(ops.join("ledger.jsonl")).unwrap();
+    assert!(
+        ledger
+            .lines()
+            .any(|l| l.contains("\"step.started\"") && l.contains(&step) && l.contains("\"resumed\":true"))
+    );
+    engine.tick().unwrap();
+    assert!(builds_of(&project, S1).is_empty());
+    assert!(calls.lock().unwrap().is_empty());
+    engine.shutdown("test over").unwrap();
 }

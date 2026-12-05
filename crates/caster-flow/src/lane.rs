@@ -8,7 +8,8 @@
 use crate::brief;
 use crate::gate::{self, gate_cfg};
 use crate::site::{
-    Site, TAIL_LINES, git_raw, git_text, run_sh, short, slash, status_word, tail, usage, verify_command,
+    Site, TAIL_LINES, git_raw, git_text, run_sh, sh_env, sh_program, short, slash, status_word, tail, usage,
+    verify_command,
 };
 use caster_contracts::config::LaneKind;
 use caster_contracts::flow::{LaneCleanOutput, LaneCommitOutput, LanePlan, LaneSetupOutput, StepTiming};
@@ -26,7 +27,7 @@ use caster_formats::{report, secrets};
 use caster_io::gatelog;
 use caster_io::ledger::Filter;
 use caster_io::opsfs::{self, OpsLock};
-use caster_io::proc::Output;
+use caster_io::proc::{EnvPolicy, Output};
 use caster_io::text::one_line;
 use caster_op::{Ctx, same_path};
 use caster_templates::{TemplateCtx, sh_quote};
@@ -34,7 +35,7 @@ use globset::Glob;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The lane records file in the ops dir.
 pub const LANES_FILE: &str = "lanes.json";
@@ -267,12 +268,11 @@ pub(crate) fn contract(
     caster_templates::render("lane/contract.md.j2", &ctx)
 }
 
-/// `lane setup [DIR] --id ID`: records the lane's slice ID, links and copies the cache dirs from the main root,
-/// and runs `lane.setup`, timing each step.
-pub(crate) fn setup_op(ctx: &Ctx, input: LaneSetupInput) -> Result<LaneSetupOutput, CasterError> {
-    let site = Site::open(ctx)?;
-    let dir = match &input.dir {
-        Some(d) if d.is_absolute() => d.clone(),
+/// The top level of the lane worktree at `dir` (relative to the context's cwd, or absolute; the cwd when `None`),
+/// refused when it is the main checkout.
+fn lane_top(site: &Site, ctx: &Ctx, dir: Option<&Path>) -> Result<(caster_io::gitx::Git, PathBuf), CasterError> {
+    let dir = match dir {
+        Some(d) if d.is_absolute() => d.to_path_buf(),
         Some(d) => ctx.cwd.join(d),
         None => ctx.cwd.clone(),
     };
@@ -284,6 +284,70 @@ pub(crate) fn setup_op(ctx: &Ctx, input: LaneSetupInput) -> Result<LaneSetupOutp
             slash(&top)
         )));
     }
+    Ok((git, top))
+}
+
+/// One `[lane] setup` command of a lane worktree, as `lane setup` runs it ([`run_sh`]): `sh -c <command>` in the
+/// worktree's top level, with the step environment and the gate's timeout. The engine runs these as the items of a
+/// job (docs/design/engine.md §3.4) after `lane setup` with `no_steps` recorded the lane, linked and copied.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SetupCommand {
+    /// The command, as `[lane] setup` lists it.
+    pub command: String,
+    /// The shell: `sh` on PATH, or Git for Windows' own (an absolute path).
+    pub program: String,
+    /// `-c` and the command.
+    pub argv: Vec<String>,
+    /// The worktree's top level.
+    pub cwd: PathBuf,
+    /// The variables set over the context's environment: only those whose value is not the context's already.
+    pub set: Vec<(String, String)>,
+    /// The variables removed from it.
+    pub remove: Vec<String>,
+    /// At this the command is killed and fails.
+    pub timeout: Duration,
+}
+
+/// The `[lane] setup` commands of the lane worktree at `dir`, from the main root's trusted config, each as
+/// `lane setup` runs it; refused for the main checkout, as `lane setup` refuses it.
+pub fn lane_setup_commands(ctx: &Ctx, dir: &Path) -> Result<Vec<SetupCommand>, CasterError> {
+    let site = Site::open(ctx)?;
+    let (_, top) = lane_top(&site, ctx, Some(dir))?;
+    let timeout = gate::timeout_of(&site.cfg);
+    let EnvPolicy::Overlay { set, remove } = sh_env(ctx, &top) else {
+        return Err(CasterError::new(
+            ErrorCode::Internal,
+            "a setup command's environment is not an overlay of the context's",
+        ));
+    };
+    // A job's worker runs with the context's environment: what it holds already need not be written down.
+    let set: Vec<(String, String)> = set
+        .into_iter()
+        .filter(|(k, v)| ctx.env.get(k) != Some(v.as_str()))
+        .collect();
+    Ok(site
+        .cfg
+        .lane
+        .setup
+        .iter()
+        .map(|cmd| SetupCommand {
+            command: cmd.clone(),
+            program: sh_program().to_string(),
+            argv: vec!["-c".into(), cmd.clone()],
+            cwd: top.clone(),
+            set: set.clone(),
+            remove: remove.clone(),
+            timeout,
+        })
+        .collect())
+}
+
+/// `lane setup [DIR] --id ID`: records the lane's slice ID, links and copies the cache dirs from the main root,
+/// and runs `lane.setup`, timing each step; with `no_steps` (the engine's launch) it runs none of them.
+pub(crate) fn setup_op(ctx: &Ctx, input: LaneSetupInput) -> Result<LaneSetupOutput, CasterError> {
+    let site = Site::open(ctx)?;
+    let (git, top) = lane_top(&site, ctx, input.dir.as_deref())?;
     let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Some(site.slice(raw)?),
         None => None,
@@ -351,6 +415,9 @@ pub(crate) fn setup_op(ctx: &Ctx, input: LaneSetupInput) -> Result<LaneSetupOutp
         }
         copy_tree(&src, &dst, false).map_err(|e| io_err(&src, &e))?;
         out.copied.push(d.to_string());
+    }
+    if input.no_steps {
+        return Ok(out);
     }
     let timeout = gate::timeout_of(&cfg);
     let total = cfg.lane.setup.len();

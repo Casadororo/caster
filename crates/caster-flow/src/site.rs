@@ -235,18 +235,24 @@ pub(crate) fn git_bundled_sh() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Runs one shell command with `sh -c` in `dir`, with the context's git environment ([`step_env`]) and a timeout.
-pub(crate) fn run_sh(ctx: &Ctx, dir: &Path, cmd: &str, timeout: Duration) -> Result<Output, CasterError> {
+/// The environment of a shell command run in `dir`: the context's git environment ([`step_env`]), and on Windows the
+/// target dir of [`own_target`].
+pub(crate) fn sh_env(ctx: &Ctx, dir: &Path) -> EnvPolicy {
     let mut env = step_env(ctx);
     let exe = std::env::current_exe().ok();
     if let (Some(target), EnvPolicy::Overlay { set, .. }) = (own_target(ctx, dir, exe.as_deref()), &mut env) {
         set.retain(|(k, _)| !k.eq_ignore_ascii_case("CARGO_TARGET_DIR"));
         set.push(("CARGO_TARGET_DIR".into(), target.to_string_lossy().into_owned()));
     }
+    env
+}
+
+/// Runs one shell command with `sh -c` in `dir`, with [`sh_env`] and a timeout.
+pub(crate) fn run_sh(ctx: &Ctx, dir: &Path, cmd: &str, timeout: Duration) -> Result<Output, CasterError> {
     let opts = RunOpts {
         cwd: Some(dir.to_path_buf()),
         timeout: Some(timeout),
-        env,
+        env: sh_env(ctx, dir),
         stdin: Some(Vec::new()),
     };
     proc::run(sh_program(), &["-c", cmd], &opts)
