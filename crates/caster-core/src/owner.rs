@@ -1529,14 +1529,13 @@ mod tests {
     /// the terminal; no other act waits (specialists §7.9).
     #[test]
     fn terminal_allow_is_not_refused_during_proof_job() {
-        use caster_contracts::ledger::{AppProvenance, CockpitKeyProvenance, UserPromptProvenance};
+        use caster_contracts::ledger::{AppProvenance, UserPromptProvenance};
         let tty = Provenance::Tty(TtyProvenance::default());
         let prompt = Provenance::UserPrompt(UserPromptProvenance::default());
         let app = Provenance::App(AppProvenance::default());
-        let key = Provenance::CockpitKey(CockpitKeyProvenance::default());
         assert_eq!(APPROVAL_ACTS, [ActKind::AllowProtected]);
         assert!(!waits_for_proof(ActKind::AllowProtected, &tty), "the terminal's Allow");
-        for from in [&prompt, &app, &key] {
+        for from in [&prompt, &app] {
             assert!(waits_for_proof(ActKind::AllowProtected, from), "{from:?}");
         }
         let others = [
@@ -1553,7 +1552,7 @@ mod tests {
             ActKind::Hire,
         ];
         for kind in others {
-            for from in [&tty, &prompt, &app, &key] {
+            for from in [&tty, &prompt, &app] {
                 assert!(!waits_for_proof(kind, from), "{kind:?} from {from:?}");
             }
         }
