@@ -250,6 +250,33 @@ pub(crate) fn allow_protected(ctx: &Ctx, input: &AllowProtectedInput) -> Result<
     record_act(ctx, "allow-protected", a)
 }
 
+/// `baseline accept <ID> <SHA>` (an owner act, docs/design/specialists.md §6.5): the owner accepts the candidate
+/// goldens of the items slice `id`'s plan entry rebaselines. `sha` must begin the commit of the slice's open
+/// `REBASELINE_PENDING` refusal and no other refused commit ([`caster_core::owner::refused_commit_of`]); the act
+/// records that commit in full, as `allow-protected --sha` does; the merge reads it for that commit and for the
+/// receipt that stood when it was recorded ([`caster_core::owner::accepted_rebaseline`]). Any other digits are
+/// refused: an accept bound to them could lift nothing. From the app it waits while a proof job runs
+/// ([`owner_act_line`]); the terminal's does not.
+pub(crate) fn baseline_accept(ctx: &Ctx, id: &str, sha: &str) -> Result<OwnerActOutput, CasterError> {
+    let p = ctx.project()?;
+    ctx.caps.require(Capability::OwnerAct)?;
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(usage("caster baseline accept: a slice ID is required"));
+    }
+    let g = caster_core::ids::IdGrammar::from_cfg(&p.config.ids)?;
+    if !g.is_id(id) {
+        return Err(usage(format!("{id} is not a slice ID of this project's grammar")));
+    }
+    let ledger = Ledger::open(&p.ops_dir)?.read(&Filter::default())?;
+    let full = caster_core::owner::refused_commit_of(&ledger, id, sha, ErrorCode::RebaselinePending)
+        .map_err(|why| usage(format!("caster baseline accept: {why}")).with_run(&format!("caster merge plan {id}")))?;
+    let mut a = act(ActKind::Accept, None);
+    a.id = Some(id.to_string());
+    a.sha = Some(full);
+    record_act(ctx, "baseline.accept", a)
+}
+
 /// `attest-private [--remote R]`: the remote's fetch URL, without credentials.
 pub(crate) fn attest_private(ctx: &Ctx, remote: Option<&str>) -> Result<OwnerActOutput, CasterError> {
     let p = ctx.project()?;

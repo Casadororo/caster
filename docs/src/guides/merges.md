@@ -23,7 +23,7 @@ The plan shows readiness, blockers, commits and protected paths. Stage:
 6. refuses `EXAM_INVALID` when the lane changed a specialist's exam into one that does not parse or lint clean, or when an exam at the integration branch's head that cannot be used guards the lane's work (no allowance lifts this);
 7. refuses `PROTECTED_PATH_TOUCHED` when the lane changed a protected path without the owner's allowance;
 8. refuses `RATCHET` when the lane's change weakens an exam, its rubric, known-bads, mutant specs or goldens, unless the owner's allowance for that commit names each loosening (only exam and rubric changes loosen), and when it changes them without a passing kill table for its lane head on the integration branch's head;
-9. refuses `PROOF_MISSING` or `PROOF_STALE` when the exam items the work touches have no passing proof receipt for the lane head (no allowance lifts either);
+9. refuses `PROOF_MISSING` or `PROOF_STALE` when the exam items the work touches have no passing proof receipt for the lane head (no allowance lifts either), and `REBASELINE_PENDING` while the items its plan entry rebaselines wait for the owner's accept of the lane head;
 10. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
 11. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
 
@@ -115,6 +115,8 @@ A slice merges only with a passing receipt for its would-be merge result (R-SPEC
 
 A receipt measured on an older integration head still counts while nothing the integration branch changed since touches what its runs depend on as their exam declares it: their `affected_by`, their exam, instrument, `uses`, `inputs` and `threshold_from` file, and `caster.toml`. A run that reads a file its exam does not declare is not re-proved when that file moves: declare it. Otherwise, or when the integration branch no longer holds that head, or the selection now runs something the receipt did not, stage refuses `PROOF_STALE` (exit 5), naming the path that moved. Only a proof job runs again, on the same lane head with the same review; `caster next` ranks it before the review and the merge. No allowance lifts either refusal; both are recorded at the lane head, `merge plan` lists them, and finish judges the same pair again. A conflict resolution or `[merge] regen` output written after the stage is not measured by the proof; the gate and the review cover it.
 
+A plan entry may rebaseline items (`rebaseline = ["alpha.tone"]`, `slice new --rebaseline`): the change is meant to move their reference. The proof job runs them in report mode, their results counting toward nothing, and keeps their evidence as candidate goldens. Once every run that counts passes, each such item needs a run in the receipt that stands (else `PROOF_MISSING`: there is nothing to accept, and the owner drops the item from the plan entry), and then the owner's accept: stage refuses `REBASELINE_PENDING` (owner, exit 6), recorded at the lane head and printing its sha8. The owner looks at the candidates (`caster proof show <ID>`) and runs `caster baseline accept <ID> <sha8>` in a terminal, or types `accept <ID> <sha8>` (`aceito` in pt-BR) in their own session. The digits resolve against the slice's open `REBASELINE_PENDING` refusal, as an Allow's do against its protected refusal: digits that begin another refused commit too bind neither, and the act records the full commit. An accept counts for that commit and for the receipt the refusal it answers was made for: a new lane commit, or a proof job that runs again for the same commit (its candidates are new), needs a new refusal and a new accept, and an accept given after that proof job to the older refusal counts for nothing. A typed or app accept waits while a proof job runs; the terminal's does not. `caster next` offers the merge once so the refusal is recorded, then shows the owner's card with the accept to run, and offers the merge again after it. No agent runs `caster baseline accept` (R-OWN-01); `caster accept`, the acceptance check, is another command.
+
 ## Fix steps
 
 When FIX items remain or staging conflicts, the engine starts `caster:fixer` in the lane worktree instead of asking an agent to edit the integration checkout. The fixer:
@@ -134,7 +136,7 @@ caster merge finish T1 --summary "config file parsed"
 
 Finish:
 
-1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE`, `FOREIGN_HANDOFF`, `EXAM_INVALID`, `PROTECTED_PATH_TOUCHED` and `RATCHET` again on everything the commit would carry, and `PROOF_MISSING` and `PROOF_STALE` again for the staged lane head;
+1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE`, `FOREIGN_HANDOFF`, `EXAM_INVALID`, `PROTECTED_PATH_TOUCHED` and `RATCHET` again on everything the commit would carry, and `PROOF_MISSING`, `PROOF_STALE` and `REBASELINE_PENDING` again for the staged lane head;
 2. re-runs the committed brief's acceptance lines after BR009 and the merge policy check (R-ACC-01);
 3. runs the gate with `verify` from integration HEAD before the merge (R-GATE-01);
 4. appends STATUS, renders the review and commits through the pre-commit hook with merge trailers;

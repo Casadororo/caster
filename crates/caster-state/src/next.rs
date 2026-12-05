@@ -60,6 +60,73 @@ fn cmd(c: String) -> ActionDo {
     d
 }
 
+/// Where a slice's rebaseline stands at its lane head (specialists §6.5), as the merge judges it
+/// (`caster_merge`'s `REBASELINE_PENDING`): what [`rebaseline_of`] reads.
+enum Rebaseline {
+    /// Its plan entry rebaselines nothing.
+    None,
+    /// These items ran in no run the receipt that stands holds: nothing to accept (`PROOF_MISSING`).
+    Unrun(Vec<String>),
+    /// The owner accepted its candidates at the lane head (sha8) and for the receipt that stands.
+    Accepted(String),
+    /// No accept counts, and the slice's open `REBASELINE_PENDING` refusal of the receipt that stands names its lane
+    /// head (sha8): the items.
+    Pending(Vec<String>, String),
+    /// No accept counts, and no open `REBASELINE_PENDING` refusal recorded after the receipt that stands names its
+    /// lane head yet (none, or one of an older receipt): the items.
+    Unrefused(Vec<String>),
+}
+
+/// Where the rebaseline of slice `s` stands ([`Rebaseline`]): its plan entry's items, the receipt that stands for its
+/// lane head (the one for the pair, else the newest of the lane head, which stands since no proof is due), and the
+/// ledger's accepts and refusals, read with the merge's rules (`caster_core::proof::rebaseline_unrun`,
+/// `caster_core::owner::accepted_rebaseline`, `caster_core::owner::rebaseline_refusal`).
+fn rebaseline_of(i: &Inputs, s: &SliceState) -> Rebaseline {
+    let mut items: Vec<String> = Vec::new();
+    for x in s
+        .facts
+        .planned
+        .iter()
+        .flat_map(|p| p.rebaseline.iter())
+        .map(|x| x.trim())
+    {
+        if !x.is_empty() && !items.iter().any(|i| i == x) {
+            items.push(x.to_string());
+        }
+    }
+    if items.is_empty() {
+        return Rebaseline::None;
+    }
+    let e = i.evidence;
+    let id = s.id.raw.as_str();
+    let lane = s.facts.lane_head.as_deref().unwrap_or("");
+    let receipt = e
+        .receipts
+        .for_pair(id, lane, &i.proof.integration)
+        .or_else(|| e.receipts.latest(id, lane));
+    let unrun = caster_core::proof::rebaseline_unrun(&items, receipt);
+    if !unrun.is_empty() {
+        return Rebaseline::Unrun(unrun);
+    }
+    let sha = sha8(lane);
+    if receipt.is_some_and(|r| caster_core::owner::accepted_rebaseline(&e.ledger, id, lane, r)) {
+        return Rebaseline::Accepted(sha);
+    }
+    let refused = receipt
+        .and_then(|r| caster_core::owner::rebaseline_refusal(&e.ledger, id, r))
+        .is_some_and(|r| !lane.is_empty() && crate::derive::sha_eq(r.sha.trim(), lane));
+    if refused {
+        Rebaseline::Pending(items, sha)
+    } else {
+        Rebaseline::Unrefused(items)
+    }
+}
+
+/// The first eight characters of a commit: the sha8 an accept is typed with.
+fn sha8(sha: &str) -> String {
+    sha.trim().chars().take(8).collect()
+}
+
 fn agent_prompt(agent: &str, prompt: String) -> ActionDo {
     let mut d = ActionDo::default();
     d.agent = Some(agent.to_string());
@@ -97,32 +164,35 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         ));
     }
 
-    // 2. Merges ready: reviewed, review not stale, every finding decided, no proof due, not blocked, no exam at the
-    //    integration head that cannot be used guarding its work (SP14.c: the merge refuses it, `EXAM_INVALID`), and
-    //    no item its plan entry rebaselines (specialists §6.5: the merge counts each as missing until the owner's
-    //    accept, which this caster does not take yet; the slice waits for the owner, below).
+    // 2. Merges ready: reviewed, review not stale, every finding decided, no proof due, not blocked, and no exam at
+    //    the integration head that cannot be used guarding its work (SP14.c: the merge refuses it, `EXAM_INVALID`).
+    //    A slice whose plan entry rebaselines items (specialists §6.5, [`rebaseline_of`]) merges once the owner
+    //    accepted their candidates for its lane head; before any `REBASELINE_PENDING` refusal of that head, its merge
+    //    is offered once so the merge records the commit the owner's accept binds to (another `why`, so that expected
+    //    refusal is no failure of the accepted merge's attempts). It waits for the owner otherwise, below.
     let proof_due = |s: &SliceState| i.proof.due.contains_key(&s.id.raw);
     let blocked = |s: &SliceState| s.row.flags.contains(&Flag::Blocked);
     let held = |s: &SliceState| i.proof.held.contains_key(&s.id.raw);
-    let rebaselined = |s: &SliceState| -> Vec<String> {
-        s.facts.planned.as_ref().map_or_else(Vec::new, |p| {
-            p.rebaseline
-                .iter()
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-                .collect()
-        })
-    };
     let mergeable = |s: &SliceState| merge_ready(s) && !proof_due(s) && !blocked(s) && !held(s);
-    for s in i.slices.iter().filter(|s| mergeable(s) && rebaselined(s).is_empty()) {
+    for s in i.slices.iter().filter(|s| mergeable(s)) {
         let f = s.facts.findings;
+        let mut why = format!(
+            "reviewed at {}, {f}/{f} decided",
+            sha7(s.facts.review_sha.as_deref().unwrap_or(""))
+        );
+        match rebaseline_of(i, s) {
+            Rebaseline::None => {}
+            Rebaseline::Accepted(sha) => why.push_str(&format!("; the owner accepted its rebaseline at {sha}")),
+            Rebaseline::Unrefused(items) => why.push_str(&format!(
+                "; rebaselines {}: the merge records the commit the owner's accept binds to",
+                items.join(", ")
+            )),
+            Rebaseline::Unrun(_) | Rebaseline::Pending(..) => continue,
+        }
         out.push(action(
             ActionKind::Merge,
             Some(&s.id.raw),
-            format!(
-                "reviewed at {}, {f}/{f} decided",
-                sha7(s.facts.review_sha.as_deref().unwrap_or(""))
-            ),
+            caster_io::text::one_line(&why, 300),
             cmd(format!("caster merge stage {}", s.id.raw)),
         ));
     }
@@ -258,25 +328,36 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
             cmd(format!("caster slice show {}", s.id.raw)),
         ));
     }
-    // A slice that would merge but rebaselines items (specialists §6.5): the merge refuses it `PROOF_MISSING` until
-    // the owner's accept of their candidate goldens, so no agent and no engine step merges it meanwhile.
+    // A slice that would merge but rebaselines items (specialists §6.5): the merge refuses it `REBASELINE_PENDING` at
+    // its lane head until the owner's accept of their candidate goldens, or `PROOF_MISSING` while one of them ran in
+    // no proof job (nothing to accept), so no agent and no engine step merges it meanwhile.
     for s in i.slices.iter().filter(|s| mergeable(s)) {
-        let items = rebaselined(s);
-        if items.is_empty() {
-            continue;
-        }
+        let (why, d) = match rebaseline_of(i, s) {
+            Rebaseline::Pending(items, sha) => (
+                format!(
+                    "rebaselines {}: the candidate goldens its proof kept at {sha} wait for your accept \
+                     (REBASELINE_PENDING); look at them with `caster proof show {}`",
+                    items.join(", "),
+                    s.id.raw
+                ),
+                cmd(format!("caster baseline accept {} {sha}", s.id.raw)),
+            ),
+            Rebaseline::Unrun(items) => (
+                format!(
+                    "rebaselines {}, which ran in no proof job (a quiet item, or one the exam at the integration head \
+                     does not define): there is no candidate golden to accept, so the merge refuses it \
+                     (PROOF_MISSING) until the plan entry drops them",
+                    items.join(", ")
+                ),
+                cmd(format!("caster merge plan {}", s.id.raw)),
+            ),
+            _ => continue,
+        };
         out.push(action(
             ActionKind::AskOwner,
             Some(&s.id.raw),
-            caster_io::text::one_line(
-                &format!(
-                    "rebaselines {}: its candidate goldens wait for the owner's accept, which this caster does not \
-                     take yet, so the merge refuses it (PROOF_MISSING)",
-                    items.join(", ")
-                ),
-                300,
-            ),
-            cmd(format!("caster merge plan {}", s.id.raw)),
+            caster_io::text::one_line(&why, 300),
+            d,
         ));
     }
     out.extend(rejected_cards(i.slices));

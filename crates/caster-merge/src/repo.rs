@@ -472,6 +472,15 @@ impl<'a> Repo<'a> {
         self.events(&f)
     }
 
+    /// The owner acts, the `merge.refused` lines and the `proof.ran` receipts of the ledger, in ledger order: what
+    /// [`caster_core::owner::accepted_rebaseline`] reads, since an accept binds to the slice's latest
+    /// `REBASELINE_PENDING` refusal and counts only after the receipt that stands.
+    pub fn accept_events(&self) -> Result<Vec<LedgerLine>, CasterError> {
+        let mut f = Filter::default();
+        f.kinds = vec!["owner.act".into(), "merge.refused".into(), "proof.ran".into()];
+        self.events(&f)
+    }
+
     /// The owner acts and the `charter.opened` records of the ledger, in ledger order: what
     /// [`caster_core::owner::charter_opened`] reads.
     pub fn charter_events(&self) -> Result<Vec<LedgerLine>, CasterError> {

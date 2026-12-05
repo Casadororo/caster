@@ -97,8 +97,9 @@ fn every_op_output_matches_its_schema() {
         check(&r, &w, name, input);
         ran.push(name);
     }
-    // `specialist show` and `charter open` need a team, and `evidence file` a receipt and its evidence, which
-    // tests/specialists.rs and tests/owner.rs build and validate the output of.
+    // `specialist show` and `charter open` need a team, `evidence file` a receipt and its evidence, and `baseline
+    // accept` a `REBASELINE_PENDING` refusal, which tests/specialists.rs and tests/owner.rs build and validate the
+    // output of.
     for e in r.iter() {
         if ![
             "signoff",
@@ -106,6 +107,7 @@ fn every_op_output_matches_its_schema() {
             "specialist.show",
             "charter.open",
             "evidence.file",
+            "baseline.accept",
         ]
         .contains(&e.name)
         {

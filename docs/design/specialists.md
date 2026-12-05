@@ -628,6 +628,19 @@ commit, none by the specialist.
 - **Loosen.** `allow-protected <ID> <sha8> --loosen <item>.<field>=<value>`: the ratchet accepts exactly those
   changes, and every class requiring the item loses its certificate.
 
+As built (SP19.b): the owner's act is `caster baseline accept <ID> <sha8>` (`ActKind::Accept`, `OwnerAct.id` and `sha`;
+`caster accept` stays the acceptance check) or the typed `accept <ID> <sha8>` (`Locale.accept`: `aceito` and `accept`
+in pt-BR), an approval act (§7.9). Its digits resolve against the slice's open `REBASELINE_PENDING` refusal
+(`owner::refused_commit_of`, SP6.b's rules), and the act records the full commit. The merge's proof judge
+(`crates/caster-merge/src/proof.rs`) asks for it last: once every counted run passed, each rebaselined item needs a run
+in the receipt that stands (`caster_core::proof::rebaseline_unrun`, else `PROOF_MISSING`), then an accept whose `sha` is
+that of the slice's latest `REBASELINE_PENDING` refusal, that refusal's commit the one judged, in ledger order the
+standing receipt's `proof.ran` line, that refusal, the accept (`owner::accepted_rebaseline`): a proof job that runs
+again for the same commit keeps new candidates and needs a new refusal and a new accept, and an accept given after
+it to the older refusal binds nothing. `next` offers the merge once so the refusal is recorded
+(`owner::rebaseline_refusal`), then an owner card whose command is the accept, then the merge again. The goldens
+themselves are written by SP19.d.
+
 A change of taste ("menos saturado") is a charter change of the standards (one Allow) plus a production slice with
 `rebaseline` items (one accept). A sweep listing merged work that fails the new reference comes later.
 

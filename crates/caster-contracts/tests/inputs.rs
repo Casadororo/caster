@@ -103,6 +103,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         GoInput,
         SignoffInput,
         AllowProtectedInput,
+        BaselineAcceptInput,
         AttestPrivateInput,
         RequestInput,
         CancelInput,
@@ -117,7 +118,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         WorkflowRenderInput,
     );
     // One input per op of the command tree (architecture §8.2).
-    assert_eq!(n, 77);
+    assert_eq!(n, 78);
 }
 
 #[test]
@@ -177,6 +178,11 @@ fn inputs_parse_the_documented_command_lines() {
     assert_eq!(ap.sha.as_deref(), Some("0a1b2c3d"));
     assert_eq!(ap.loosen, ["exam.capture.threshold=0.08", "exam.capture.tier=metric"]);
     assert_eq!(ap.paths, ["specialists/alpha/proof/**"]);
+
+    // Specialists §6.5: the slice and the refused commit, both required.
+    let ba: BaselineAcceptInput = parse(&["G1-S2", "0a1b2c3d"]).unwrap();
+    assert_eq!((ba.id.as_str(), ba.sha.as_str()), ("G1-S2", "0a1b2c3d"));
+    assert!(parse::<BaselineAcceptInput>(&["G1-S2"]).is_err());
 
     // Specialists §5.1: one or more names, then the text; the text is the last argument.
     let rq: RequestInput = parse(&["head", "plan the next milestone"]).unwrap();

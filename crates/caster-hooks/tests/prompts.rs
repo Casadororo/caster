@@ -1640,3 +1640,93 @@ fn approval_act_refused_while_proof_job_runs() {
     );
     assert!(merge_allows(&w, ID, &["caster.toml", CANON], NEW));
 }
+
+// ----- the accept of candidate goldens typed in a prompt (specialists §6.5) -----
+
+/// A `REBASELINE_PENDING` refusal of `id` at commit `sha`, as `merge stage` records it.
+fn rebaseline_refused(w: &World, id: &str, sha: &str) {
+    let mut r = MergeRefused::default();
+    r.id = id.into();
+    r.code = "REBASELINE_PENDING".into();
+    r.paths = vec!["specialists/alpha/proof/exam.toml".into()];
+    r.sha = sha.into();
+    append_event(w, Event::MergeRefused(r));
+}
+
+/// Specialists §6.5, SP19.b: `accept <ID> <sha8>` resolves its digits against the slice's open `REBASELINE_PENDING`
+/// refusal only, as `allow-protected <ID> <sha8>` does against the protected one. Digits that begin two refused
+/// commits (another slice's, or a protected refusal's) bind neither, naming both in full; more digits tell them apart.
+/// A protected refusal is no rebaseline's to accept; the act records the full commit with the prompt's provenance, is
+/// refused from an agent's session and while a proof job runs, and records nothing when refused.
+#[test]
+fn accept_sha8_beginning_two_refused_commits_binds_neither() {
+    let w = World::new();
+    let owner = w.interactive();
+    // No REBASELINE_PENDING refusal: a protected one names no commit an accept binds to.
+    refused(&w, ID, &[CANON], OLD);
+    assert_eq!(
+        prompt(&w, &owner, "accept G1-S1 0a1b2c3d"),
+        "accept not recorded: G1-S1 has no open rebaseline refusal that names a commit."
+    );
+    // The slice's rebaseline refusal at a commit whose sha8 another slice's refused commit shares.
+    let made = format!("{}{}", &NEW[..8], "1".repeat(32));
+    rebaseline_refused(&w, ID, NEW);
+    rebaseline_refused(&w, "G1-S2", &made);
+    let c = prompt(&w, &owner, "accept G1-S1 9f8e7d6c");
+    assert!(
+        c.starts_with("accept not recorded: 9f8e7d6c begins more than one refused commit: ")
+            && c.contains(NEW)
+            && c.contains(&made)
+            && c.contains("(G1-S1's latest rebaseline refusal)"),
+        "{c}"
+    );
+    // The older commit, another slice's ID: refused with the reason.
+    for (text, why) in [
+        (
+            "accept G1-S1 0a1b2c3d",
+            "is not the commit of G1-S1's latest rebaseline refusal, which is 9f8e7d6c",
+        ),
+        ("accept not-an-id 9f8e7d6c", "`not-an-id` is not a slice ID"),
+    ] {
+        let c = prompt(&w, &owner, text);
+        assert!(c.starts_with("accept not recorded: ") && c.contains(why), "{text}: {c}");
+    }
+    // From an agent's session nothing is recorded, and while a proof job runs the typed accept waits.
+    let c = prompt(&w, &w.lane_agent(), &format!("accept G1-S1 {}", &NEW[..12]));
+    assert!(c.starts_with("Not recorded as an owner act"), "{c}");
+    proof_job(&w, "20261101-4-proof-G1-S2", 0);
+    let c = prompt(&w, &owner, &format!("accept G1-S1 {}", &NEW[..12]));
+    assert!(
+        c.starts_with("accept not recorded: a proof job is running")
+            && c.ends_with("`caster baseline accept` in a terminal does not wait."),
+        "{c}"
+    );
+    assert!(owner_acts(&w).is_empty(), "every refusal records nothing");
+    // More digits tell the two commits apart: the full commit, lower case, with the prompt's provenance.
+    proof_job(&w, "20261101-4-proof-G1-S2", 3600);
+    let text = format!("Accept G1-S1 {}", NEW[..12].to_ascii_uppercase());
+    assert_eq!(
+        prompt(&w, &owner, &text),
+        "Owner act recorded: accept of the candidate goldens G1-S1 rebaselines, at 9f8e7d6c."
+    );
+    let acts = owner_acts(&w);
+    assert_eq!(acts.len(), 1);
+    assert_eq!(
+        (acts[0].act, acts[0].id.as_deref(), acts[0].sha.as_deref()),
+        (ActKind::Accept, Some(ID), Some(NEW))
+    );
+    match &acts[0].provenance {
+        Some(Provenance::UserPrompt(p)) => {
+            assert_eq!(p.prompt_sha, caster_io::fsx::sha256_hex(text.as_bytes()));
+        }
+        other => panic!("not a user-prompt provenance: {other:?}"),
+    }
+    // A sentence with the word is no act, nor are fewer than 8 digits: the model reads them.
+    for text in [
+        "accept the new look for G1-S1",
+        "accept the face",
+        "accept G1-S1 9f8e7d6",
+    ] {
+        assert_eq!(prompt(&w, &owner, text), "", "{text}");
+    }
+}

@@ -72,6 +72,7 @@
         "FOREIGN_HANDOFF",
         "EXAM_INVALID",
         "RATCHET",
+        "REBASELINE_PENDING",
         "GIT_FAILED",
         "DIRTY_TREE",
         "MERGE_CONFLICT",

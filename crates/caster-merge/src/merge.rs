@@ -36,8 +36,10 @@
 //!
 //! Last, the proof (R-SPEC-03, `crate::proof::judge`): the runs the integration head selects for the slice's diff
 //! need a passing receipt the engine recorded for the lane head, measured on the integration head or on an older one
-//! whose change since touches nothing they depend on (`PROOF_MISSING`, `PROOF_STALE`). Stage, plan and finish judge
-//! the same pair; no Allow lifts either.
+//! whose change since touches nothing they depend on (`PROOF_MISSING`, `PROOF_STALE`), and the items its plan entry
+//! rebaselines the owner's accept of that lane head and receipt (`REBASELINE_PENDING`, specialists §6.5, recorded at
+//! the lane head, the commit `caster baseline accept` binds to). Stage, plan and finish judge the same pair; no Allow
+//! lifts any of them.
 
 use crate::lane::{Lanes, charter_refused, protected_touched};
 use crate::proof::{BadExam, Carried, Proven, guarding_exams, invalid_exams, judge, proof_refusal};
@@ -480,9 +482,10 @@ fn refuse_ratchet(repo: &Repo, op: &str, id: &str, sha: &str, r: &Ratchet, recor
     ))
 }
 
-/// The `PROOF_MISSING` or `PROOF_STALE` refusal of slice `id` at its lane head `lane` on the integration head `head`
-/// under `cfg`, the config committed there ([`judge`]), recorded as `merge.refused` (the exams whose items it selects,
-/// the lane head) by op `op` unless `record` is false (under `--plan`); none when its proof passed.
+/// The `PROOF_MISSING`, `PROOF_STALE` or `REBASELINE_PENDING` refusal of slice `id` at its lane head `lane` on the
+/// integration head `head` under `cfg`, the config committed there ([`judge`]), recorded as `merge.refused` (the exams
+/// whose items it selects, the lane head) by op `op` unless `record` is false (under `--plan`, which says an accept
+/// binds only a recorded refusal); none when its proof passed.
 fn refuse_proof(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -492,11 +495,17 @@ fn refuse_proof(
     lane: &str,
     record: bool,
 ) -> Result<(), CasterError> {
-    let judged = judge(repo, cfg, &repo.receipts()?, id, head, lane)?;
-    let Some(refusal) = proof_refusal(id, head, lane, &judged) else {
+    let judged = judge(repo, cfg, &repo.receipts()?, &repo.accept_events()?, id, head, lane)?;
+    let Some(mut refusal) = proof_refusal(id, head, lane, &judged) else {
         return Ok(());
     };
     if !record {
+        if refusal.code == ErrorCode::RebaselinePending {
+            refusal.message.push_str(
+                " (not recorded under --plan; an accept binds only a refusal the ledger records, so run it without \
+                 --plan first)",
+            );
+        }
         return Err(refusal);
     }
     Err(record_refusal(repo, op, id, &judged.exams, lane, refusal))
@@ -541,6 +550,7 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
     let trusted = repo.trusted_at(&head)?;
     let lanes = Lanes::scan(&repo, &head)?;
     let events = repo.allow_events()?;
+    let accepts = repo.accept_events()?;
     let receipts = repo.receipts()?;
     let staged = read_lock(repo.ops_dir())?;
     let mut rows: Vec<MergePlanRow> = Vec::new();
@@ -650,7 +660,7 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                         one_line(&ratchet::summary(&weak.weak), 400)
                     ));
                 }
-                match judge(&repo, &trusted, &receipts, &id.raw, &head, &src.head)?.proven {
+                match judge(&repo, &trusted, &receipts, &accepts, &id.raw, &head, &src.head)?.proven {
                     Proven::Missing(why) => row.blockers.push(format!(
                         "has no passing proof receipt for {} (PROOF_MISSING): {}",
                         sha8(&src.head),
@@ -659,6 +669,13 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                     Proven::Stale(why) => row.blockers.push(format!(
                         "its proof receipt no longer stands; only a proof job runs again (PROOF_STALE): {}",
                         one_line(&crate::proof::reasons(&why), 400)
+                    )),
+                    Proven::Pending(items) => row.blockers.push(format!(
+                        "the candidate goldens of the items it rebaselines wait for the owner's accept for {} \
+                         (REBASELINE_PENDING), which binds the refusal `caster merge stage` records, never this plan: \
+                         {}",
+                        sha8(&src.head),
+                        one_line(&crate::proof::reasons(&items), 400)
                     )),
                     Proven::Passed => {}
                 }
@@ -692,9 +709,10 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
 /// `merge stage <ID>`: refuses on a dirty integration worktree, while another slice is staged, without a review,
 /// on a stale review, on paths outside the slice's charter scope, on another specialist's hand-off file changed off
 /// its tracks, on a changed exam that cannot be used, on work an exam at the integration head that cannot be used
-/// guards, on protected paths the owner has not allowed, on a changed exam that weakens the integration head's, and
-/// without a passing proof receipt that stands for the lane head (`PROOF_MISSING`, `PROOF_STALE`); then picks the
-/// lane's commits with `cherry-pick -n`, runs `merge.regen` twice and returns the FIX list.
+/// guards, on protected paths the owner has not allowed, on a changed exam that weakens the integration head's,
+/// without a passing proof receipt that stands for the lane head (`PROOF_MISSING`, `PROOF_STALE`), and without the
+/// owner's accept of the items its plan entry rebaselines (`REBASELINE_PENDING`); then picks the lane's commits with
+/// `cherry-pick -n`, runs `merge.regen` twice and returns the FIX list.
 ///
 /// A review the engine's fix step fixed (E3, [`Review::covered`]) covers the lane up to the fix: the reviewed
 /// commit is an ancestor of it (checked when the fix was recorded), and the commits after it are the fix step's.

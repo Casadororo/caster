@@ -5,7 +5,7 @@
 export type Accepted = 'yes' | 'partly' | 'no';
 
 /** The kind of an owner act. */
-export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private' | 'release' | 'charter' | 'request' | 'cancel' | 'hire';
+export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private' | 'release' | 'charter' | 'request' | 'cancel' | 'hire' | 'accept';
 
 /**
  * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
@@ -439,7 +439,7 @@ export type EngineWord = 'stopped' | 'running' | 'held' | 'waiting' | 'limited';
  *
  * `Debug` prints the serialised name too, so `CasterError`'s message reads `GATE_FAILED: ...`.
  */
-export type ErrorCode = 'USAGE' | 'CONTRACT_UNSUPPORTED' | 'CONFIG_MISSING' | 'CONFIG_INVALID' | 'CONFIG_SCOPE' | 'CONFIG_SCHEMA_NEWER' | 'POLICY_DENIED' | 'CAPABILITY_DENIED' | 'SECRET_DETECTED' | 'OWNER_ONLY' | 'OWNER_ANSWER_REQUIRED' | 'PROTECTED_PATH_TOUCHED' | 'CHARTER_SCOPE' | 'FOREIGN_HANDOFF' | 'EXAM_INVALID' | 'RATCHET' | 'GIT_FAILED' | 'DIRTY_TREE' | 'MERGE_CONFLICT' | 'NOT_FAST_FORWARD' | 'PUSH_REMOTE' | 'NOT_PRIVATE' | 'GATE_FAILED' | 'GATE_MISSING' | 'GATE_RUNNING' | 'REGEN_DIRTY' | 'PROOF_MISSING' | 'PROOF_STALE' | 'REVIEW_MISSING' | 'REVIEW_UNDECIDED' | 'REVIEW_INVALID' | 'REVIEW_STALE' | 'NOT_FOUND' | 'BRIEF_LINT' | 'BRIEF_UNCOMMITTED' | 'ACCEPTANCE_FAILED' | 'HOLD_ACTIVE' | 'BUDGET_HOLD' | 'RUN_ACTIVE' | 'REPORT_INVALID' | 'EVIDENCE_TOO_LARGE' | 'PROVIDER_UNAVAILABLE' | 'PROVIDER_AUTH' | 'EXECUTOR_FAILED' | 'IO' | 'TXN_FAILED' | 'TXN_CONFLICT' | 'LOCK_TIMEOUT' | 'INTERNAL' | 'VERSION_SKEW';
+export type ErrorCode = 'USAGE' | 'CONTRACT_UNSUPPORTED' | 'CONFIG_MISSING' | 'CONFIG_INVALID' | 'CONFIG_SCOPE' | 'CONFIG_SCHEMA_NEWER' | 'POLICY_DENIED' | 'CAPABILITY_DENIED' | 'SECRET_DETECTED' | 'OWNER_ONLY' | 'OWNER_ANSWER_REQUIRED' | 'PROTECTED_PATH_TOUCHED' | 'CHARTER_SCOPE' | 'FOREIGN_HANDOFF' | 'EXAM_INVALID' | 'RATCHET' | 'REBASELINE_PENDING' | 'GIT_FAILED' | 'DIRTY_TREE' | 'MERGE_CONFLICT' | 'NOT_FAST_FORWARD' | 'PUSH_REMOTE' | 'NOT_PRIVATE' | 'GATE_FAILED' | 'GATE_MISSING' | 'GATE_RUNNING' | 'REGEN_DIRTY' | 'PROOF_MISSING' | 'PROOF_STALE' | 'REVIEW_MISSING' | 'REVIEW_UNDECIDED' | 'REVIEW_INVALID' | 'REVIEW_STALE' | 'NOT_FOUND' | 'BRIEF_LINT' | 'BRIEF_UNCOMMITTED' | 'ACCEPTANCE_FAILED' | 'HOLD_ACTIVE' | 'BUDGET_HOLD' | 'RUN_ACTIVE' | 'REPORT_INVALID' | 'EVIDENCE_TOO_LARGE' | 'PROVIDER_UNAVAILABLE' | 'PROVIDER_AUTH' | 'EXECUTOR_FAILED' | 'IO' | 'TXN_FAILED' | 'TXN_CONFLICT' | 'LOCK_TIMEOUT' | 'INTERNAL' | 'VERSION_SKEW';
 
 /** One piece of evidence behind a stage. */
 export interface EvidenceItem {

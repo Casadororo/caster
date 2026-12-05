@@ -43,6 +43,7 @@ Commands:
   request          Ask specialists by name, or the Head (owner act)
   cancel           Withdraw an open request, or drop a held quote (owner act)
   charter          Commands: open
+  baseline         Commands: accept
   queue            Commands: note, show
   brief            Commands: new, lint, show, commit
   lane             Commands: plan, setup, commit, report, show, list, clean
@@ -1744,6 +1745,60 @@ Global options:
       --json             Print exactly one JSON envelope on stdout
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
       --plan             Print the plan and change nothing [alias: --dry-run]
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster baseline`
+
+```text
+Commands: accept
+
+Usage: caster baseline [OPTIONS] <COMMAND>
+
+Commands:
+  accept  Accept the candidate goldens a slice rebaselines, at the refused commit (owner act)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster baseline accept`
+
+```text
+Accept the candidate goldens a slice rebaselines, at the refused commit (owner act)
+
+Usage: caster baseline accept [OPTIONS] <ID> <SHA>
+
+Arguments:
+  <ID>
+  <SHA>  The refused commit: at least the first 8 hex digits of the sha the slice's
+         `REBASELINE_PENDING` refusal prints
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --plan             Print the plan and change nothing [alias: --dry-run]
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
       --yes              Answer yes to every confirmation

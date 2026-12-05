@@ -33,4 +33,6 @@ pub struct Locale {
     /// Words that address the whole team in a prompt, which the Head answers as it answers `head`: `<word>, <text>`
     /// (specialists §5.1).
     pub team: Vec<String>,
+    /// Words that accept a slice's candidate goldens in a prompt: `<word> <ID> <sha8>` (specialists §6.5).
+    pub accept: Vec<String>,
 }

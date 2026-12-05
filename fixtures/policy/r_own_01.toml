@@ -78,6 +78,21 @@ expect = "allow"
 note = "the reads under specialist stay the orchestrator's"
 
 [[case]]
+command = "caster baseline accept DOC1-S1 1a2b3c4d"
+expect = "deny"
+note = "accepting candidate goldens is the owner's, bound to the refused commit (specialists §6.5)"
+
+[[case]]
+command = "caster --json baseline accept DOC1-S1 1a2b3c4d"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "caster accept G1-S2"
+expect = "allow"
+note = "the acceptance check agents run is no baseline accept"
+
+[[case]]
 command = "caster go"
 actor = "orchestrator"
 expect = "deny"

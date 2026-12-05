@@ -37,6 +37,7 @@ owner_commands = [
   ["caster", "cancel"],
   ["caster", "charter", "open"],
   ["caster", "specialist", "hire"],
+  ["caster", "baseline", "accept"],
   ["caster", "decision", "add"],
   ["caster-cockpit"],
 ]

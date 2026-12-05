@@ -74,6 +74,9 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
     &["caster", "charter", "open"],
     // Specialists §6.1: a hire writes the protected config and a specialist's directory, by the owner's act only.
     &["caster", "specialist", "hire"],
+    // Specialists §6.5: the accept of a slice's candidate goldens is the owner's, bound to the commit refused. Not
+    // `caster accept`, the acceptance check agents run.
+    &["caster", "baseline", "accept"],
     &["caster", "decision", "add"],
     // Kept one release after the cockpit was removed, so an old `caster-cockpit` binary on PATH stays owner-only.
     &["caster-cockpit"],

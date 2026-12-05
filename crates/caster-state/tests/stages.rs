@@ -974,11 +974,18 @@ fn running_proof_job_holds_the_leases_of_the_head_it_measures() {
     assert!(holders(&w).is_empty());
 }
 
-/// Specialists §6.5 (SP19.a): a reviewed slice whose plan entry rebaselines items is no merge `next` offers, as the
-/// merge refuses it until the owner's accept; it waits for the owner instead, its card naming the items.
+/// Specialists §6.5 (SP19.a, SP19.b): a reviewed slice whose plan entry rebaselines items merges only with the owner's
+/// accept of their candidates, read as the merge reads it. While an item ran in no proof job there is nothing to
+/// accept: an owner card, no merge. Once the receipt that stands ran them all, its merge is offered once (the merge
+/// records the `REBASELINE_PENDING` refusal the accept binds to); with that refusal open at the lane head, an owner
+/// card whose command is the accept with the lane head's sha8; after the accept, the merge, under another `why`. A
+/// proof job that runs again for the same lane head needs a new refusal and a new accept.
 #[test]
 fn rebaselining_slice_waits_for_the_owner_not_for_a_merge() {
-    use caster_contracts::state::ActionKind;
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::ledger::MergeRefused;
+    use caster_contracts::proof::{ItemResult, Receipt, ReceiptItem, ReceiptLabel};
+    use caster_contracts::state::{ActionKind, NextAction};
     let w = reviewed();
     assert_eq!(ranked(&w), [ActionKind::Merge]);
     let path = w.root().join(w.repo.project_config().paths.plan.clone());
@@ -991,18 +998,131 @@ fn rebaselining_slice_waits_for_the_owner_not_for_a_merge() {
         1,
     );
     std::fs::write(&path, with).unwrap();
-    let actions: Vec<_> = caster_state::next(&w.ctx(), 50)
-        .unwrap()
-        .into_iter()
-        .filter(|a| a.id.as_deref() == Some(ID))
-        .collect();
-    assert_eq!(actions.len(), 1, "{actions:#?}");
-    assert_eq!(actions[0].kind, ActionKind::AskOwner);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let actions = || -> Vec<NextAction> {
+        caster_state::next(&w.ctx(), 50)
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.id.as_deref() == Some(ID))
+            .collect()
+    };
+    let one = |kind: ActionKind| -> NextAction {
+        let a = actions();
+        assert_eq!(a.len(), 1, "{a:#?}");
+        assert_eq!(a[0].kind, kind, "{a:#?}");
+        a[0].clone()
+    };
+    // No receipt ran them: nothing to accept.
+    let a = one(ActionKind::AskOwner);
     assert!(
-        actions[0]
-            .why
-            .starts_with("rebaselines alpha.check, alpha.look: its candidate goldens wait for the owner's accept"),
+        a.why
+            .starts_with("rebaselines alpha.check, alpha.look, which ran in no proof job"),
         "{}",
-        actions[0].why
+        a.why
     );
+    // A receipt whose runs of both items ran (in report mode, failing or not), as the engine's proof step records one.
+    let receipt = |step: &str, minutes: i64| {
+        let mut r = Receipt::default();
+        r.id = ID.into();
+        r.step = step.into();
+        r.lane_head = lane.clone();
+        r.integration = w.repo.git(&["rev-parse", "main"]);
+        r.label = ReceiptLabel::Claimed;
+        for (item, result) in [("alpha.check", ItemResult::Pass), ("alpha.look", ItemResult::Fail)] {
+            let mut run = ReceiptItem::default();
+            run.item = item.into();
+            run.result = result;
+            run.report = true;
+            r.items.push(run);
+        }
+        let mut pair = StepProof::default();
+        pair.lane_head = r.lane_head.clone();
+        pair.integration = r.integration.clone();
+        pair.receipt = caster_state::proof::receipt_digest(&r);
+        let mut rec = StepRecord::default();
+        rec.step = step.into();
+        rec.kind = StepKind::Proof;
+        rec.slice = Some(ID.into());
+        rec.state = StepState::Done;
+        rec.proof = Some(pair);
+        let path = caster_state::engine::step_path(&w.ops, step);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
+        w.event(minutes, Event::ProofRan(r));
+    };
+    receipt("20260101-001-proof", 1);
+    let a = one(ActionKind::Merge);
+    assert!(
+        a.why
+            .ends_with("rebaselines alpha.check, alpha.look: the merge records the commit the owner's accept binds to"),
+        "{}",
+        a.why
+    );
+    // The merge refused it at the lane head: the owner's card, with the accept to run.
+    let mut refused = MergeRefused::default();
+    refused.id = ID.into();
+    refused.code = "REBASELINE_PENDING".into();
+    refused.sha = lane.clone();
+    w.event(2, Event::MergeRefused(refused));
+    let a = one(ActionKind::AskOwner);
+    assert!(
+        a.why.starts_with(&format!(
+            "rebaselines alpha.check, alpha.look: the candidate goldens its proof kept at {} wait for your accept",
+            &lane[..8]
+        )),
+        "{}",
+        a.why
+    );
+    assert_eq!(
+        a.do_.cmd.as_deref(),
+        Some(format!("caster baseline accept {ID} {}", &lane[..8]).as_str())
+    );
+    // The owner's accept of the refused commit: the merge, with its own `why`.
+    let mut accept = World::act(ActKind::Accept);
+    accept.id = Some(ID.into());
+    accept.sha = Some(lane.clone());
+    w.owner_act(3, accept.clone());
+    let a = one(ActionKind::Merge);
+    assert!(
+        a.why
+            .ends_with(&format!("; the owner accepted its rebaseline at {}", &lane[..8])),
+        "{}",
+        a.why
+    );
+    // A proof job ran again for the lane head: its candidates are new, so the merge is offered once again to record
+    // their refusal, and an accept of the older refusal given meanwhile changes nothing.
+    receipt("20260101-002-proof", 4);
+    let unrefused = |a: NextAction| {
+        assert_eq!(a.kind, ActionKind::Merge);
+        assert!(
+            a.why
+                .ends_with("the merge records the commit the owner's accept binds to"),
+            "{}",
+            a.why
+        );
+    };
+    unrefused(one(ActionKind::Merge));
+    w.owner_act(5, accept.clone());
+    unrefused(one(ActionKind::Merge));
+    // Refused for the new receipt: the card, until a new accept.
+    let mut again = MergeRefused::default();
+    again.id = ID.into();
+    again.code = "REBASELINE_PENDING".into();
+    again.sha = lane.clone();
+    w.event(6, Event::MergeRefused(again));
+    assert_eq!(one(ActionKind::AskOwner).do_.cmd, a_cmd(&lane));
+    w.owner_act(7, accept);
+    assert_eq!(ranked(&w), [ActionKind::Merge]);
+    let a = one(ActionKind::Merge);
+    assert!(
+        a.why
+            .ends_with(&format!("; the owner accepted its rebaseline at {}", &lane[..8])),
+        "{}",
+        a.why
+    );
+}
+
+/// The accept command of the owner's rebaseline card for [`ID`] at `lane`.
+fn a_cmd(lane: &str) -> Option<String> {
+    Some(format!("caster baseline accept {ID} {}", &lane[..8]))
 }

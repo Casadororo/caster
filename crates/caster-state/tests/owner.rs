@@ -31,6 +31,7 @@ fn owner_calls() -> Vec<(&'static str, Value)> {
             "charter.open",
             json!({"specialist": "alpha", "goal": "tighten the canon", "commit": true}),
         ),
+        ("baseline.accept", json!({"id": "G1-S1", "sha": "0a1b2c3d"})),
     ]
 }
 
@@ -1415,4 +1416,79 @@ fn protected_request_carries_refusal_sha() {
     // Ordinary paths keep 0.2's rule: only acts after the refusal answer it.
     refusal_at(&w, 11, "G1-S1", &["caster.toml"], OLD);
     assert_eq!(protected(&w), [req("G1-S1", &["caster.toml"])]);
+}
+
+/// A `REBASELINE_PENDING` refusal of `id` at commit `sha`, as `merge stage` records it.
+fn rebaseline_refusal_at(w: &World, minutes: i64, id: &str, sha: &str) {
+    let mut r = MergeRefused::default();
+    r.id = id.into();
+    r.code = "REBASELINE_PENDING".into();
+    r.paths = vec!["specialists/alpha/proof/exam.toml".into()];
+    r.sha = sha.into();
+    w.event(minutes, Event::MergeRefused(r));
+}
+
+/// Specialists §6.5: `caster baseline accept <ID> <SHA>` records the commit of the slice's open `REBASELINE_PENDING`
+/// refusal in full, with the terminal's provenance; any other digits, a protected refusal's commit or a slice with no
+/// such refusal are refused with nothing recorded. From the app it waits while a proof job runs (`RUN_ACTIVE`); the
+/// terminal's does not.
+#[test]
+fn baseline_accept_op_binds_the_rebaseline_refusal() {
+    let w = world();
+    let ctx = owner_terminal(&w);
+    let r = registry();
+    let accept = |ctx: &Ctx, sha: &str| r.run_json(ctx, "baseline.accept", json!({"id": "G1-S1", "sha": sha}));
+    refusal_at(&w, 1, "G1-S1", &["specialists/alpha/canon/a.md"], OLD);
+    let e = accept(&ctx, &OLD[..8]).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert!(e.message.contains("no open rebaseline refusal"), "{}", e.message);
+    rebaseline_refusal_at(&w, 2, "G1-S1", NEW);
+    // Another slice's refused commit shares the sha8: those digits bind neither.
+    refusal_at(
+        &w,
+        3,
+        "G1-S2",
+        &["caster.toml"],
+        &format!("{}{}", &NEW[..8], "1".repeat(32)),
+    );
+    for (sha, why) in [
+        (&NEW[..7], "is not a commit"),
+        (&OLD[..8], "which is 9f8e7d6c"),
+        (&NEW[..8], "begins more than one refused commit"),
+    ] {
+        let e = accept(&ctx, sha).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{sha}");
+        assert!(e.message.contains(why), "{sha}: {}", e.message);
+    }
+    let e = r
+        .run_json(&ctx, "baseline.accept", json!({"id": "not an id", "sha": &NEW[..8]}))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "{}", e.message);
+    assert_eq!(owner_acts(&w), 0, "nothing recorded");
+
+    proof_job_running(&w);
+    let e = accept(&app_ctx(&w, &[]), &NEW[..12]).unwrap_err();
+    assert_eq!(e.code, ErrorCode::RunActive, "{}", e.message);
+    assert!(
+        e.message
+            .ends_with("`caster baseline accept` in a terminal does not wait"),
+        "{}",
+        e.message
+    );
+    assert_eq!(owner_acts(&w), 0, "nothing recorded from the app");
+    let out = accept(&ctx, &NEW[..12].to_uppercase()).expect("the terminal's accept does not wait");
+    assert_eq!(out.json["act"]["sha"], json!(NEW), "{}", out.json);
+    let schema = (r.get("baseline.accept").expect("registered").output_schema)().to_value();
+    let validator = jsonschema::validator_for(&schema).expect("the output schema compiles");
+    assert!(validator.is_valid(&out.json), "{}", out.json);
+    let (_, act) = act_lines(&w).pop().unwrap();
+    assert_eq!(
+        (act.act, act.id.as_deref(), act.sha.as_deref()),
+        (ActKind::Accept, Some("G1-S1"), Some(NEW))
+    );
+    assert!(
+        matches!(act.provenance, Some(Provenance::Tty(_))),
+        "{:?}",
+        act.provenance
+    );
 }

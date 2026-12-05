@@ -216,6 +216,32 @@ fn hire_is_an_owner_command() {
     assert_passed(&w.bash(&lane, "caster specialist show alpha --json"));
 }
 
+/// R-OWN-01 (specialists §6.5): accepting a slice's candidate goldens is the owner's act, bound to the commit the
+/// merge refused, so no agent runs `caster baseline accept`, however the call is spelled; the owner's own session
+/// may. The prefix does not catch `caster accept`, the acceptance check agents run, nor `caster baseline --help`.
+#[test]
+fn accept_is_an_owner_command() {
+    assert!(caster_hooks::OWNER_COMMANDS.contains(&&["caster", "baseline", "accept"][..]));
+    let w = World::new();
+    let orch = w.orchestrator();
+    let lane = w.lane_agent();
+    let reviewer = w.agent("reviewer", &w.lane);
+    for who in [&orch, &lane, &reviewer] {
+        let r = assert_denied(&w.bash(who, "caster baseline accept G1-S1 1a2b3c4d"), "R-OWN-01");
+        assert!(r.contains("caster baseline accept"), "{r}");
+        assert_denied(&w.bash(who, "caster baseline --json accept G1-S1 1a2b3c4d"), "R-OWN-01");
+    }
+    assert_denied(
+        &w.bash(&lane, "cd .. && caster --plan baseline accept G1-S1 1a2b3c4d"),
+        "R-OWN-01",
+    );
+    assert_denied(&w.bash(&orch, "caster.exe baseline accept G1-S1 1a2b3c4d"), "R-OWN-01");
+    assert_denied(&w.bash(&lane, "env caster baseline accept G1-S1 1a2b3c4d"), "R-OWN-01");
+    assert_passed(&w.bash(&w.interactive(), "caster baseline accept G1-S1 1a2b3c4d"));
+    assert_passed(&w.bash(&lane, "caster accept G1-S1"));
+    assert_passed(&w.bash(&lane, "caster baseline --help"));
+}
+
 /// R-OWN-01 reads the script a Bash call runs (app.md §4.1): a script on disk that starts the desktop app is refused
 /// through the hook, by a relative or an absolute path and with or without a UTF-8 byte-order mark, and so is a
 /// script the hook cannot read in full (over the size cap) and a UTF-8 file without a `#!` line run by its path; a

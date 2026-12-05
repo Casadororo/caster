@@ -927,6 +927,27 @@ pub fn run_text(item: &str, args: &BTreeMap<String, String>) -> String {
     s
 }
 
+/// The items of `rebaseline` (a plan entry's, trimmed, each once, docs/design/specialists.md §6.5) of which `receipt`,
+/// the receipt that stands, holds no run that ran (a result other than `missing`), so it kept no candidate golden for
+/// the owner to accept: every one of them without a receipt. A quiet item, an item the exam at the integration head
+/// no longer defines, or one of an exam that cannot be used runs in no slice's proof job. The merge's
+/// `REBASELINE_PENDING` and `next` read this one rule; which runs a receipt holds is the engine's (the plan entry
+/// says which items are in report mode, never the receipt's mark).
+pub fn rebaseline_unrun(rebaseline: &[String], receipt: Option<&Receipt>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in rebaseline.iter().map(|i| i.trim()).filter(|i| !i.is_empty()) {
+        let ran = receipt.is_some_and(|r| {
+            r.items
+                .iter()
+                .any(|run| run.item.trim() == item && run.result != ItemResult::Missing)
+        });
+        if !ran && !out.iter().any(|o| o == item) {
+            out.push(item.to_string());
+        }
+    }
+    out
+}
+
 /// What the receipt `r` lacks to pass `selection` (docs/design/specialists.md §7.1, §7.5, R-SPEC-03), each in words;
 /// empty when it passes. A passing receipt holds every selected run (its item and arguments) ended `pass`, and no run
 /// of its own ended otherwise: the selection is the merge's own, never the receipt's list, so a receipt that ran

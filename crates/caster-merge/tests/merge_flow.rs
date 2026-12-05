@@ -4264,12 +4264,15 @@ fn claimed_receipt_passes_a_selection_only_the_plan_class_made() {
         .expect("a claimed receipt of a planner-class selection stages");
 }
 
-/// Specialists §6.5 (SP19.a): an item the plan entry rebaselines runs in report mode, whatever the diff touches, so
-/// its run need not pass; until the owner's accept exists the item itself counts as missing, so no receipt lets the
-/// slice merge, recorded with the exam it names and shown by `merge plan`. The merge reads the plan entry, never the
-/// receipt's mark: the same receipt stages once the plan entry rebaselines nothing.
+/// Specialists §6.5 (SP19.a, SP19.b, R-OWN-01's owner act): an item the plan entry rebaselines runs in report mode,
+/// whatever the diff touches, so its run need not pass; once every run that counts passed, the merge refuses
+/// `REBASELINE_PENDING` (owner, exit 6) until the owner's accept of the lane head, recorded at the lane head with the
+/// exam it names, printed with the sha8 to accept and shown by `merge plan`. The accept binds to that commit and to
+/// the receipt that stood when it was given: an act at another commit, an Allow, a line without a provenance or an
+/// accept followed by a new proof run of the same pair lifts nothing. An item no run of the receipt ran has nothing
+/// to accept (`PROOF_MISSING`). The merge reads the plan entry, never the receipt's mark.
 #[test]
-fn rebaseline_item_counts_as_missing_at_merge() {
+fn rebaseline_waits_for_accept() {
     use caster_contracts::proof::{ItemResult, ReceiptLabel};
     const ID: &str = "DOC1-S1";
     const PLAN: &str = "docs/process/plan.toml";
@@ -4291,80 +4294,114 @@ fn rebaseline_item_counts_as_missing_at_merge() {
     reviewed(&w, ID);
     let lane = w.repo.lane_head(ID).unwrap().to_string();
     let head = w.repo.head();
-    let pending = "alpha.tone runs in report mode (the plan entry rebaselines it): its candidate golden needs the \
-                   owner's accept, which this caster does not take yet, so it counts as missing";
+    let at = &lane[..8];
 
-    // No receipt: both runs are missing (alpha.tone's paths did not move: the plan entry selects it), and so is the
-    // rebaselined item.
+    // No receipt: both runs are missing (alpha.tone's paths did not move: the plan entry selects it).
     let e = w.stage(ID).unwrap_err();
     assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
     assert!(e.message.contains("(2 selected runs)"), "{}", e.message);
-    assert!(e.message.contains(pending), "{}", e.message);
-
-    // Its run failed in report mode and the counted run passed: only the pending item keeps it refused.
-    let receipt = |step: &str, tone: ItemResult| {
+    let receipt = |step: &str, style: ItemResult, tone: ItemResult| {
         let mut r = proof_receipt(
             ID,
             &lane,
             &head,
             step,
-            &[("alpha.style", ItemResult::Pass), ("alpha.tone", tone)],
+            &[("alpha.style", style), ("alpha.tone", tone)],
             ReceiptLabel::Passed,
         );
         r.items[1].report = true;
         r
     };
-    w.proof_step(receipt("001", ItemResult::Fail));
+    // A counted run that fails is the proof's, before any accept is asked.
+    w.proof_step(receipt("001", ItemResult::Fail, ItemResult::Pass));
     let e = w.stage(ID).unwrap_err();
     assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
-    assert!(e.message.contains(pending), "{}", e.message);
+    assert!(e.message.contains("alpha.style ended fail"), "{}", e.message);
+    // The rebaselined item did not run: no candidate to accept.
+    w.proof_step(receipt("002", ItemResult::Pass, ItemResult::Missing));
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(
+        e.message
+            .contains("alpha.tone is rebaselined by the plan entry but ran in no proof job"),
+        "{}",
+        e.message
+    );
+
+    // Its run failed in report mode and the counted run passed: only the owner's accept is missing.
+    w.proof_step(receipt("003", ItemResult::Pass, ItemResult::Fail));
+    let before = refusals_of(&w, ID);
+    let e = stage_plan_only(&w, ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::RebaselinePending, "{}", e.message);
+    assert!(e.message.contains("not recorded under --plan"), "{}", e.message);
+    assert_eq!(refusals_of(&w, ID), before, "nothing recorded under --plan");
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!((e.code, e.code.exit_code()), (ErrorCode::RebaselinePending, 6));
+    for want in [
+        "DOC1-S1 rebaselines alpha.tone: the candidate goldens its proof kept at lane head",
+        &format!("caster baseline accept {ID} {at}"),
+        &format!("accept {ID} {at}`"),
+    ] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
     assert!(
         !e.message.contains("ended fail"),
         "a report run need not pass: {}",
         e.message
     );
     assert_eq!(
+        e.remediation.and_then(|r| r.command),
+        Some(format!("caster baseline accept {ID} {at}"))
+    );
+    assert_eq!(
         refusals_of(&w, ID).last().cloned(),
         Some((
             "merge.stage".to_string(),
-            "PROOF_MISSING".to_string(),
+            "REBASELINE_PENDING".to_string(),
             vec![ALPHA_EXAM_PATH.to_string()],
             lane.clone()
         ))
     );
-    // A passing run waits for the accept all the same.
-    w.proof_step(receipt("002", ItemResult::Pass));
-    let e = w.stage(ID).unwrap_err();
-    assert!(e.message.contains(pending), "{}", e.message);
-    let blockers = proof_blockers(&w, ID);
+    let pending = |w: &World| -> Vec<String> {
+        w.plan(&[ID]).unwrap().rows[0]
+            .blockers
+            .iter()
+            .filter(|b| b.contains("PROOF_") || b.contains("REBASELINE_"))
+            .cloned()
+            .collect()
+    };
+    let blockers = pending(&w);
     assert!(
-        blockers.len() == 1 && blockers[0].contains("(PROOF_MISSING)") && blockers[0].contains("report mode"),
+        blockers.len() == 1
+            && blockers[0].contains(&format!(
+                "the owner's accept for {at} (REBASELINE_PENDING), which binds the refusal `caster merge stage` \
+                 records, never this plan: alpha.tone"
+            )),
         "{blockers:?}"
     );
 
-    // The plan entry decides, not the receipt's mark: once the owner's commit drops the rebaseline, a receipt with the
-    // same runs (its rebaselined run still marked) stages.
-    std::fs::write(w.root().join(PLAN), &entry).unwrap();
-    w.repo.git(&[
-        "commit",
-        "-q",
-        "-am",
-        "Owner 2026-01-02: no rebaseline\n\nCaster-Stage: owner",
-    ]);
-    let moved = w.repo.head();
-    let mut again = proof_receipt(
-        ID,
-        &lane,
-        &moved,
-        "003",
-        &[("alpha.style", ItemResult::Pass), ("alpha.tone", ItemResult::Pass)],
-        ReceiptLabel::Passed,
-    );
-    again.items[1].report = true;
-    w.proof_step(again);
-    assert!(proof_blockers(&w, ID).is_empty());
+    // Neither an accept of another commit, nor one without a provenance, nor an Allow of the refused commit.
+    w.accept_at(ID, &head, true);
+    w.accept_at(ID, &lane, false);
+    w.accept_at("DOC1-S2", &lane, true);
+    w.allow_protected_at(ID, &lane, &["docs/**"]);
+    assert_eq!(code(w.stage(ID)), ErrorCode::RebaselinePending);
+
+    // The owner's accept of the refused commit lifts it; a proof job that runs again for the pair after it keeps new
+    // candidates, so the merge asks again, at the same commit. An accept recorded between that proof job and the new
+    // refusal answers the older refusal, made before those candidates existed: it lifts nothing.
+    w.accept_at(ID, &lane, true);
+    assert!(pending(&w).is_empty(), "{:?}", pending(&w));
+    w.proof_step(receipt("004", ItemResult::Pass, ItemResult::Pass));
+    w.accept_at(ID, &lane, true);
+    assert_eq!(pending(&w).len(), 1, "{:?}", pending(&w));
+    assert_eq!(code(w.stage(ID)), ErrorCode::RebaselinePending);
+    assert_eq!(w.refused_sha(ID), lane);
+    w.accept_at(ID, &lane.to_ascii_uppercase(), true);
     w.stage(ID)
-        .expect("the receipt passes a plan entry that rebaselines nothing");
+        .expect("the accept of the refused commit, after the receipt that stands, stages");
+    // Finish judges the pair again, and the accept still binds the staged lane head.
+    w.finish(ID).expect("the finish passes with the accept");
 }
 
 /// Specialists §5.4: a slice whose proof failed at two lane heads since it last passed is blocked, and the merge

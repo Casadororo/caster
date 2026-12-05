@@ -13,9 +13,12 @@
 //! protected refusal (`owner::refused_commit`), and the act records that commit in full, or nothing with the reason.
 //! It takes the same gates as 0.2's form: the binding to the refused commit, not the session, is what it adds. 0.2's
 //! `allow-protected <ID> [--path <glob>]...` records as it did, and its reply also says when the slice's open
-//! refusal names paths it cannot cover. An approval act (`caster_core::owner::APPROVAL_ACTS`) is not recorded while
-//! a proof job runs (specialists §7.9: lane-built code runs then and can type into the owner's windows): the reply
-//! says why, with the wait in the owner's words, and that the terminal's form does not wait.
+//! refusal names paths it cannot cover. `accept <ID> <sha8>` (or `aceito`, the locale's accept words, specialists
+//! §6.5) resolves its digits the same way against the slice's open `REBASELINE_PENDING` refusal
+//! (`owner::refused_commit_of`), under the ops lock, and records that commit in full or nothing with the reason. An
+//! approval act (`caster_core::owner::APPROVAL_ACTS`) is not recorded while a proof job runs (specialists §7.9:
+//! lane-built code runs then and can type into the owner's windows): the reply says why, with the wait in the owner's
+//! words, and that the terminal's form does not wait.
 //!
 //! A request to the specialists by name (the vocative `<Name>, <text>`) and its `cancela R12` (specialists §5.1)
 //! are read only when `[owner] vocative` is on in the trusted config of a project that declares specialists, and
@@ -228,6 +231,15 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
                 return format!("allow-protected not recorded: {why}.");
             }
         }
+        ActKind::Accept => {
+            let id = a.id.clone().unwrap_or_default();
+            if IdGrammar::from_cfg(&cfg.ids).unwrap_or_default().parse(&id).is_none() {
+                return format!(
+                    "accept not recorded: `{}` is not a slice ID.",
+                    caster_io::text::one_line(&id, 40)
+                );
+            }
+        }
         ActKind::AttestPrivate => {
             let remote = cfg.git.remote.trim();
             let remote = if remote.is_empty() { "origin" } else { remote };
@@ -300,11 +312,21 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
         );
     }
     // An Allow's typed digits become the refused commit in full, resolved and appended under one hold of the lock,
-    // or the act is refused; an Allow without them reads the slice's open refusal only to say what it leaves out.
+    // or the act is refused; an Allow without them reads the slice's open refusal only to say what it leaves out. An
+    // accept's digits resolve the same way, against the slice's open `REBASELINE_PENDING` refusal (specialists §6.5).
     let mut note = String::new();
     let r = files::lock(ops).and_then(|lock| {
         if kind == ActKind::Answer {
             write_answer(c, &a)?;
+        }
+        if kind == ActKind::Accept {
+            let id = a.id.clone().unwrap_or_default();
+            let given = a.sha.clone().unwrap_or_default();
+            let code = ErrorCode::RebaselinePending;
+            match caster_core::owner::refused_commit_of(&refusal_lines(ops)?, &id, &given, code) {
+                Ok(full) => a.sha = Some(full),
+                Err(why) => return Ok(Some(why)),
+            }
         }
         if kind == ActKind::AllowProtected {
             let id = a.id.clone().unwrap_or_default();
@@ -325,7 +347,8 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
     match r {
         Ok(None) => format!("{}{note}", act_fact(&a)),
         Ok(Some(why)) => format!(
-            "allow-protected not recorded: {}.",
+            "{} not recorded: {}.",
+            caster_core::owner::approval_words(kind).0,
             util::one_line_redacted(&why, 400).trim_end_matches('.')
         ),
         Err(e) => {
@@ -620,6 +643,14 @@ fn act_fact(a: &OwnerAct) -> String {
                 a.paths.join(", ")
             };
             format!("Owner act recorded: {id} may change {paths}.")
+        }
+        ActKind::Accept => {
+            let sha = a.sha.as_deref().unwrap_or("");
+            format!(
+                "Owner act recorded: accept of the candidate goldens {} rebaselines, at {}.",
+                a.id.as_deref().unwrap_or(""),
+                sha.get(..SHA_PREFIX_MIN).unwrap_or(sha)
+            )
         }
         ActKind::AttestPrivate => format!(
             "Owner act recorded: the remote {} is attested private.",

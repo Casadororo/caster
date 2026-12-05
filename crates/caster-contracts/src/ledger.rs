@@ -632,6 +632,9 @@ pub enum ActKind {
     /// `specialist hire <id>`: the owner hires a specialist from its draft (specialists §6.1). The specialist rides
     /// in `specialist`, the commit that wrote its config block and directory in `sha`.
     Hire,
+    /// `baseline accept <ID> <sha8>`: the owner accepts the candidate goldens of the items a slice's plan entry
+    /// rebaselines (specialists §6.5). The slice rides in `id`, the refused lane head it binds to, in full, in `sha`.
+    Accept,
 }
 
 /// Where an owner act came from (architecture §10.5).

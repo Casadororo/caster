@@ -12,10 +12,10 @@ use caster_contracts::economy::{Budget, QuotaOutput, Usage};
 use caster_contracts::flow::PlannedSlice;
 use caster_contracts::input::{
     AllowProtectedInput, AskAddInput, AskAnswerInput, AskBoardInput, AskListInput, AskReleaseInput, AttestPrivateInput,
-    BudgetInput, CancelInput, CharterOpenInput, DecisionAddInput, DecisionListInput, EvidenceFileInput, GoInput,
-    HoldInput, IncludePart, NextInput, OwnerStateInput, ProofShowInput, QueueNoteInput, QueueShowInput, QuotaInput,
-    RecoverInput, RequestInput, SessionListInput, SignoffInput, SliceExplainInput, SliceListInput, SliceNewInput,
-    SliceShowInput, SpecialistListInput, SpecialistShowInput, StatusInput,
+    BaselineAcceptInput, BudgetInput, CancelInput, CharterOpenInput, DecisionAddInput, DecisionListInput,
+    EvidenceFileInput, GoInput, HoldInput, IncludePart, NextInput, OwnerStateInput, ProofShowInput, QueueNoteInput,
+    QueueShowInput, QuotaInput, RecoverInput, RequestInput, SessionListInput, SignoffInput, SliceExplainInput,
+    SliceListInput, SliceNewInput, SliceShowInput, SpecialistListInput, SpecialistShowInput, StatusInput,
 };
 use caster_contracts::ledger::{ActKind, OwnerAct, Provenance};
 use caster_contracts::owner::{
@@ -751,6 +751,25 @@ impl Op for AllowProtectedOp {
     }
 }
 
+/// `caster baseline accept` (an owner act): accept the candidate goldens a slice's plan entry rebaselines, at the
+/// commit its `REBASELINE_PENDING` refusal names (specialists §6.5).
+pub struct BaselineAcceptOp;
+
+impl Op for BaselineAcceptOp {
+    const NAME: &'static str = "baseline.accept";
+    const CLI: &'static [&'static str] = &["baseline", "accept"];
+    const FAMILY: Family = Family::Owner;
+    const EFFECT: Effect = Effect::Owner;
+    const ABOUT: &'static str = "Accept the candidate goldens a slice rebaselines, at the refused commit (owner act)";
+    const DATA_CONTRACT: &'static str = "caster.owner.act/1";
+    type Input = BaselineAcceptInput;
+    type Output = Out<OwnerActOutput>;
+
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::baseline_accept(ctx, &input.id, &input.sha).map(Into::into)
+    }
+}
+
 /// `caster attest-private` (an owner act): attest that the origin remote is private (owner act).
 pub struct AttestPrivateOp;
 
@@ -1313,6 +1332,7 @@ pub(crate) fn act_word(a: ActKind) -> &'static str {
         ActKind::Request => "request",
         ActKind::Cancel => "cancel",
         ActKind::Hire => "hire",
+        ActKind::Accept => "accept",
         _ => "act",
     }
 }
@@ -2209,6 +2229,7 @@ pub fn register(r: &mut Registry) {
     r.add::<RequestOp>();
     r.add::<CancelOp>();
     r.add::<CharterOpenOp>();
+    r.add::<BaselineAcceptOp>();
     r.add::<QueueNoteOp>();
     r.add::<QueueShowOp>();
 }

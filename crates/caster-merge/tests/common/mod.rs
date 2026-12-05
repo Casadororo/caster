@@ -184,6 +184,17 @@ impl World {
         self.owner_act(act);
     }
 
+    /// The owner's `accept` of slice `id`'s candidate goldens bound to commit `sha`, as `caster baseline accept`
+    /// records it (in full), with no check that a refusal names it; `provenance` false makes a line that is no act.
+    pub fn accept_at(&self, id: &str, sha: &str, provenance: bool) {
+        let mut act = OwnerAct::default();
+        act.act = ActKind::Accept;
+        act.id = Some(id.to_string());
+        act.sha = Some(sha.to_string());
+        act.provenance = provenance.then(|| Provenance::Tty(TtyProvenance::default()));
+        self.owner_act(act);
+    }
+
     /// Appends a `proof.ran` receipt to the ledger, as the engine records one.
     pub fn proof_ran(&self, receipt: caster_contracts::proof::Receipt) {
         Ledger::open(&self.ops)

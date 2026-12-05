@@ -13,8 +13,8 @@ use std::path::Path;
 /// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded; plus `adopt commit`
 /// (E5a, engine.md §10); plus the owner's `request`, `cancel` and `charter open`, and the reads `specialist list`
 /// and `specialist show` (specialists §9.3); plus the owner's `specialist hire` (specialists §6.1); plus the reads
-/// `proof show` and `evidence file` (specialists §9.3).
-const OPS_IN_ARCHITECTURE: usize = 85;
+/// `proof show` and `evidence file` (specialists §9.3); plus the owner's `baseline accept` (specialists §6.5).
+const OPS_IN_ARCHITECTURE: usize = 86;
 
 /// The MCP tools of architecture §9, by family.
 const MCP_TOOLS: &[(&str, McpFamily)] = &[
@@ -318,6 +318,7 @@ fn owner_ops_are_refused_before_their_body_without_the_owner_capability() {
             "request",
             "cancel",
             "charter.open",
+            "baseline.accept",
             "engine.start",
             "engine.stop"
         ]

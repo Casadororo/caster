@@ -11,6 +11,7 @@ use caster_contracts::config::{OwnerSection, ProjectConfig};
 use caster_contracts::engine::EnginePlan;
 use caster_contracts::ledger::{ActKind, Event, LedgerLine, MergeRefused, OwnerAct, Provenance};
 use caster_contracts::locale::Locale;
+use caster_contracts::proof::Receipt;
 use caster_contracts::state::{HeldSpecialist, HoldState};
 use chrono::{DateTime, Utc};
 
@@ -174,6 +175,63 @@ pub fn bound_loosen(events: &[LedgerLine], id: &str, sha: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the owner's accept lets the items slice `id`'s plan entry rebaselines merge at the commit `sha`, the lane
+/// head the merge judges, with `receipt` the receipt that stands for it (docs/design/specialists.md §6.5): the
+/// slice's latest `REBASELINE_PENDING` refusal names `sha` and was recorded after the receipt's `proof.ran` line
+/// ([`rebaseline_refusal`]), and an `accept` act of the slice with a provenance whose `sha` is that refusal's
+/// follows it. So an accept binds to the commit the owner saw refused and to the candidates that receipt kept, in
+/// ledger order `proof.ran`, refusal, accept: a lane that moves needs a new refusal and a new accept, and so does a
+/// proof job that runs again for the same commit (its candidates are new), even when the owner answers the older
+/// refusal after it ran.
+///
+/// `events` are the ledger's `owner.act`, `merge.refused` and `proof.ran` lines in ledger order; without the
+/// receipt's line among them nothing is accepted.
+pub fn accepted_rebaseline(events: &[LedgerLine], id: &str, sha: &str, receipt: &Receipt) -> bool {
+    let (id, sha) = (id.trim(), sha.trim());
+    if id.is_empty() {
+        return false;
+    }
+    let Some((at, refused)) = refused_since(events, id, receipt)
+        .map(|(n, r)| (n, r.sha.trim()))
+        .filter(|(_, r)| same_sha(r, sha))
+    else {
+        return false;
+    };
+    events[at + 1..].iter().any(|l| match &l.event {
+        Event::OwnerAct(a) => {
+            a.provenance.is_some()
+                && a.act == ActKind::Accept
+                && a.id.as_deref().map(str::trim) == Some(id)
+                && a.sha.as_deref().is_some_and(|s| same_sha(s.trim(), refused))
+        }
+        _ => false,
+    })
+}
+
+/// The slice's open `REBASELINE_PENDING` refusal that answers `receipt`, the one the owner's accept binds for it:
+/// the slice's latest such `merge.refused`, when recorded after the receipt's `proof.ran` line and while no `merged`
+/// line of the slice follows it. None while the merge has not refused the candidates of that receipt yet (a proof job
+/// ran again since the latest refusal), or when the receipt's line is not among `events`.
+pub fn rebaseline_refusal<'a>(events: &'a [LedgerLine], id: &str, receipt: &Receipt) -> Option<&'a MergeRefused> {
+    let id = id.trim();
+    refused_since(events, id, receipt)
+        .filter(|(n, _)| {
+            !events[n + 1..]
+                .iter()
+                .any(|l| matches!(&l.event, Event::Merged(m) if m.id.trim() == id))
+        })
+        .map(|(_, r)| r)
+}
+
+/// The slice's latest `REBASELINE_PENDING` `merge.refused`, with its index in `events`, when it follows the last
+/// `proof.ran` line of `receipt`.
+fn refused_since<'a>(events: &'a [LedgerLine], id: &str, receipt: &Receipt) -> Option<(usize, &'a MergeRefused)> {
+    let measured = events
+        .iter()
+        .rposition(|l| matches!(&l.event, Event::ProofRan(r) if r == receipt))?;
+    latest_refusal_of(events, id, ErrorCode::RebaselinePending).filter(|(n, _)| *n > measured)
+}
+
 /// Whether the paths of `acts` (globs, `*` inside one directory, `**` across them) cover every one of `paths`. With
 /// `exact`, an act's path equal to a path also covers it, so a file name holding a glob character (`[`, `{`), which
 /// the refusal prints as it is, is allowed by that name; 0.2's ordinary paths keep globs alone.
@@ -209,7 +267,12 @@ fn same_sha(a: &str, b: &str) -> bool {
 /// The slice's latest `merge.refused` for protected paths, the refusal an Allow answers, with its index in
 /// `events`.
 fn latest_refusal<'a>(events: &'a [LedgerLine], id: &str) -> Option<(usize, &'a MergeRefused)> {
-    let code = format!("{:?}", ErrorCode::ProtectedPathTouched);
+    latest_refusal_of(events, id, ErrorCode::ProtectedPathTouched)
+}
+
+/// The slice's latest `merge.refused` with `code`, with its index in `events`.
+fn latest_refusal_of<'a>(events: &'a [LedgerLine], id: &str, code: ErrorCode) -> Option<(usize, &'a MergeRefused)> {
+    let code = format!("{code:?}");
     events.iter().enumerate().rev().find_map(|(n, l)| match &l.event {
         Event::MergeRefused(r) if r.id.trim() == id && r.code.trim() == code => Some((n, r)),
         _ => None,
@@ -219,8 +282,15 @@ fn latest_refusal<'a>(events: &'a [LedgerLine], id: &str) -> Option<(usize, &'a 
 /// The slice's open protected refusal, the one an Allow answers and `owner state` shows: its latest
 /// `PROTECTED_PATH_TOUCHED` `merge.refused`, while no `merged` line of the slice follows it.
 pub fn open_refusal<'a>(events: &'a [LedgerLine], id: &str) -> Option<&'a MergeRefused> {
+    open_refusal_of(events, id, ErrorCode::ProtectedPathTouched)
+}
+
+/// The slice's open refusal with `code`: its latest `merge.refused` with that code, while no `merged` line of the
+/// slice follows it. An Allow answers the `PROTECTED_PATH_TOUCHED` one ([`open_refusal`]), an accept the
+/// `REBASELINE_PENDING` one.
+pub fn open_refusal_of<'a>(events: &'a [LedgerLine], id: &str, code: ErrorCode) -> Option<&'a MergeRefused> {
     let id = id.trim();
-    latest_refusal(events, id)
+    latest_refusal_of(events, id, code)
         .filter(|(n, _)| {
             !events[n + 1..]
                 .iter()
@@ -244,6 +314,18 @@ fn begins(full: &str, given: &str) -> bool {
 /// first digits are those of a commit the owner saw refused, and the owner would then bind the newer one unseen. The
 /// reason, naming the commit that would bind, otherwise.
 pub fn refused_commit(events: &[LedgerLine], id: &str, given: &str) -> Result<String, String> {
+    refused_commit_of(events, id, given, ErrorCode::ProtectedPathTouched)
+}
+
+/// The refused commit an act answering slice `id`'s open refusal with `code` binds to, by the rules of
+/// [`refused_commit`]: an Allow's (`PROTECTED_PATH_TOUCHED`) and an accept's (`REBASELINE_PENDING`, specialists
+/// §6.5). The digits must begin the commit of that open refusal and no other commit any `merge.refused` names, of
+/// any slice and any code.
+pub fn refused_commit_of(events: &[LedgerLine], id: &str, given: &str, code: ErrorCode) -> Result<String, String> {
+    let what = match code {
+        ErrorCode::RebaselinePending => "rebaseline",
+        _ => "protected",
+    };
     let (id, given) = (id.trim(), given.trim());
     if given.len() < SHA_PREFIX_MIN || given.len() > 64 || !given.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!(
@@ -251,13 +333,13 @@ pub fn refused_commit(events: &[LedgerLine], id: &str, given: &str) -> Result<St
             given.chars().filter(|c| !c.is_control()).take(40).collect::<String>()
         ));
     }
-    let Some(r) = open_refusal(events, id).filter(|r| !r.sha.trim().is_empty()) else {
-        return Err(format!("{id} has no open protected refusal that names a commit"));
+    let Some(r) = open_refusal_of(events, id, code).filter(|r| !r.sha.trim().is_empty()) else {
+        return Err(format!("{id} has no open {what} refusal that names a commit"));
     };
     let full = r.sha.trim();
     if !begins(full, given) {
         return Err(format!(
-            "{given} is not the commit of {id}'s latest protected refusal, which is {}",
+            "{given} is not the commit of {id}'s latest {what} refusal, which is {}",
             full.get(..SHA_PREFIX_MIN).unwrap_or(full)
         ));
     }
@@ -274,8 +356,8 @@ pub fn refused_commit(events: &[LedgerLine], id: &str, given: &str) -> Result<St
     others.dedup();
     if !others.is_empty() {
         return Err(format!(
-            "{given} begins more than one refused commit: {} ({id}'s latest protected refusal) and {}; check \
-             which one you looked at, and give that one in full",
+            "{given} begins more than one refused commit: {} ({id}'s latest {what} refusal) and {}; check which \
+             one you looked at, and give that one in full",
             full.to_ascii_lowercase(),
             others.join(" and ")
         ));
@@ -321,8 +403,8 @@ pub fn allow_shape(sha: Option<&str>, paths: &[String], loosen: &[String]) -> Re
 
 /// The owner acts that approve what lane-built code made (docs/design/specialists.md §7.9): one from a typed prompt
 /// or the app waits while a proof job runs, since lane-built code runs then and can synthesize input into the
-/// owner's windows. SP19.b adds `accept`.
-pub const APPROVAL_ACTS: &[ActKind] = &[ActKind::AllowProtected];
+/// owner's windows: the Allow, and the accept of candidate goldens (specialists §6.5).
+pub const APPROVAL_ACTS: &[ActKind] = &[ActKind::AllowProtected, ActKind::Accept];
 
 /// Whether an act of `kind` recorded from `from` waits for a running proof job: an approval act ([`APPROVAL_ACTS`])
 /// from anywhere but the terminal. The terminal's op runs only with a terminal on stdin and stdout and no agent
@@ -350,6 +432,7 @@ pub fn proof_wait(loc: &Locale, eta_min: Option<u32>) -> String {
 pub fn approval_words(kind: ActKind) -> (&'static str, &'static str) {
     match kind {
         ActKind::AllowProtected => ("allow-protected", "caster allow-protected"),
+        ActKind::Accept => ("accept", "caster baseline accept"),
         _ => ("Owner act", "caster"),
     }
 }
@@ -917,6 +1000,10 @@ fn vocative_target(cfg: &ProjectConfig, loc: &Locale, name: &str) -> RequestTarg
 /// - `allow-protected <ID>`, optionally with `--path <glob>` pairs (0.2's form), or `allow-protected <ID> <sha8>`
 ///   with `--path <glob>` and `--loosen <item>.<field>=<value>` pairs: the refused commit's hex digits, which the
 ///   handler checks and resolves ([`allow_shape`], [`refused_commit`]) before it records the full commit;
+/// - an accept word of the locale (`accept`, `aceito`), a slice ID and the hex digits of the refused commit:
+///   `accept <ID> <sha8>` (specialists §6.5), which the handler checks and resolves against the slice's open
+///   `REBASELINE_PENDING` refusal ([`refused_commit_of`]) before it records the full commit; a third word that is
+///   not [`SHA_PREFIX_MIN`] to 64 hex digits makes no act, so a sentence such as `accept the face` stays a prompt;
 /// - `attest-private` (the handler fills the remote URL from the configured remote);
 /// - `/caster:hold [reason]`, `/caster:go [reason]` and `/caster:signoff <gate> [reason]`;
 /// - an answer, `Q<n>: <text>` (the text may span lines).
@@ -963,6 +1050,17 @@ pub fn match_owner_act(prompt: &str, loc: &Locale, extra: &OwnerSection) -> Opti
         }
     }
     let tokens: Vec<&str> = p.split_whitespace().collect();
+    if let [word, id, sha] = tokens.as_slice()
+        && norm_words(loc.accept.iter()).contains(&norm(word))
+        && is_token(id)
+        && (SHA_PREFIX_MIN..=64).contains(&sha.len())
+        && sha.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        let mut a = act(ActKind::Accept, None);
+        a.id = Some((*id).to_string());
+        a.sha = Some((*sha).to_string());
+        return Some(a);
+    }
     match tokens.first().map(|t| t.to_ascii_lowercase()).as_deref() {
         Some("allow-protected") => allow_protected(&tokens[1..]),
         Some("attest-private") if tokens.len() == 1 => Some(act(ActKind::AttestPrivate, None)),
@@ -1533,10 +1631,12 @@ mod tests {
         let tty = Provenance::Tty(TtyProvenance::default());
         let prompt = Provenance::UserPrompt(UserPromptProvenance::default());
         let app = Provenance::App(AppProvenance::default());
-        assert_eq!(APPROVAL_ACTS, [ActKind::AllowProtected]);
-        assert!(!waits_for_proof(ActKind::AllowProtected, &tty), "the terminal's Allow");
-        for from in [&prompt, &app] {
-            assert!(waits_for_proof(ActKind::AllowProtected, from), "{from:?}");
+        assert_eq!(APPROVAL_ACTS, [ActKind::AllowProtected, ActKind::Accept]);
+        for kind in APPROVAL_ACTS {
+            assert!(!waits_for_proof(*kind, &tty), "the terminal's {kind:?}");
+            for from in [&prompt, &app] {
+                assert!(waits_for_proof(*kind, from), "{kind:?} from {from:?}");
+            }
         }
         let others = [
             ActKind::Hold,
@@ -1573,6 +1673,187 @@ mod tests {
             why.ends_with("`caster allow-protected` in a terminal does not wait"),
             "{why}"
         );
+        assert_eq!(approval_words(ActKind::Accept), ("accept", "caster baseline accept"));
+        let why = proof_wait_reason(ActKind::Accept, &preset("en"), None);
+        assert!(
+            why.ends_with("`caster baseline accept` in a terminal does not wait"),
+            "{why}"
+        );
+    }
+
+    /// Specialists §6.5, SP19.b: an accept resolves its digits against the slice's open `REBASELINE_PENDING` refusal
+    /// only (a protected refusal's commit is no rebaseline's), and counts for the commit that refusal names in ledger
+    /// order receipt, refusal, accept, the refusal being the latest: a new lane head, or a proof job that runs again
+    /// for the same one, needs a new refusal and a new accept. An act without a provenance, of another slice or of
+    /// another kind binds nothing.
+    #[test]
+    fn accept_binds_to_the_refused_commit() {
+        use caster_contracts::proof::Receipt;
+        let (first, second) = (
+            format!("1a2b3c4d{}", "0".repeat(32)),
+            format!("5e6f7a8b{}", "0".repeat(32)),
+        );
+        let pending = |min: i64, sha: &str| {
+            let mut r = MergeRefused::default();
+            r.id = "DOC1-S1".into();
+            r.code = "REBASELINE_PENDING".into();
+            r.paths = vec!["specialists/alpha/proof/exam.toml".into()];
+            r.sha = sha.into();
+            LedgerLine::new(t(min), Source::default(), Event::MergeRefused(r))
+        };
+        let receipt = |step: &str, lane: &str| {
+            let mut r = Receipt::default();
+            r.id = "DOC1-S1".into();
+            r.step = step.into();
+            r.lane_head = lane.into();
+            r
+        };
+        let ran = |min: i64, r: &Receipt| LedgerLine::new(t(min), Source::default(), Event::ProofRan(r.clone()));
+        let accept = |id: &str, sha: &str| {
+            let mut a = act(ActKind::Accept, None);
+            a.id = Some(id.into());
+            a.sha = Some(sha.into());
+            a
+        };
+        let r1 = receipt("001", &first);
+        // A protected refusal is no rebaseline's: its commit binds no accept, and an accept's digits do not resolve
+        // against it.
+        let mut ev = vec![ran(0, &r1), refusal(1, "DOC1-S1", &first)];
+        assert_eq!(
+            refused_commit_of(&ev, "DOC1-S1", "1a2b3c4d", ErrorCode::RebaselinePending),
+            Err("DOC1-S1 has no open rebaseline refusal that names a commit".to_string())
+        );
+        ev.push(line(2, accept("DOC1-S1", &first), true));
+        assert!(!accepted_rebaseline(&ev, "DOC1-S1", &first, &r1));
+        // The REBASELINE_PENDING refusal: the digits resolve to its commit in full, in any case.
+        let mut ev = vec![ran(0, &r1), pending(1, &first)];
+        assert_eq!(
+            refused_commit_of(&ev, "DOC1-S1", "1A2B3C4D", ErrorCode::RebaselinePending),
+            Ok(first.clone())
+        );
+        let e = refused_commit_of(&ev, "DOC1-S1", "5e6f7a8b", ErrorCode::RebaselinePending).unwrap_err();
+        assert_eq!(
+            e,
+            "5e6f7a8b is not the commit of DOC1-S1's latest rebaseline refusal, which is 1a2b3c4d"
+        );
+        assert!(!accepted_rebaseline(&ev, "DOC1-S1", &first, &r1), "no accept yet");
+        // Without a provenance, of another slice, or an Allow at that commit: nothing.
+        ev.push(line(2, accept("DOC1-S1", &first), false));
+        ev.push(line(2, accept("DOC1-S2", &first), true));
+        let mut allow = act(ActKind::AllowProtected, None);
+        allow.id = Some("DOC1-S1".into());
+        allow.sha = Some(first.clone());
+        ev.push(line(2, allow, true));
+        assert!(!accepted_rebaseline(&ev, "DOC1-S1", &first, &r1));
+        // The owner's accept of that commit binds it, for that commit and that receipt only.
+        ev.push(line(3, accept("DOC1-S1", &first.to_ascii_uppercase()), true));
+        assert!(accepted_rebaseline(&ev, "DOC1-S1", &first, &r1));
+        assert!(!accepted_rebaseline(&ev, "DOC1-S1", &second, &r1), "another lane head");
+        assert!(!accepted_rebaseline(&ev, " ", &first, &r1));
+        let unread = receipt("002", &first);
+        assert!(
+            !accepted_rebaseline(&ev, "DOC1-S1", &first, &unread),
+            "a receipt the events do not hold"
+        );
+        assert!(rebaseline_refusal(&ev, "DOC1-S1", &r1).is_some_and(|r| r.sha == first));
+        // A proof job that runs again for the same commit keeps new candidates: the accept before it binds nothing.
+        // Nor does an accept after it that answers the older refusal, which the owner saw before those candidates
+        // existed (its digits still resolve, the refusal being open): the merge refuses the new receipt first, and an
+        // accept after that refusal binds.
+        let r2 = receipt("003", &first);
+        ev.push(ran(4, &r2));
+        assert!(!accepted_rebaseline(&ev, "DOC1-S1", &first, &r2));
+        assert!(
+            accepted_rebaseline(&ev, "DOC1-S1", &first, &r1),
+            "the older receipt's candidates were accepted"
+        );
+        assert_eq!(
+            rebaseline_refusal(&ev, "DOC1-S1", &r2),
+            None,
+            "no refusal of r2's candidates yet"
+        );
+        assert_eq!(
+            refused_commit_of(&ev, "DOC1-S1", "1a2b3c4d", ErrorCode::RebaselinePending),
+            Ok(first.clone())
+        );
+        ev.push(line(5, accept("DOC1-S1", &first), true));
+        assert!(
+            !accepted_rebaseline(&ev, "DOC1-S1", &first, &r2),
+            "the accept answers the older refusal"
+        );
+        ev.push(pending(6, &first));
+        assert!(rebaseline_refusal(&ev, "DOC1-S1", &r2).is_some());
+        assert!(
+            !accepted_rebaseline(&ev, "DOC1-S1", &first, &r2),
+            "no accept after the new refusal yet"
+        );
+        assert!(
+            !accepted_rebaseline(&ev, "DOC1-S1", &first, &r1),
+            "an accept counts after the latest refusal only"
+        );
+        ev.push(line(6, accept("DOC1-S1", &first), true));
+        assert!(accepted_rebaseline(&ev, "DOC1-S1", &first, &r2));
+        // The lane moves: the refusal of its new head is the latest, and the accept of the older commit lifts
+        // nothing, at either head; the digits of the older commit no longer resolve.
+        let r3 = receipt("004", &second);
+        ev.push(ran(7, &r3));
+        ev.push(pending(7, &second));
+        assert!(!accepted_rebaseline(&ev, "DOC1-S1", &second, &r3));
+        assert!(!accepted_rebaseline(&ev, "DOC1-S1", &first, &r2));
+        assert!(refused_commit_of(&ev, "DOC1-S1", "1a2b3c4d", ErrorCode::RebaselinePending).is_err());
+        assert_eq!(
+            refused_commit_of(&ev, "DOC1-S1", "5e6f7a8b", ErrorCode::RebaselinePending),
+            Ok(second.clone())
+        );
+        ev.push(line(8, accept("DOC1-S1", &second), true));
+        assert!(accepted_rebaseline(&ev, "DOC1-S1", &second, &r3));
+        // Merged: no refusal stays open to accept.
+        let mut merged = caster_contracts::ledger::MergedEvent::default();
+        merged.id = "DOC1-S1".into();
+        ev.push(LedgerLine::new(t(9), Source::default(), Event::Merged(merged)));
+        assert!(refused_commit_of(&ev, "DOC1-S1", "5e6f7a8b", ErrorCode::RebaselinePending).is_err());
+        assert_eq!(rebaseline_refusal(&ev, "DOC1-S1", &r3), None);
+    }
+
+    /// Specialists §6.5: `accept <ID> <sha8>`, with the locale's accept words (pt-BR's `aceito` and `accept`, `en`'s
+    /// `accept`), ignoring the word's case; the digits are kept as typed for the handler. A third word that is not 8
+    /// to 64 hex digits (so `accept the face` stays a prompt), another word count, or a word of another locale is no
+    /// act.
+    #[test]
+    fn accept_prompt_form_parsed() {
+        let pt = preset("pt-BR");
+        let read = |p: &str, loc: &Locale| match_owner_act(p, loc, &OwnerSection::default());
+        for p in [
+            "aceito DOC1-S1 1a2b3c4d",
+            "Accept DOC1-S1 1a2b3c4d",
+            "  aceito   DOC1-S1   1a2b3c4d ",
+        ] {
+            let a = read(p, &pt).unwrap_or_else(|| panic!("{p}"));
+            assert_eq!(
+                (a.act, a.id.as_deref(), a.sha.as_deref(), a.provenance),
+                (ActKind::Accept, Some("DOC1-S1"), Some("1a2b3c4d"), None),
+                "{p}"
+            );
+        }
+        assert_eq!(
+            read("accept DOC1-S1 1A2B3C4D5E6F", &preset("en")).map(|a| (a.act, a.sha)),
+            Some((ActKind::Accept, Some("1A2B3C4D5E6F".to_string())))
+        );
+        for p in [
+            "aceito DOC1-S1",
+            "aceito DOC1-S1 1a2b3c4d please",
+            "aceito DOC1-S1 the new look",
+            "accept the new look",
+            "aceito DOC1-S1 1a2b3c4g",
+            "aceito DOC1 S1 1a2b3c4d",
+            "aceito DOC1-S1 1a2b3c4",
+            "accept the face",
+            "accept this feed",
+            "aceito DOC1-S1 1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d0",
+        ] {
+            assert_eq!(read(p, &pt), None, "{p}");
+        }
+        assert_eq!(read("aceito DOC1-S1 1a2b3c4d", &preset("en")), None, "en has no aceito");
     }
 
     /// The typed form with the refused commit's digits, its paths and its loosenings, each flag in either spelling.

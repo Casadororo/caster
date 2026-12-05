@@ -936,6 +936,20 @@ pub struct AllowProtectedInput {
     pub loosen: Vec<String>,
 }
 
+/// `baseline accept <ID> <SHA>` (an owner act): accept the candidate goldens of the items the slice's plan entry
+/// rebaselines, at the commit its `REBASELINE_PENDING` refusal names (docs/design/specialists.md §6.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BaselineAcceptInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// The refused commit: at least the first 8 hex digits of the sha the slice's `REBASELINE_PENDING` refusal
+    /// prints.
+    #[arg(value_name = "SHA")]
+    pub sha: String,
+}
+
 /// `attest-private` (an owner act): the origin at this remote URL is private.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]

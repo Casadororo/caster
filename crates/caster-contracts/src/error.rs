@@ -50,6 +50,7 @@ pub enum ErrorCode {
     ForeignHandoff,
     ExamInvalid,
     Ratchet,
+    RebaselinePending,
     // git
     GitFailed,
     DirtyTree,
@@ -113,6 +114,7 @@ impl ErrorCode {
         Self::ForeignHandoff,
         Self::ExamInvalid,
         Self::Ratchet,
+        Self::RebaselinePending,
         Self::GitFailed,
         Self::DirtyTree,
         Self::MergeConflict,
@@ -168,6 +170,7 @@ impl ErrorCode {
             Self::ForeignHandoff => "FOREIGN_HANDOFF",
             Self::ExamInvalid => "EXAM_INVALID",
             Self::Ratchet => "RATCHET",
+            Self::RebaselinePending => "REBASELINE_PENDING",
             Self::GitFailed => "GIT_FAILED",
             Self::DirtyTree => "DIRTY_TREE",
             Self::MergeConflict => "MERGE_CONFLICT",
@@ -218,7 +221,7 @@ impl ErrorCode {
             ConfigMissing | ConfigInvalid | ConfigScope | ConfigSchemaNewer => Category::Config,
             PolicyDenied | CapabilityDenied | SecretDetected => Category::Policy,
             OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope | ForeignHandoff | ExamInvalid
-            | Ratchet => Category::Owner,
+            | Ratchet | RebaselinePending => Category::Owner,
             GitFailed | DirtyTree | MergeConflict | NotFastForward | PushRemote | NotPrivate => Category::Git,
             GateFailed | GateMissing | GateRunning | RegenDirty | ProofMissing | ProofStale => Category::Gate,
             ReviewMissing | ReviewUndecided | ReviewInvalid | ReviewStale => Category::Review,
@@ -243,7 +246,7 @@ impl ErrorCode {
             | BriefUncommitted | AcceptanceFailed | HoldActive | BudgetHold | RunActive | EvidenceTooLarge
             | TxnConflict | LockTimeout | VersionSkew => 5,
             OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope | ForeignHandoff | ExamInvalid
-            | Ratchet => 6,
+            | Ratchet | RebaselinePending => 6,
             ProviderUnavailable | ProviderAuth | ExecutorFailed => 7,
             ConfigInvalid | ConfigScope | ReviewInvalid | BriefLint | ReportInvalid => 10,
             GitFailed | Io | TxnFailed | Internal => 1,

@@ -37,17 +37,25 @@
 //! head (`caster_io::receipts`, the reading `next` and the engine use). A receipt of an older integration head still
 //! stands while nothing the integration branch changed since touches what its runs depend on; otherwise it is
 //! `PROOF_STALE`, and only a proof job runs again. Zero selected runs need no receipt. A slice its proof blocks (failed
-//! at two lane heads since it last passed, §5.4) has no passing proof until a passed receipt lifts the block. An item
-//! the plan entry rebaselines (§6.5) ran in report mode: its runs need not pass, and the item itself counts as missing
-//! until the owner's accept exists (SP19.b), so no rebaseline merges without the owner. The checks come after
-//! `RATCHET`; no Allow lifts them.
+//! at two lane heads since it last passed, §5.4) has no passing proof until a passed receipt lifts the block. The
+//! checks come after `RATCHET`; no Allow lifts them.
+//!
+//! **`REBASELINE_PENDING`** (§6.5): an item the plan entry rebaselines ran in report mode, its runs counting toward
+//! nothing and its evidence a candidate golden. Once every run that counts passed, each such item needs a run in the
+//! receipt that stands (`caster_core::proof::rebaseline_unrun`, else `PROOF_MISSING`: there is nothing to accept), and
+//! then the owner's accept of the lane head (`caster_core::owner::accepted_rebaseline`): bound to the commit of the
+//! slice's latest `REBASELINE_PENDING` refusal while it is the one judged, that refusal recorded after that receipt and
+//! the accept after the refusal, so a new lane commit or a proof job that runs again needs a new refusal and accept.
+//! Without it the merge refuses `REBASELINE_PENDING`, recorded at the lane head, the commit the owner's
+//! `caster baseline accept <ID> <sha8>` binds to. Only the plan entry says which items wait, never the receipt's mark.
 
 use crate::repo::Repo;
 use caster_contracts::config::ProjectConfig;
-use caster_contracts::proof::Exam;
+use caster_contracts::ledger::LedgerLine;
+use caster_contracts::proof::{Exam, Receipt};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{CharterScope, is_specialist_id};
-use caster_core::proof::{ProofLine, Selection, select, shortfall, stale};
+use caster_core::proof::{ProofLine, Selection, rebaseline_unrun, select, shortfall, stale};
 use caster_formats::exam::{EXAM_MAX_BYTES, exam_path as exam_file};
 use caster_io::gitx::Git;
 use caster_io::receipts::{Receipts, Standing, blocked};
@@ -449,6 +457,9 @@ pub(crate) enum Proven {
     Missing(Vec<String>),
     /// The receipt was measured on an older integration head and no longer stands, each reason in words.
     Stale(Vec<String>),
+    /// Every run that counts passed and every item the plan entry rebaselines ran, but the owner's accept of their
+    /// candidate goldens for this lane head and receipt is not there (`REBASELINE_PENDING`): those items.
+    Pending(Vec<String>),
 }
 
 /// The proof of a slice judged at the integration head: what the receipts say, the exams whose items it selects
@@ -544,7 +555,8 @@ fn brief_lines(repo: &Repo, cfg: &ProjectConfig, id: &str, head: &str) -> Result
 }
 
 /// Judges the proof of slice `id` at its lane head `lane` against the integration head `head` (full SHAs), under
-/// `cfg`, the config committed there, with `receipts`, the receipts that count (§7.5, R-SPEC-03):
+/// `cfg`, the config committed there, with `receipts`, the receipts that count, and `events`, the ledger's
+/// `owner.act`, `merge.refused` and `proof.ran` lines in order (§7.5, R-SPEC-03):
 ///
 /// - no exam at the integration head, or an empty selection: passed, no receipt needed;
 /// - the receipt for the pair, when one counts: it must pass the selection (`caster_core::proof::shortfall`), or
@@ -557,22 +569,23 @@ fn brief_lines(repo: &Repo, cfg: &ProjectConfig, id: &str, head: &str) -> Result
 ///   `caster_io::receipts::blocked`, specialists §5.4; only a `claimed` one can, which proves nothing):
 ///   `PROOF_MISSING`, as `next` offers no merge of it. A selection that runs nothing needs no receipt, blocked or not.
 ///
-/// Report mode (specialists §6.5): the runs of an item the plan entry rebaselines are left out of what must pass
-/// (the engine ran them in report mode, their results counting toward nothing), and each such item counts as
-/// missing, whatever its runs gave and whether or not anything is selected: its candidate golden waits for the
-/// owner's accept, which this merge does not take yet (`REBASELINE_PENDING` replaces this once it does). So no
-/// rebaseline merges without the owner. Only the plan entry says which items are in report mode, never the
-/// receipt's own mark.
+/// Report mode (specialists §6.5): the runs of an item the plan entry rebaselines are left out of what must pass (the
+/// engine ran them in report mode, their results counting toward nothing). Once the rest passes, each such item needs
+/// a run in the receipt that stands (`PROOF_MISSING` without one, whether or not anything else is selected: there is
+/// no candidate to accept), then the owner's accept for the lane head and that receipt
+/// (`caster_core::owner::accepted_rebaseline`), else [`Proven::Pending`]. A receipt that no longer stands is run
+/// again first. Only the plan entry says which items are in report mode, never the receipt's own mark.
 pub(crate) fn judge(
     repo: &Repo,
     cfg: &ProjectConfig,
     receipts: &Receipts,
+    events: &[LedgerLine],
     id: &str,
     head: &str,
     lane: &str,
 ) -> Result<Judged, CasterError> {
     let entry = entry_of(repo, head, id)?;
-    let mut out = judged(repo, cfg, receipts, id, head, lane, &entry)?;
+    let (mut out, receipt) = judged(repo, cfg, receipts, id, head, lane, &entry)?;
     if entry.rebaseline.is_empty() {
         return Ok(out);
     }
@@ -585,27 +598,31 @@ pub(crate) fn judge(
     );
     out.exams.sort();
     out.exams.dedup();
-    let pending: Vec<String> = entry
-        .rebaseline
+    let unrun: Vec<String> = rebaseline_unrun(&entry.rebaseline, receipt.as_ref())
         .iter()
         .map(|i| {
             format!(
-                "{i} runs in report mode (the plan entry rebaselines it): its candidate golden needs the owner's \
-                 accept, which this caster does not take yet, so it counts as missing"
+                "{i} is rebaselined by the plan entry but ran in no proof job, so it kept no candidate golden to \
+                 accept (a quiet item, or one the exam at the integration head does not define): the owner drops it \
+                 from the plan entry"
             )
         })
         .collect();
-    match &mut out.proven {
-        Proven::Passed => out.proven = Proven::Missing(pending),
-        Proven::Missing(why) => why.extend(pending),
-        // A receipt that no longer stands is run again first; the report items are missing after that too.
-        Proven::Stale(_) => {}
+    match (&mut out.proven, receipt) {
+        // Without a receipt the proof job has not run yet: what it lacks says so.
+        (Proven::Missing(why), Some(_)) => why.extend(unrun),
+        (Proven::Passed, _) if !unrun.is_empty() => out.proven = Proven::Missing(unrun),
+        (Proven::Passed, Some(r)) if !caster_core::owner::accepted_rebaseline(events, id, lane, &r) => {
+            out.proven = Proven::Pending(entry.rebaseline.clone());
+        }
+        // Accepted; or a receipt that no longer stands is run again first: its candidates are not the ones to accept.
+        _ => {}
     }
     Ok(out)
 }
 
-/// [`judge`] without report mode's missing items: the selection at the pair for the plan entry `entry`, the runs
-/// of its `rebaseline` items left out of what the receipt must pass.
+/// [`judge`] without report mode: the selection at the pair for the plan entry `entry`, the runs of its `rebaseline`
+/// items left out of what the receipt must pass, and the receipt that stands when one was judged.
 fn judged(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -614,7 +631,7 @@ fn judged(
     head: &str,
     lane: &str,
     entry: &Planned,
-) -> Result<Judged, CasterError> {
+) -> Result<(Judged, Option<Receipt>), CasterError> {
     let mut out = Judged {
         proven: Proven::Passed,
         exams: Vec::new(),
@@ -622,11 +639,11 @@ fn judged(
     };
     let exams = exams_at(&repo.git, head)?;
     if exams.is_empty() {
-        return Ok(out);
+        return Ok((out, None));
     }
     let sel = selection(repo, cfg, &exams, id, head, lane, entry)?;
     if sel.is_empty() {
-        return Ok(out);
+        return Ok((out, None));
     }
     out.exams = sel
         .runs
@@ -655,7 +672,7 @@ fn judged(
             };
             if !why.is_empty() {
                 out.proven = Proven::Stale(why);
-                return Ok(out);
+                return Ok((out, None));
             }
             receipt
         }
@@ -665,10 +682,10 @@ fn judged(
                 "no proof.ran receipt the engine recorded counts for this lane head ({n} selected run{})",
                 if n == 1 { "" } else { "s" }
             )]);
-            return Ok(out);
+            return Ok((out, None));
         }
     };
-    // The runs of a rebaselined item count toward nothing here: [`judge`] counts the item as missing instead.
+    // The runs of a rebaselined item count toward nothing here: [`judge`] asks for the owner's accept instead.
     let report = |item: &str| entry.rebaseline.iter().any(|r| r == item.trim());
     let mut counted = sel.clone();
     counted.runs.retain(|r| !report(&r.item));
@@ -685,7 +702,7 @@ fn judged(
             heads.join(", ")
         )]);
     }
-    Ok(out)
+    Ok((out, Some(receipt.clone())))
 }
 
 fn sha8(sha: &str) -> String {
@@ -701,8 +718,9 @@ pub(crate) fn reasons(why: &[String]) -> String {
     s
 }
 
-/// The `PROOF_MISSING` or `PROOF_STALE` refusal of slice `id` at its lane head `lane` on the integration head `head`;
-/// none when its proof passed. No Allow lifts either: only the engine's proof step records a receipt.
+/// The `PROOF_MISSING`, `PROOF_STALE` or `REBASELINE_PENDING` refusal of slice `id` at its lane head `lane` on the
+/// integration head `head`; none when its proof passed. No Allow lifts any: only the engine's proof step records a
+/// receipt, and only the owner's accept of the refused commit lifts `REBASELINE_PENDING`.
 pub(crate) fn proof_refusal(id: &str, head: &str, lane: &str, j: &Judged) -> Option<CasterError> {
     match &j.proven {
         Proven::Missing(why) => Some(CasterError::new(
@@ -728,6 +746,23 @@ pub(crate) fn proof_refusal(id: &str, head: &str, lane: &str, j: &Judged) -> Opt
                 reasons(why)
             ),
         )),
+        Proven::Pending(items) => {
+            let items: Vec<String> = items.iter().map(|i| shown(i)).collect();
+            let at = sha8(lane);
+            Some(
+                CasterError::new(
+                    ErrorCode::RebaselinePending,
+                    format!(
+                        "{id} rebaselines {}: the candidate goldens its proof kept at lane head {at} wait for the \
+                         owner's accept of that commit (specialists §6.5). The owner looks at them (caster proof show \
+                         {id}) and runs `caster baseline accept {id} {at}` in a terminal, or types `accept {id} {at}`; \
+                         a new lane commit, or a proof job that runs again, needs a new accept",
+                        items.join(", ")
+                    ),
+                )
+                .with_run(&format!("caster baseline accept {id} {at}")),
+            )
+        }
         Proven::Passed => None,
     }
 }

@@ -80,7 +80,7 @@ the agent's reach. **Soft** rules hold while Claude Code hooks fire. caster is *
 | Agent acts for owner | Provenance-only acts; owner commands denied; engine cannot make owner acts | R-OWN-01, R-OWN-02, soft |
 | Force-push or wrong remote | Only checked `caster push`; explicit refspec, private origin, fast-forward | R-GIT-01, soft on client |
 | Lane edits its judging rules | Protected paths refused unless owner allows exact paths; in the hooks only a charter `S` step writes its own specialist's canon and exam, and only its owner-opened charter slice merges them (`CHARTER_SCOPE`); a changed exam merges only when it lints clean against the integration head's config (`EXAM_INVALID`) and does not weaken the integration head's exam beyond what the owner's Allow for that commit loosens by item, field and value, nor change a rubric item without such a loosening, remove or change a known-bad, a mutant spec or a golden, or add a golden that is neither engine evidence of a passed receipt nor the owner's own commit, and merges no change to that data or to an instrument without the engine's passing kill table for its lane head (`RATCHET`), which runs a changed instrument only after the owner's Allow of that commit | R-LANE-04, hard; R-SPEC-02, soft; R-SPEC-01, hard; R-PROOF-02, hard; R-PROOF-01, hard |
-| Work merged without its proof | Merge selects the exam items again from the integration head and needs a passing receipt the engine recorded for the lane head, backed by its done proof step (`PROOF_MISSING`); a receipt of an older integration head stands only while nothing changed since touches what its runs depend on (`PROOF_STALE`) | R-SPEC-03, hard |
+| Work merged without its proof | Merge selects the exam items again from the integration head and needs a passing receipt the engine recorded for the lane head, backed by its done proof step (`PROOF_MISSING`); a receipt of an older integration head stands only while nothing changed since touches what its runs depend on (`PROOF_STALE`); the items a plan entry rebaselines merge only with the owner's accept of that lane head, given after a refusal recorded after the receipt that stands (`REBASELINE_PENDING`) | R-SPEC-03, hard |
 | Consumer moves its own target | An exam item's `threshold_from` bound is read from the integration head's file, never the lane's tree; merge refuses a change to a file another specialist's `produces` lists from a slice off that specialist's tracks (`FOREIGN_HANDOFF`), which no Allow lifts | merge gate |
 | Agent writes integration or forges step output | Step-token registration; read-only reasoning roles; ops refuse engine-step writers | R-PATH-01/02, R-LANE-02 |
 | Usage cut loses work | Step record, pid plus start time, bounded resume; interactive `recover` payloads | recovery |
@@ -106,7 +106,7 @@ See the [security model](docs/src/security.md) and [CHANGELOG](CHANGELOG.md#know
 - Use `--json` for parsed output. Every command prints one envelope and exits with its error code; findings exit 10.
 - Every writing command takes `--plan` (alias `--dry-run`) and changes nothing with it.
 - Read the card and `caster next`; the engine owns the normal loop. Interactive sessions inspect, help with work left to the owner, or drive explicitly requested interactive lanes.
-- Never act for the owner: hold, go, signoff, ask answer/release, allow-protected, attest-private, request, cancel, charter open, specialist hire and engine start/stop are refused from agent shells.
+- Never act for the owner: hold, go, signoff, ask answer/release, allow-protected, attest-private, request, cancel, charter open, specialist hire, baseline accept and engine start/stop are refused from agent shells.
 - Lanes commit only with `caster lane commit`; the engine merges; only `caster push` reaches the remote.
 - Never message a workflow agent or an unrecorded target.
 - Never open, print or grep credential files, token stores or engine step tokens.
@@ -128,7 +128,7 @@ See the [security model](docs/src/security.md) and [CHANGELOG](CHANGELOG.md#know
 | Build | `lane plan/setup/commit/report/show/list/clean`, `gate run/wait/last/install/check`, `accept`, `workflow render` |
 | Review | `review packet/record/show/decide/check` |
 | Integrate | `merge plan/stage/finish/abort`, `push` |
-| Owner | `hold [<name>]`, `go [<name>]`, `signoff`, `ask add/list/answer/board/release`, `decision add/list`, `allow-protected`, `attest-private`, `request`, `cancel`, `charter open`, `specialist hire`, `engine start/stop`, `queue note` |
+| Owner | `hold [<name>]`, `go [<name>]`, `signoff`, `ask add/list/answer/board/release`, `decision add/list`, `allow-protected`, `attest-private`, `request`, `cancel`, `charter open`, `specialist hire`, `baseline accept`, `engine start/stop`, `queue note` |
 | Budget and recovery | `quota`, `budget`, `recover`, `measure cost/timeline/context/forks` |
 | Interfaces | `app`, `mcp serve`, `hook` (Claude Code only), `schema list/show/dump` |
 
