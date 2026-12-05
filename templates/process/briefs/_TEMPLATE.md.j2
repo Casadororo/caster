@@ -1,6 +1,7 @@
 {#- A brief (architecture §6.6). `caster brief new <ID>` renders it with `id`, `title`, `mode` (FULL or SPIKE),
-    `executor` and `effort`; `caster init` renders it unfilled as `_TEMPLATE.md`. Prose stays within
-    `brief.max_words` words; fenced blocks do not count. -#}
+    `executor`, `effort` and `proof` (the exam items the slice's class requires at the integration head, one
+    `proof:` line each, BR010; may be empty); `caster init` renders it unfilled as `_TEMPLATE.md`. Prose stays
+    within `brief.max_words` words; fenced blocks do not count. -#}
 {% set m = mode|default("FULL")|upper %}
 # {{ id|default("<ID>") }}: {{ title|default("<title>") }}
 <!-- caster mode={{ m }} executor={{ executor|default("claude") }} effort={{ effort|default("high") }} -->
@@ -35,6 +36,9 @@ run: <a command that must pass, for example the crate's tests>
 entry: <a test that goes through the real entry point>
 bar: <a numeric claim the reviewer checks, for example p95_ms <= 50>
 {% endif %}
+{% for item in proof|default([]) %}
+proof: {{ item }}
+{% endfor %}
 ```
 
 ## Out of scope

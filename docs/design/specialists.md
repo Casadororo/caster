@@ -1071,6 +1071,19 @@ failing artifact (the DPS table, the trace), never a commit.
 - New modules `caster-flow/src/proof.rs` and `caster-merge/src/ratchet.rs`. BR010
   (`crates/caster-formats/src/brief.rs:190`) refuses a production brief missing a required item of its class; BR011
   as in §7.3.
+  As built (SP10.c): a brief's acceptance block takes `proof: <item> [<key>=<value>]...` (`AcceptanceKind::Proof`;
+  `caster_formats::brief::proof_line`), which `accept` and the merge's acceptance skip and the review packet does
+  not list as a claim. BR011 refuses a line that is not that shape (an item `<specialist>.<name>` of at most 100
+  characters, `key=value` words with keys `[a-z][a-z0-9_]*`, no key twice), a value outside `arg_value_ok`, and,
+  with the exams at the integration head, an item no usable exam defines (only exams of specialists the trusted
+  config declares; an exam that cannot be used defines none) and a value `caster_formats::exam::value_problem`
+  refuses, the runner's own check (a key that is no settable placeholder of the item, a scene not among its
+  `scenes`). BR010 asks for a line per item the class of the slice's plan entry requires in the exam of the slice's
+  specialist (`specialist_of`); no class, no specialist, or an exam or class that cannot be used: no BR010. Both read
+  the exam through one reader, `caster_flow::exam` (`git ls-tree` and `cat-file` at the integration head, a regular
+  file of at most 256 KiB that parses), which the contract block's required items (§9.2) share. `brief new` writes
+  the class's lines into the skeleton; the hooks' launch check, which has no exams, checks the shape and the value
+  grammar only.
 - `packet` (`crates/caster-merge/src/review.rs:250`) fills `rubric`, `evidence` and `affected`; `packet_prompt`
   (`crates/caster-formats/src/review.rs:239`) prints them deterministically (R-REV-03). `Repo::lenses`
   (`crates/caster-merge/src/repo.rs:271`) returns the specialist's lenses, the Head's and the plan entry's.

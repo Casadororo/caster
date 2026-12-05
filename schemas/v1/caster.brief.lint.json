@@ -55,7 +55,7 @@
       ]
     },
     "LintFinding": {
-      "description": "One lint finding (`BR001` ... `BR009`).",
+      "description": "One lint finding (`BR001` ... `BR011`, `PLACEHOLDER`, `SECRET`, `PARSE`).",
       "type": "object",
       "properties": {
         "rule": {

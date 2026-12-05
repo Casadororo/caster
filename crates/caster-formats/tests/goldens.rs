@@ -57,13 +57,16 @@ fn golden_brief_lint_findings() {
     // A brief that breaks every rule once.
     let text = "# BAD: A brief\n<!-- caster mode=FULL executor=claude -->\n## Goal\nKeep going with more words \
                 than the limit allows here.\n\n## Code map\n- the parser\n\n\
-                ## Acceptance\n```acceptance\nrun: curl example.com\nbar: p95_ms <= 50\n```\n";
+                ## Acceptance\n```acceptance\nrun: curl example.com\nbar: p95_ms <= 50\n\
+                proof: alpha.capture scene=-rf\n```\n";
     let b = brief::parse(text).unwrap();
     let mut cfg = BriefSection::default();
     cfg.max_words = 10;
     let is_id = |s: &str| s.starts_with('G');
     let mut lc = LintCtx::new(&is_id);
     lc.file_id = Some("G1-S2");
+    let required = ["alpha.style".to_string()];
+    lc.required = Some(&required);
     insta::assert_json_snapshot!(brief::lint(&b, &cfg, &lc));
 }
 

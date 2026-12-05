@@ -63,7 +63,7 @@ pub use caster_contracts::proof::{Fingerprint, FingerprintLine};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{PathScope, windows_reading};
 use caster_core::proof::{INSTRUMENT_EXTENSIONS, Runner, plain_path, runner_of};
-use caster_formats::exam::{self, Placeholder, arg_value_ok};
+use caster_formats::exam::{self, Placeholder};
 use caster_formats::secrets::redact;
 use caster_io::fsx::{is_link, real_dir};
 use caster_io::gitx::{Git, GitEnv, Ident, MergeTreeOutcome, TreeFile};
@@ -961,29 +961,13 @@ fn same_var(a: &str, b: &str) -> bool {
     }
 }
 
-/// Refuses a value for a placeholder the item's `args` does not hold, one that fails `arg_value_ok` (BR011's
-/// grammar: no leading `-`) and a scene outside the item's `scenes`.
+/// Refuses a value for a placeholder the item's `args` does not hold, one that fails `arg_value_ok` (no leading
+/// `-`) and a scene outside the item's `scenes`: `exam::value_problem`, the one check BR011 makes of a brief's
+/// `proof:` line too.
 fn checked_values(name: &str, item: &ExamItem, values: &BTreeMap<String, String>) -> Result<(), CasterError> {
-    let settable = exam::settable(item);
     for (k, v) in values {
-        if !settable.contains(&k.as_str()) {
-            return Err(usage(format!(
-                "item {name} has no {{{}}} a value may set",
-                one_line(k, 40)
-            )));
-        }
-        if !arg_value_ok(v) {
-            return Err(usage(format!(
-                "item {name}: {} {:?} is not a value ([a-z0-9][a-z0-9._=-]*)",
-                one_line(k, 40),
-                one_line(v, 80)
-            )));
-        }
-        if k == "scene" && !item.scenes.iter().any(|s| s == v) {
-            return Err(usage(format!(
-                "item {name}: scene {v} is not one of its scenes ({})",
-                item.scenes.join(", ")
-            )));
+        if let Some(why) = exam::value_problem(item, k, v) {
+            return Err(usage(format!("item {name}: {why}")));
         }
     }
     Ok(())

@@ -55,6 +55,74 @@ pub fn arg_value_ok(v: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'=' | b'-'))
 }
 
+/// Why `value` may not fill the placeholder `key` of `item`, or `None` when it may: the key is not one of
+/// [`settable`]'s for the item, the value fails [`arg_value_ok`], or a scene is not one of the item's `scenes`. The
+/// one check of a value from outside the exam: the brief lint (BR011) and the proof runner both call it.
+pub fn value_problem(item: &ExamItem, key: &str, value: &str) -> Option<String> {
+    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    if !settable(item).contains(&key) {
+        return Some(format!("it has no {{{}}} a value may set", cut(key, 40).escape_debug()));
+    }
+    if !arg_value_ok(value) {
+        return Some(format!(
+            "{key} {:?} is not a value ([a-z0-9][a-z0-9._=-]*)",
+            cut(value, 80)
+        ));
+    }
+    if key == "scene" && !item.scenes.iter().any(|s| s == value) {
+        return Some(if item.scenes.is_empty() {
+            format!("scene {value} is not one of its scenes (it has none yet)")
+        } else {
+            format!("scene {value} is not one of its scenes ({})", item.scenes.join(", "))
+        });
+    }
+    None
+}
+
+/// Whether `name` is an item of the specialist `specialist`'s exam as the exam lint names one (EX002,
+/// `caster_core::proof`): `<specialist>.<name>`, the name of `a-z`, `0-9`, `_` and `-`, starting with a letter or a
+/// digit, so it is one plain word wherever it is written.
+pub fn is_item_name(name: &str, specialist: &str) -> bool {
+    !specialist.is_empty()
+        && name
+            .strip_prefix(specialist)
+            .and_then(|r| r.strip_prefix('.'))
+            .is_some_and(|r| {
+                r.bytes()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                    && r.bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+            })
+}
+
+/// The specialist an item name names, when it is `<specialist>.<name>` with a specialist part of `a-z`, `0-9` and
+/// `-` starting with a letter and a name [`is_item_name`] takes; `None` for any other text.
+pub fn item_specialist(name: &str) -> Option<&str> {
+    let (specialist, _) = name.split_once('.')?;
+    let ok = specialist.bytes().next().is_some_and(|c| c.is_ascii_lowercase())
+        && specialist
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+    (ok && is_item_name(name, specialist)).then_some(specialist)
+}
+
+/// The items `class` requires in `exam`, the exam of `specialist`, in the class's order, a repeat once. `None` when
+/// the exam has no such class, or when the class names an item the exam does not define or one [`is_item_name`]
+/// refuses: an exam that cannot be used lists nothing, rather than some of its items. The engine's contract block
+/// and the brief lint (BR010) read the class's items through it.
+pub fn required<'e>(exam: &'e Exam, specialist: &str, class: &str) -> Option<Vec<(&'e str, &'e ExamItem)>> {
+    let of = exam.classes.get(class)?;
+    let mut out: Vec<(&'e str, &'e ExamItem)> = Vec::new();
+    for name in &of.required {
+        let item = exam.items.get(name).filter(|_| is_item_name(name, specialist))?;
+        if !out.iter().any(|(n, _)| *n == name.as_str()) {
+            out.push((name.as_str(), item));
+        }
+    }
+    Some(out)
+}
+
 /// Every placeholder of an `args` template, in order, or what is wrong with it: a `{` with no `}`, a `}` with no
 /// `{`, a name that is no placeholder, or an `{input:N}` whose `N` is not a decimal index.
 pub fn placeholders(args: &str) -> Result<Vec<Placeholder>, String> {

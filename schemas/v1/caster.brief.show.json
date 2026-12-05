@@ -191,6 +191,11 @@
           "description": "A numeric claim the reviewer checks.",
           "type": "string",
           "const": "bar"
+        },
+        {
+          "description": "An exam item the engine's proof step runs on the work: `<item> [<key>=<value>]...`, the item named\n`<specialist>.<name>` and each key a placeholder of its `args` a value may set (docs/design/specialists.md\n§7.3; BR010, BR011). Never a command: `accept` skips it.",
+          "type": "string",
+          "const": "proof"
         }
       ]
     }

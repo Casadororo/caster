@@ -361,3 +361,65 @@ fn exam_arg_value_refuses_leading_dash() {
     assert_eq!(Placeholder::Scene.key(), Some("scene"));
     assert_eq!(Placeholder::Seed.key(), None);
 }
+
+/// A class's required items, as the contract block and BR010 read them (specialists §3.3): the class's order, a
+/// repeat once; nothing at all for a class the exam lacks, or one naming an item the exam does not define or names
+/// outside `<specialist>.<name>`. Item names are those of EX002.
+#[test]
+fn exam_required_items_of_a_class() {
+    let text = "[items.\"alpha.b\"]\n[items.\"alpha.a\"]\n[items.\"beta.c\"]\n[items.\"alpha.Up\"]\n\
+                [classes.ok]\nrequired = [\"alpha.b\", \"alpha.a\", \"alpha.b\"]\n\
+                [classes.none]\nrequired = []\n\
+                [classes.undefined]\nrequired = [\"alpha.a\", \"alpha.z\"]\n\
+                [classes.foreign]\nrequired = [\"alpha.a\", \"beta.c\"]\n\
+                [classes.cased]\nrequired = [\"alpha.Up\"]\n";
+    let e = exam::parse(text).expect("parses");
+    let names = |class: &str| exam::required(&e, "alpha", class).map(|v| v.iter().map(|(n, _)| *n).collect::<Vec<_>>());
+    assert_eq!(names("ok"), Some(vec!["alpha.b", "alpha.a"]));
+    assert_eq!(names("none"), Some(vec![]));
+    for class in ["absent", "undefined", "foreign", "cased"] {
+        assert_eq!(names(class), None, "{class}");
+    }
+    for (name, specialist) in [("alpha.a", "alpha"), ("alpha.0-x_y", "alpha"), ("a-1.b", "a-1")] {
+        assert!(exam::is_item_name(name, specialist), "{name}");
+        assert_eq!(exam::item_specialist(name), Some(specialist), "{name}");
+    }
+    for name in [
+        "alpha",
+        "alpha.",
+        ".a",
+        "alpha.a.b",
+        "alpha._a",
+        "Alpha.a",
+        "1lpha.a",
+        "alpha.a b",
+        "-alpha.a",
+    ] {
+        assert_eq!(exam::item_specialist(name), None, "{name}");
+    }
+    assert!(!exam::is_item_name("alpha.a", "alp"));
+    assert!(!exam::is_item_name("alpha.a", ""));
+}
+
+/// The one check of a value from outside the exam (BR011 and the proof runner): a key the item's `args` lets a value
+/// set, a value of the grammar, a scene of the item's.
+#[test]
+fn exam_value_problem_is_the_runners_check() {
+    let e = exam::parse(
+        "[items.\"alpha.x\"]\nargs = \"--scene {scene} --out {out} --seed {seed}\"\nscenes = [\"wide\", \"close-1\"]\n",
+    )
+    .expect("parses");
+    let item = &e.items["alpha.x"];
+    assert_eq!(exam::value_problem(item, "scene", "wide"), None);
+    assert_eq!(exam::value_problem(item, "scene", "close-1"), None);
+    for (key, value, why) in [
+        ("out", "x", "it has no {out} a value may set"),
+        ("seed", "1", "it has no {seed} a value may set"),
+        ("Scene", "wide", "it has no {Scene} a value may set"),
+        ("scene", "-wide", "scene \"-wide\" is not a value"),
+        ("scene", "tall", "scene tall is not one of its scenes (wide, close-1)"),
+    ] {
+        let got = exam::value_problem(item, key, value).unwrap_or_default();
+        assert!(got.contains(why), "{key}={value}: {got}");
+    }
+}

@@ -230,14 +230,15 @@ pub fn digest_head_painted(head: &str, id: &str, o: &RenderOpts) -> String {
     }
 }
 
-/// The claims a brief makes: its acceptance lines.
+/// The claims a brief makes: its acceptance lines, but its `proof:` lines, which name exam items the engine runs
+/// and its receipt answers for (docs/design/specialists.md §7.3), not claims a reviewer checks.
 fn brief_claims(text: &str) -> Vec<String> {
     let Ok(b) = brief::parse(text) else {
         return Vec::new();
     };
     brief::acceptance(&b)
         .iter()
-        .filter(|c| !c.text.trim().is_empty())
+        .filter(|c| !c.text.trim().is_empty() && c.kind != AcceptanceKind::Proof)
         .map(|c| match c.kind {
             AcceptanceKind::Run => format!("The acceptance command passes: `{}`.", c.text.trim()),
             AcceptanceKind::Entry => format!("This test goes through the real entry point: {}.", c.text.trim()),
@@ -1106,7 +1107,10 @@ mod tests {
 
     #[test]
     fn merge_review_brief_claims_are_the_acceptance_lines() {
-        let text = caster_testkit_free_brief();
+        // A `proof:` line is the engine's to run, not a claim the reviewer checks.
+        let text =
+            caster_testkit_free_brief().replace("bar: p95_ms <= 50\n", "bar: p95_ms <= 50\nproof: alpha.render\n");
+        assert!(text.contains("proof: alpha.render"));
         let claims = brief_claims(&text);
         assert_eq!(
             claims,

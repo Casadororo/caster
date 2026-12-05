@@ -21,7 +21,9 @@ checkable.
    - **Behaviours**: one line per observable behaviour, with its edge cases.
    - **Code map**: `path:line - what is there`, taken from `Grep -n`, never from memory.
    - **Acceptance**: a fenced `acceptance` block with `run:` lines (commands that must pass), at least one
-     `entry:` test that goes through the real entry point, and `bar:` lines with numbers.
+     `entry:` test that goes through the real entry point, and `bar:` lines with numbers. A `proof: <item>`
+     line names an exam item the engine runs on the work: keep each one the skeleton holds (the slice's class
+     requires it), and add `scene=<scene>` only to run another of the item's scenes.
    - **Out of scope**, **Coordination** (files other lanes touch, and a `touches:` line), **Stop rule**,
      **Effort**.
 3. Run `caster brief lint <ID>` and fix every finding until it is clean.
@@ -32,4 +34,6 @@ checkable.
 - Write only under the briefs directory.
 - Prose stays within `brief.max_words` (400 by default); fenced blocks do not count.
 - `run:` lines are executed at acceptance: no network, no `git push`, no `git config`, no credential path.
+- `proof:` lines are never run as commands: only the engine runs the exam's items, with values of
+  `[a-z0-9][a-z0-9._=-]*`.
 - The engine commits the brief with `caster brief commit <ID>`; a brief counts only once committed.

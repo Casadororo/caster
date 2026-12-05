@@ -62,5 +62,15 @@ expression: "brief::lint(&b, &cfg, &lc)"
     "rule": "BR009",
     "message": "`run:` line uses the network (`curl`)",
     "line": 11
+  },
+  {
+    "rule": "BR010",
+    "message": "the slice's class requires the exam item `alpha.style`: add the line `proof: alpha.style`",
+    "line": 10
+  },
+  {
+    "rule": "BR011",
+    "message": "`proof:` line alpha.capture: scene \"-rf\" is not a value ([a-z0-9][a-z0-9._=-]*)",
+    "line": 13
   }
 ]

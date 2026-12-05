@@ -17,7 +17,7 @@
   ```
   ````
 
-  `run:` lines run; `entry:` names at least one test that goes through the real entry point; `bar:` lines are numeric claims the reviewer checks.
+  `run:` lines run; `entry:` names at least one test that goes through the real entry point; `bar:` lines are numeric claims the reviewer checks. In a project with specialists, a `proof: <item> [scene=<scene>]` line names an exam item the engine runs on the work; `brief new` writes one for each item the slice's class requires.
 - **`run:` lines are untrusted input.** They may not use the network, `git push`, `git config` or a credential path.
 - **A brief counts only once committed** on the integration branch. An edited copy in a lane's worktree is ignored by everything that matters.
 - **`touches:`** in Coordination lists the paths the slice expects to change, so two lanes never build into the same files.
@@ -25,9 +25,9 @@
 ## How caster enforces it
 
 - `caster brief new <ID> --mode full` writes the skeleton from the template. The brief step returns the complete text as structured output; the engine writes it, runs `caster brief lint <ID>` and commits with `caster brief commit <ID> -m SUMMARY`. Malformed output or lint findings go back to the same agent once.
-- Lint rules BR001 to BR009 and PLACEHOLDER cover missing sections, length, acceptance, entry points, code maps, IDs, unsafe commands and skeleton text.
+- Lint rules BR001 to BR011 and PLACEHOLDER cover missing sections, length, acceptance, entry points, code maps, IDs, unsafe commands, the exam items of `proof:` lines and skeleton text.
 - `caster lane plan` refuses a brief that is not committed there (`BRIEF_UNCOMMITTED`) or does not lint clean.
-- `caster accept <ID>` and `caster merge finish <ID>` read the brief from the integration branch, never from the lane, and pass every `run:` line through BR009 and the merge policy before spawning it (R-ACC-01). A denied line fails with `POLICY_DENIED` and nothing runs.
+- `caster accept <ID>` and `caster merge finish <ID>` read the brief from the integration branch, never from the lane, and pass every `run:` line through BR009 and the merge policy before spawning it (R-ACC-01). A denied line fails with `POLICY_DENIED` and nothing runs. They never run a `proof:` line: only the engine runs exam items.
 - Every brief write passes the secret lint (R-SECRET-01).
 - `caster brief show <ID> --section Acceptance` prints one section, so nobody reads a whole brief to find one line.
 - `caster lane plan` warns `W_OVERLAP` when `touches` overlap a running lane's, and `caster next` never proposes such a launch.

@@ -1,6 +1,7 @@
 //! The brief ops beyond the main flow (architecture §6.6, §8.2): the secret lint on every brief write, lint of all
 //! briefs, the placeholder check of a fresh skeleton, `brief show` of a section and from a
-//! transcript, and the refusals of `brief new` and `brief commit`.
+//! transcript, the refusals of `brief new` and `brief commit`, and the exam items a brief's `proof:` lines name
+//! (BR010, BR011: docs/design/specialists.md §7.3).
 
 mod common;
 
@@ -143,4 +144,189 @@ fn brief_show_sections_and_transcript() {
     i.id = "G1-S2".into();
     i.from_transcript = Some(transcript);
     assert_eq!(code(BriefShowOp::run(&ctx, i).map(|o| o.0)), ErrorCode::NotFound);
+}
+
+/// A project with the Head and one specialist, `alpha`, on the `DOC` tracks (docs/design/specialists.md §3.1).
+fn team_config() -> String {
+    "schema = 2\n\n[project]\nid = \"fixture\"\n\n[git]\nrequire_private = false\n\n\
+     [gate]\nverify = \"echo verify\"\n\n\
+     [proof]\ninstrument_paths = [\"tools/proof/**\"]\n\n\
+     [specialists.head]\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\nowns = [\"src/core/**\"]\n\n\
+     [specialists.alpha]\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nowns = [\"docs/guide/**\"]\n"
+        .to_string()
+}
+
+/// `alpha`'s exam: the class `guide` requires a capture that takes a scene and a style judge; `extra` is in no
+/// class.
+const ALPHA_EXAM: &str = "[items.\"alpha.capture\"]\nkind = \"producer\"\ntier = \"baseline\"\n\
+    instrument = \"tools/proof/capture.py\"\nargs = \"--scene {scene} --out {out}\"\n\
+    scenes = [\"wide\", \"close\"]\n\n\
+    [items.\"alpha.style\"]\nkind = \"judge\"\ntier = \"metric\"\ninstrument = \"tools/proof/style.py\"\n\n\
+    [items.\"alpha.extra\"]\nkind = \"judge\"\ntier = \"static\"\ninstrument = \"tools/proof/extra.py\"\n\n\
+    [classes.guide]\nrequired = [\"alpha.capture\", \"alpha.style\"]\n";
+
+/// The plan entries of the BR010 tests: `(id, class)`, an empty class for none.
+const PLANNED: [(&str, &str); 4] = [
+    ("DOC1-S1", "guide"),
+    ("DOC1-S2", "guide"),
+    ("DOC1-S3", ""),
+    ("DOC1-S4", "absent"),
+];
+
+/// A repository of [`team_config`] whose integration head holds `exam` as `alpha`'s exam and a plan
+/// with [`PLANNED`].
+fn team_world(exam: &str) -> World {
+    let repo = FixtureRepo::new("main").config(&team_config());
+    let mut plan = String::new();
+    for (id, class) in PLANNED {
+        plan.push_str(&format!("[[slice]]\nid = \"{id}\"\ntitle = \"Write part {id}\"\n"));
+        if !class.is_empty() {
+            plan.push_str(&format!("class = \"{class}\"\n"));
+        }
+        plan.push('\n');
+    }
+    repo.write("docs/process/plan.toml", &plan);
+    repo.write(EXAM_PATH, exam);
+    repo.git(&["add", "-A"]);
+    World::new(repo.commit("Owner 2026-01-01: the exam and the plan", &[("Caster-Stage", "owner")]))
+}
+
+/// `alpha`'s exam in [`team_config`]'s project.
+const EXAM_PATH: &str = "specialists/alpha/proof/exam.toml";
+
+/// The fixture brief of `id` with `lines` added to its acceptance block, written as its working copy.
+fn write_brief(w: &World, id: &str, lines: &[&str]) {
+    let mut extra = String::new();
+    for l in lines {
+        extra.push_str(l);
+        extra.push('\n');
+    }
+    let text = brief_text(id).replace("```\n## Out of scope", &format!("{extra}```\n## Out of scope"));
+    assert!(lines.is_empty() || text.contains(lines[0]), "{text}");
+    w.repo.write(&format!("docs/process/briefs/{id}.md"), &text);
+}
+
+/// The rules of one brief's lint findings.
+fn rules_of(w: &World, id: &str) -> Vec<String> {
+    lint(w, Some(id), false).briefs[0]
+        .findings
+        .iter()
+        .map(|f| f.rule.clone())
+        .collect()
+}
+
+/// BR010 (specialists §7.3): a brief whose slice's plan entry has a class names, in a `proof:` line, every item that
+/// class requires in its specialist's exam at the integration head, not the working copy's; BR011 reads the items
+/// of the same exam; `brief new` writes those lines into the skeleton, and `brief commit` refuses a brief that misses
+/// one.
+#[test]
+fn brief_lint_br010_refuses_missing_required_item() {
+    let w = team_world(ALPHA_EXAM);
+    // The working copy's exam requires nothing: the lint reads the head's.
+    w.repo.write(
+        EXAM_PATH,
+        &ALPHA_EXAM.replace("required = [\"alpha.capture\", \"alpha.style\"]", "required = []"),
+    );
+
+    write_brief(&w, "DOC1-S1", &[]);
+    let l = lint(&w, Some("DOC1-S1"), false);
+    let found = &l.briefs[0].findings;
+    assert_eq!(
+        found.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(),
+        ["BR010", "BR010"],
+        "{found:?}"
+    );
+    assert!(found[0].message.contains("`proof: alpha.capture`"), "{found:?}");
+    assert!(found[1].message.contains("`proof: alpha.style`"), "{found:?}");
+    assert_eq!(code(commit(&w, &["DOC1-S1"])), ErrorCode::BriefLint);
+
+    write_brief(&w, "DOC1-S1", &["proof: alpha.style"]);
+    assert_eq!(rules_of(&w, "DOC1-S1"), ["BR010"]);
+
+    // Every required item named, one with a scene of the head's exam, and an item outside the class: clean.
+    write_brief(
+        &w,
+        "DOC1-S1",
+        &[
+            "proof: alpha.capture scene=close",
+            "proof: alpha.style",
+            "proof: alpha.extra",
+        ],
+    );
+    assert_eq!(rules_of(&w, "DOC1-S1"), Vec::<String>::new());
+    commit(&w, &["DOC1-S1"]).expect("a brief that names its class's items commits");
+
+    // BR011 against the head's items: a scene the item lacks, a key it has no placeholder for, an item no exam has.
+    for (line, why) in [
+        ("proof: alpha.capture scene=far", "not one of its scenes"),
+        ("proof: alpha.capture out=elsewhere", "has no {out}"),
+        ("proof: alpha.nothing", "no usable exam at the integration head defines"),
+        ("proof: beta.capture", "no usable exam at the integration head defines"),
+    ] {
+        write_brief(&w, "DOC1-S2", &["proof: alpha.capture", "proof: alpha.style", line]);
+        let l = lint(&w, Some("DOC1-S2"), false);
+        let found = &l.briefs[0].findings;
+        assert_eq!(found.len(), 1, "{line}: {found:?}");
+        assert_eq!(found[0].rule, "BR011", "{line}");
+        assert!(found[0].message.contains(why), "{line}: {found:?}");
+    }
+
+    // `brief new` writes the class's `proof:` lines into the skeleton, so only its placeholders remain.
+    std::fs::remove_file(w.root().join("docs/process/briefs/DOC1-S2.md")).unwrap();
+    let s = new(&w, "DOC1-S2", BriefMode::Full).expect("brief new");
+    let text = std::fs::read_to_string(w.root().join(&s.path)).unwrap();
+    assert!(
+        text.contains(
+            "bar: <a numeric claim the reviewer checks, for example p95_ms <= 50>\n\
+             proof: alpha.capture\nproof: alpha.style\n```\n"
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        rules_of(&w, "DOC1-S2").iter().filter(|r| r.starts_with("BR01")).count(),
+        0,
+        "{text}"
+    );
+    // A slice with no class gets no `proof:` line.
+    let s = new(&w, "DOC1-S3", BriefMode::Spike).expect("brief new");
+    let text = std::fs::read_to_string(w.root().join(&s.path)).unwrap();
+    assert!(!text.contains("proof:"), "{text}");
+}
+
+/// BR010 needs a class and a usable exam: a slice with no class, a class the exam lacks, a slice the plan does not
+/// list, and an exam at the head that does not parse ask for no `proof:` line (the merge refuses an exam that cannot
+/// be used); a `proof:` line still names an item only an exam at the head can define.
+#[test]
+fn brief_lint_br010_skips_a_slice_without_class() {
+    let w = team_world(ALPHA_EXAM);
+    for id in ["DOC1-S3", "DOC1-S4", "DOC2-S1"] {
+        write_brief(&w, id, &[]);
+        assert_eq!(rules_of(&w, id), Vec::<String>::new(), "{id}");
+    }
+    // The same slice with a class asks for its items.
+    write_brief(&w, "DOC1-S1", &[]);
+    assert_eq!(rules_of(&w, "DOC1-S1"), ["BR010", "BR010"]);
+
+    // An exam at the head that does not parse (an unknown key): no BR010, and no item for a `proof:` line.
+    let broken = team_world(&ALPHA_EXAM.replace("[classes.guide]\n", "[classes.guide]\nweight = 2\n"));
+    write_brief(&broken, "DOC1-S1", &[]);
+    assert_eq!(rules_of(&broken, "DOC1-S1"), Vec::<String>::new());
+    write_brief(&broken, "DOC1-S1", &["proof: alpha.capture"]);
+    let l = lint(&broken, Some("DOC1-S1"), false);
+    let found = &l.briefs[0].findings;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, "BR011");
+    assert!(found[0].message.contains("no usable exam"), "{found:?}");
+    // ... and `brief new` writes no `proof:` line for its class.
+    let s = new(&broken, "DOC1-S2", BriefMode::Full).expect("brief new");
+    let text = std::fs::read_to_string(broken.root().join(&s.path)).unwrap();
+    assert!(!text.contains("proof:"), "{text}");
+
+    // A project with no specialist: a brief without `proof:` lines lints as before, and one with a line names
+    // nothing.
+    let plain = World::with_config(&config());
+    write_brief(&plain, ID, &[]);
+    assert_eq!(rules_of(&plain, ID), Vec::<String>::new());
+    write_brief(&plain, ID, &["proof: alpha.capture"]);
+    assert_eq!(rules_of(&plain, ID), ["BR011"]);
 }

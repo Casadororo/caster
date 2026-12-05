@@ -41,6 +41,10 @@ pub enum AcceptanceKind {
     Entry,
     /// A numeric claim the reviewer checks.
     Bar,
+    /// An exam item the engine's proof step runs on the work: `<item> [<key>=<value>]...`, the item named
+    /// `<specialist>.<name>` and each key a placeholder of its `args` a value may set (docs/design/specialists.md
+    /// §7.3; BR010, BR011). Never a command: `accept` skips it.
+    Proof,
 }
 
 /// One line of a brief's acceptance block.
@@ -72,7 +76,7 @@ pub struct Brief {
     pub words: u32,
 }
 
-/// One lint finding (`BR001` ... `BR009`).
+/// One lint finding (`BR001` ... `BR011`, `PLACEHOLDER`, `SECRET`, `PARSE`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]

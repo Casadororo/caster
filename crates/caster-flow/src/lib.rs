@@ -10,7 +10,10 @@
 //! - `gate`: the verify command, resumable across foreground calls of [`STEP_BUDGET`] each, or detached with
 //!   `gate wait`; a pass is recorded in `gate.log` only for a worktree that matches its index. `gate install`
 //!   writes the hooks: the generated `pre-commit` runs the same verify and writes the same `gate.log` line.
-//! - `accept`: the acceptance lines of the brief committed on the integration branch, every line checked first.
+//! - `accept`: the acceptance lines of the brief committed on the integration branch, every line checked first;
+//!   `proof:` lines are the engine's and never run here.
+//! - [`exam`]: a specialist's exam at the integration head, read through git, which the brief lint (BR010, BR011)
+//!   and the engine's contract block share.
 //! - `workflow render`: Workflow scripts without commit, push or message steps ([`FORBIDDEN_STEPS`]).
 //! - [`proof`]: the proof subject (the would-be merge commit) and the two persistent proof trees, every git call
 //!   on them with hooks off (docs/design/specialists.md §7.3).
@@ -18,6 +21,7 @@
 mod accept;
 mod brief;
 mod cache;
+pub mod exam;
 mod gate;
 mod hooks;
 mod lane;

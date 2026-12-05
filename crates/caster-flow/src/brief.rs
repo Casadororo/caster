@@ -8,21 +8,33 @@
 //! **Secret lint.** A brief is free text that ends up committed: `brief new` and `brief commit` refuse a text
 //! that matches a secret pattern (`SECRET_DETECTED`, naming the pattern class only), and `brief lint` reports it
 //! as a `SECRET` finding.
+//!
+//! **Exam items** (docs/design/specialists.md §7.3). The lint reads the exams at the integration branch's head
+//! through git ([`crate::exam`]), never a working copy: BR011 checks each `proof:` line against the items of the
+//! exam its item names (`<specialist>.<name>`, a specialist of the trusted config), and BR010 asks for a line per
+//! item the slice's class requires (its plan entry's class, in the exam of the slice's specialist). No class, no
+//! specialist or no usable exam: no BR010. `brief new` writes those lines into the skeleton.
 
+use crate::exam;
 use crate::site::{Site, git_raw, git_text, short, slash, usage};
 use caster_contracts::flow::{
-    Brief, BriefCommitOutput, BriefLint, BriefLintRow, BriefMode, BriefNewOutput, BriefShow, LintFinding, PlannedSlice,
+    AcceptanceKind, Brief, BriefCommitOutput, BriefLint, BriefLintRow, BriefMode, BriefNewOutput, BriefShow,
+    LintFinding, PlannedSlice,
 };
 use caster_contracts::input::{BriefCommitInput, BriefLintInput, BriefNewInput, BriefShowInput};
+use caster_contracts::proof::ExamItem;
 use caster_contracts::{CasterError, ErrorCode};
+use caster_core::config::specialist_of;
 use caster_core::conventions::CommitKind;
 use caster_formats::brief::{self as fbrief, LintCtx};
+use caster_formats::exam::{is_item_name, item_specialist};
 use caster_formats::{plan, secrets};
 use caster_io::fsx::atomic_write;
 use caster_io::text::one_line;
 use caster_op::Ctx;
 use caster_templates::TemplateCtx;
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The rule of a secret-pattern finding in `brief lint`.
@@ -106,7 +118,62 @@ pub(crate) fn plan_entry(site: &Site, id: &str) -> Option<PlannedSlice> {
     plan::parse(&text).ok()?.slice.into_iter().find(|s| s.id == id)
 }
 
-/// The findings of one brief: `BR001` … `BR009` under the project's `[brief]` and grammar, and the secret lint.
+/// The integration branch's head commit, in full; `None` when the branch has none or git fails.
+fn integration_head(site: &Site) -> Option<String> {
+    let rev = format!("{}^{{commit}}", site.branch_ref());
+    git_raw(site.ctx, site.main_root(), &["rev-parse", "--verify", "--quiet", &rev])
+        .ok()
+        .filter(|o| o.success())
+        .map(|o| o.stdout.trim().to_string())
+        .filter(|h| !h.is_empty())
+}
+
+/// The class of slice `id`, from its plan entry; `None` for none.
+fn class_of(site: &Site, id: &str) -> Option<String> {
+    plan_entry(site, id)
+        .map(|p| p.class.trim().to_string())
+        .filter(|c| !c.is_empty())
+}
+
+/// The items the class of slice `id` requires in its specialist's exam at `head` (BR010), by name, in the class's
+/// order: the plan entry's class, the slice's specialist under the trusted config. `None` when the slice has no
+/// class or no specialist, or the exam cannot be used ([`exam::required_at`]).
+fn required_names(site: &Site, id: &str, class: &str, head: &str) -> Option<Vec<String>> {
+    let specialist = specialist_of(&site.cfg, id)?;
+    let items = exam::required_at(site.ctx, site.main_root(), head, specialist, class)?;
+    Some(items.into_iter().map(|(name, _)| name).collect())
+}
+
+/// The items the `proof:` lines of `brief` may name (BR011): every item of the exam at `head` of each specialist of
+/// the trusted config a line's item names. An exam that cannot be used, or no head, adds none.
+fn proof_items(site: &Site, brief: &Brief, head: Option<&str>) -> BTreeMap<String, ExamItem> {
+    let named: BTreeSet<&str> = brief
+        .acceptance
+        .iter()
+        .filter(|c| c.kind == AcceptanceKind::Proof)
+        .filter_map(|c| c.text.split_whitespace().next())
+        .filter_map(item_specialist)
+        .filter(|s| site.cfg.specialists.contains_key(*s))
+        .collect();
+    let mut out = BTreeMap::new();
+    let Some(head) = head else {
+        return out;
+    };
+    for specialist in named {
+        let Some(exam) = exam::exam_at(site.ctx, site.main_root(), head, specialist) else {
+            continue;
+        };
+        out.extend(
+            exam.items
+                .into_iter()
+                .filter(|(name, _)| is_item_name(name, specialist)),
+        );
+    }
+    out
+}
+
+/// The findings of one brief: `BR001` … `BR011` under the project's `[brief]`, grammar and exams at the integration
+/// head (module docs), and the secret lint.
 pub(crate) fn lint_brief(
     site: &Site,
     brief: &Brief,
@@ -117,6 +184,20 @@ pub(crate) fn lint_brief(
     let is_id = |s: &str| g.is_id(s);
     let mut lc = LintCtx::new(&is_id);
     lc.file_id = file_id;
+    let has_proof = brief.acceptance.iter().any(|c| c.kind == AcceptanceKind::Proof);
+    let class = class_of(site, file_id.unwrap_or(&brief.id));
+    let head = if has_proof || class.is_some() {
+        integration_head(site)
+    } else {
+        None
+    };
+    let items = has_proof.then(|| proof_items(site, brief, head.as_deref()));
+    let required = match (&class, &head) {
+        (Some(class), Some(head)) => required_names(site, file_id.unwrap_or(&brief.id), class, head),
+        _ => None,
+    };
+    lc.items = items.as_ref();
+    lc.required = required.as_deref();
     let mut findings = fbrief::lint(brief, &site.cfg.brief, &lc);
     findings.extend(placeholders(brief));
     for hit in secrets::scan(text) {
@@ -210,12 +291,18 @@ pub(crate) fn new_op(ctx: &Ctx, input: BriefNewInput) -> Result<BriefNewOutput, 
         BriefMode::Spike => "SPIKE",
         _ => "FULL",
     };
+    // The `proof:` lines BR010 asks for, one per item the slice's class requires at the integration head.
+    let proof = class_of(&site, &id.raw)
+        .and_then(|class| Some((class, integration_head(&site)?)))
+        .and_then(|(class, head)| required_names(&site, &id.raw, &class, &head))
+        .unwrap_or_default();
     let tctx = TemplateCtx::new()
         .with("id", json!(id.raw))
         .with("title", json!(title))
         .with("mode", json!(mode))
         .with("executor", json!(fbrief::DEFAULT_EXECUTOR))
-        .with("effort", json!(effort));
+        .with("effort", json!(effort))
+        .with("proof", json!(proof));
     let text = caster_templates::render("process/briefs/_TEMPLATE.md.j2", &tctx)?;
     secrets::guard(&text)?;
     let mut out = BriefNewOutput::default();

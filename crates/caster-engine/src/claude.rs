@@ -1066,9 +1066,10 @@ pub fn brief_step_prompt(ctx: &Ctx, id: &str) -> Result<String, CasterError> {
 /// The prompt of a brief step: the slice's title and goal from its plan entry, each line quoted after `> ` and
 /// called data (a charter slice's goal is the owner's words or a template's, a title may be a planner's), the rest
 /// of its plan entry, and the sections of its brief, as `brief new` wrote them (or as an earlier attempt left
-/// them). No display name: the slice by ID, its words as the plan holds them; a goal over
-/// [`caster_state::charter::GOAL_MAX`] characters (a hand-edited plan) is cut. The other fields (IDs, paths, a gate
-/// name) are each kept on one line, with nothing hidden, so none adds a line to the prompt.
+/// them), with the ask to keep the `proof:` lines `brief new` writes for the slice's class (BR010). No display
+/// name: the slice by ID, its words as the plan holds them; a goal over [`caster_state::charter::GOAL_MAX`]
+/// characters (a hand-edited plan) is cut. The other fields (IDs, paths, a gate name) are each kept on one line,
+/// with nothing hidden, so none adds a line to the prompt.
 fn brief_prompt(id: &str, entry: &Value, skeleton: &str) -> String {
     let text = |key: &str| entry[key].as_str().map(str::trim).filter(|s| !s.is_empty());
     // Quoted first, then redacted: a secret split by a character the quoting drops is whole again by then.
@@ -1117,8 +1118,10 @@ fn brief_prompt(id: &str, entry: &Value, skeleton: &str) -> String {
         "Write the brief of slice {id}.\n\n\
          {words}\
          Its plan entry:\n- depends on: {}\n- touches: {}\n- gate: {}\n\n\
-         Fill in every section of this skeleton, keeping its title line and its mode comment, and return the \
-         whole brief as your structured output:\n\n{skeleton}",
+         Fill in every section of this skeleton, keeping its title line, its mode comment and each `proof: <item>` \
+         line of its acceptance block (an exam item the slice's class requires, which the engine runs on the work; \
+         add `scene=<scene>` to one only for another of the item's scenes), and return the whole brief as your \
+         structured output:\n\n{skeleton}",
         list("depends"),
         list("touches"),
         gate.as_deref().unwrap_or("the project's"),

@@ -12,10 +12,11 @@
 //!   ([`nonce_for`]: derived from the text without it and the Claude Code version the step starts on), which a step
 //!   the engine asks echoes as the first line of its final message (specialists §9.2). For a step of a slice whose
 //!   plan entry has a class, the block also lists that class's required items from `specialists/<id>/proof/exam.toml`
-//!   at the same commit ([`required_items`]); without a class or a usable exam the section is left out and the step
-//!   goes on (the merge refuses later). `rev8` is the first 8 hex characters of the SHA-256 of the whole text, the
-//!   nonce included: one name is one text, so a file never changes under a step that has yet to read it, and the
-//!   name holds across commits that leave the block's text as it was, on one Claude Code version.
+//!   at the same commit ([`required_items`], through `caster_flow::exam`, the reader the brief lint's BR010 shares);
+//!   without a class or a usable exam the section is left out and the step goes on (the merge refuses later).
+//!   `rev8` is the first 8 hex characters of the SHA-256 of the whole text, the nonce included: one name is one
+//!   text, so a file never changes under a step that has yet to read it, and the name holds across commits that
+//!   leave the block's text as it was, on one Claude Code version.
 //! - A specialist's step whose block cannot be rendered does not start (no charter at the head, no `Never` list or
 //!   exit, a canon file over [`CANON_MAX_BYTES`] or not a regular file, git failing): it never runs without its
 //!   rules.
@@ -37,9 +38,6 @@ use std::path::{Path, PathBuf};
 const CHARTER: &str = "charter.md";
 const STANDARDS: &str = "standards.md";
 const NOTES: &str = "notes.md";
-
-/// The exam whose class lists the required items, under `specialists/<id>/`.
-const EXAM: &str = "proof/exam.toml";
 
 /// The largest canon file the block reads; the block itself is at most 8,000 characters.
 pub const CANON_MAX_BYTES: u64 = 256 * 1024;
@@ -409,10 +407,11 @@ fn block_of(id: &str, canon: &Canon, names: &DisplayNames) -> Result<SpecialistB
 /// The required items of the class of `slice` in the exam of `id` at `head` (specialists §3.3, §3.5), one line
 /// each in the class's order: `` `<item>`: "<label>" ``, the label (text a charter lane wrote for the owner) quoted
 /// as a JSON string, one line, every display name replaced (R-SPEC-04); an item with no label is its name alone.
-/// The class is the slice's plan entry's. None, so the block leaves the section out and the step goes on (the merge
-/// refuses later), for a slice with no class, no exam, an exam that is not a regular file of at most
-/// [`CANON_MAX_BYTES`] or does not parse, a class the exam does not have, or a class that names an item the exam
-/// does not define as `<id>.<name>`: an exam that cannot be used lists nothing, rather than some of its items.
+/// The class is the slice's plan entry's; the exam and the class's items are read as the brief lint reads them for
+/// BR010 (`caster_flow::exam::required_at`: through git at `head`, a regular file of at most 256 KiB that parses, a
+/// class whose every item the exam defines as `<id>.<name>`, a repeat once). None, so the block leaves the section
+/// out and the step goes on (the merge refuses later), for a slice with no class or an exam or class that cannot be
+/// used: an exam that cannot be used lists nothing, rather than some of its items.
 fn required_items(
     ctx: &Ctx,
     p: &ProjectHandle,
@@ -424,29 +423,20 @@ fn required_items(
     let Some(class) = class_of(ctx, slice) else {
         return Vec::new();
     };
-    let Some(exam) = read_exam(ctx, p, id, head).and_then(|t| caster_formats::exam::parse(&t).ok()) else {
+    let Some(items) = caster_flow::exam::required_at(ctx, &p.main_root, head, id, &class) else {
         return Vec::new();
     };
-    let Some(of) = exam.classes.get(&class) else {
-        return Vec::new();
-    };
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    let mut out = Vec::new();
-    for name in &of.required {
-        let Some(item) = exam.items.get(name).filter(|_| is_item_name(name, id)) else {
-            return Vec::new();
-        };
-        if !seen.insert(name.as_str()) {
-            continue;
-        }
-        let label = names.substitute(item.label.trim());
-        out.push(if label.is_empty() {
-            format!("`{name}`")
-        } else {
-            format!("`{name}`: {}", serde_json::Value::String(label))
-        });
-    }
-    out
+    items
+        .into_iter()
+        .map(|(name, item)| {
+            let label = names.substitute(item.label.trim());
+            if label.is_empty() {
+                format!("`{name}`")
+            } else {
+                format!("`{name}`: {}", serde_json::Value::String(label))
+            }
+        })
+        .collect()
 }
 
 /// The class of `slice`, from its entry in the plan file; `None` for a slice with none, one the plan does not have,
@@ -458,43 +448,6 @@ fn class_of(ctx: &Ctx, slice: &str) -> Option<String> {
         .find(|s| s.id == slice)
         .map(|s| s.class.trim().to_string())
         .filter(|c| !c.is_empty())
-}
-
-/// The text of `specialists/<id>/proof/exam.toml` at `head`, read through git as the canon is: a regular file of at
-/// most [`CANON_MAX_BYTES`]; `None` for anything else, git failing included.
-fn read_exam(ctx: &Ctx, p: &ProjectHandle, id: &str, head: &str) -> Option<String> {
-    let path = format!("specialists/{id}/{EXAM}");
-    let root = &p.main_root;
-    let listed = git(ctx, root, &["ls-tree", "-l", "-z", "--full-tree", head, "--", &path])
-        .ok()
-        .filter(|o| o.success())?;
-    let (meta, at) = listed.stdout.split('\0').find(|e| !e.is_empty())?.split_once('\t')?;
-    let meta: Vec<&str> = meta.split_whitespace().collect();
-    let [mode, "blob", object, size] = meta.as_slice() else {
-        return None;
-    };
-    if at != path || !matches!(*mode, "100644" | "100755") || size.parse::<u64>().map_or(true, |n| n > CANON_MAX_BYTES)
-    {
-        return None;
-    }
-    git(ctx, root, &["cat-file", "blob", object])
-        .ok()
-        .filter(|o| o.success())
-        .map(|o| o.stdout)
-}
-
-/// Whether `name` is an item of the specialist `id`'s exam as the exam lint names one: `<id>.<name>`, the name of
-/// `a-z`, `0-9`, `_` and `-`, starting with a letter or a digit, so it is one plain word of the prompt.
-fn is_item_name(name: &str, id: &str) -> bool {
-    name.strip_prefix(id)
-        .and_then(|r| r.strip_prefix('.'))
-        .is_some_and(|r| {
-            r.bytes()
-                .next()
-                .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-                && r.bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
-        })
 }
 
 /// One line of a Markdown file: its text, and its heading's level and title when it is one.

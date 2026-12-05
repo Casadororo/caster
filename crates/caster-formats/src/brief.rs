@@ -1,15 +1,24 @@
-//! Briefs: parse, render, lint (`BR001` … `BR009`), acceptance lines (architecture §6.6, §8.2).
+//! Briefs: parse, render, lint (`BR001` … `BR011`), acceptance lines (architecture §6.6, §8.2).
 //!
 //! The canonical layout is a title line `# <ID>: <title>`, the meta comment
 //! `<!-- caster mode=FULL executor=claude effort=high -->`, then `## <Section>` blocks. A section's body is every
 //! line up to the next `## ` heading outside a fenced block, kept verbatim, so [`render`] gives back the text
 //! [`parse`] read. Prose before the first section is kept as a section with an empty name; blank lines there are
 //! not kept.
+//!
+//! **`proof:` lines** (docs/design/specialists.md §7.3) name exam items the engine's proof step runs on the work:
+//! `proof: <item> [<key>=<value>]...` ([`proof_line`]). They are data, never a command: `accept` runs only `run:`
+//! lines. BR011 holds each line to its grammar and each value to the one the proof runner checks
+//! ([`crate::exam::value_problem`]); BR010 asks for a line per item the slice's class requires. Both read the exams
+//! of the integration head, which the caller passes in [`LintCtx`].
 
 use crate::FormatError;
+use crate::exam;
 use caster_contracts::config::BriefSection;
 use caster_contracts::flow::{AcceptanceCheck, AcceptanceKind, Brief, BriefMode, BriefSectionText, LintFinding};
+use caster_contracts::proof::ExamItem;
 use regex::Regex;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 /// Required section missing.
@@ -28,21 +37,47 @@ pub const BR006: &str = "BR006";
 pub const BR007: &str = "BR007";
 /// A `run:` line uses the network, `git push`, `git config` or a credential path (§6.6).
 pub const BR009: &str = "BR009";
+/// An item the slice's class requires in its specialist's exam has no `proof:` line (specialists §7.3).
+pub const BR010: &str = "BR010";
+/// A `proof:` line is not `<item> [<key>=<value>]...`, names no item of an exam, sets a key that is no placeholder
+/// of the item a value may set, or a value the proof runner refuses (specialists §7.3 step 5).
+pub const BR011: &str = "BR011";
 
-/// What the brief lint needs besides the brief and `[brief]`. It carries the ID check as a function, so this
-/// crate does not depend on caster-core.
+/// What the brief lint needs besides the brief and `[brief]`. It carries the ID check as a function and the exams'
+/// items as data, so this crate does not depend on caster-core or read git.
 #[non_exhaustive]
 pub struct LintCtx<'a> {
     /// Whether a string is an ID of the project's grammar.
     pub is_id: &'a dyn Fn(&str) -> bool,
     /// The ID the brief's file name gives (BR007).
     pub file_id: Option<&'a str>,
+    /// The items a `proof:` line may name, by name, from the exams at the integration head (BR011). `None`: not
+    /// known here, so BR011 holds each line to its grammar and its values to [`exam::arg_value_ok`] only.
+    pub items: Option<&'a BTreeMap<String, ExamItem>>,
+    /// The items the slice's class requires in its specialist's exam at the integration head (BR010). `None`: the
+    /// slice has no class, or its specialist no exam that can be used, and BR010 does not apply.
+    pub required: Option<&'a [String]>,
 }
 
 impl<'a> LintCtx<'a> {
     pub fn new(is_id: &'a dyn Fn(&str) -> bool) -> Self {
-        Self { is_id, file_id: None }
+        Self {
+            is_id,
+            file_id: None,
+            items: None,
+            required: None,
+        }
     }
+}
+
+/// A `proof:` line's value ([`proof_line`]): the item it names and the value of each key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProofLine {
+    /// The item, `<specialist>.<name>`.
+    pub item: String,
+    /// The value of each placeholder key, as written; [`exam::value_problem`] says whether it may fill it.
+    pub values: BTreeMap<String, String>,
 }
 
 /// The executor a brief names when its meta comment names none.
@@ -57,8 +92,8 @@ static PATH_LINE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Parses a brief. It fails only on an unterminated code fence, a meta comment with an unknown mode, and an
-/// acceptance block line that is not `run:`, `entry:` or `bar:` (or has no value): acceptance lines are run, so
-/// they must be unambiguous. Everything else is the lint's to report.
+/// acceptance block line that is not `run:`, `entry:`, `bar:` or `proof:` (or has no value): acceptance lines are
+/// run, so they must be unambiguous. Everything else is the lint's to report, a `proof:` line's grammar included.
 pub fn parse(text: &str) -> Result<Brief, FormatError> {
     let norm = text.replace("\r\n", "\n");
     let body = norm.strip_suffix('\n').unwrap_or(&norm);
@@ -186,7 +221,7 @@ pub fn section<'a>(b: &'a Brief, name: &str) -> Option<&'a BriefSectionText> {
         .find(|s| !s.name.is_empty() && s.name.eq_ignore_ascii_case(name.trim()))
 }
 
-/// Lints a parsed brief with the rules `BR001` … `BR009` (architecture §8.2), in rule order.
+/// Lints a parsed brief with the rules `BR001` … `BR011` (architecture §8.2, specialists §7.3), in rule order.
 pub fn lint(b: &Brief, cfg: &BriefSection, lc: &LintCtx) -> Vec<LintFinding> {
     let mut out = Vec::new();
 
@@ -282,10 +317,127 @@ pub fn lint(b: &Brief, cfg: &BriefSection, lc: &LintCtx) -> Vec<LintFinding> {
             out.push(LintFinding::new(BR009, format!("`run:` line {why}"), Some(c.line)));
         }
     }
+
+    // BR010: every item the slice's class requires has a `proof:` line, whatever else the line holds (BR011's).
+    if let Some(required) = lc.required {
+        let named: Vec<&str> = b
+            .acceptance
+            .iter()
+            .filter(|c| c.kind == AcceptanceKind::Proof)
+            .filter_map(|c| c.text.split_whitespace().next())
+            .collect();
+        let mut missing: Vec<&str> = Vec::new();
+        for r in required.iter().map(|r| r.trim()) {
+            if !r.is_empty() && !named.contains(&r) && !missing.contains(&r) {
+                missing.push(r);
+            }
+        }
+        let at = acceptance_block_line(b);
+        for r in missing {
+            out.push(LintFinding::new(
+                BR010,
+                format!("the slice's class requires the exam item `{r}`: add the line `proof: {r}`"),
+                at,
+            ));
+        }
+    }
+
+    // BR011: `proof:` lines are data for the engine, held to the runner's grammar.
+    for c in b.acceptance.iter().filter(|c| c.kind == AcceptanceKind::Proof) {
+        for why in proof_line_problems(&c.text, lc.items) {
+            out.push(LintFinding::new(BR011, format!("`proof:` line {why}"), Some(c.line)));
+        }
+    }
     out
 }
 
-/// The brief's acceptance checks (`run:`, `entry:` and `bar:` lines).
+/// A `proof:` line's value read as `<item> [<key>=<value>]...`: words split on whitespace, the first the item
+/// (`<specialist>.<name>`, [`exam::item_specialist`], at most [`PROOF_WORD_MAX`] characters), each other one
+/// `key=value` split at its first `=`, the key `[a-z][a-z0-9_]*` and a value, no key twice. What is wrong with it
+/// otherwise, in words. Whether the item exists and the values may fill its placeholders is BR011's, with the exams
+/// ([`LintCtx::items`]).
+pub fn proof_line(text: &str) -> Result<ProofLine, String> {
+    let mut words = text.split_whitespace();
+    let Some(item) = words.next() else {
+        return Err("names no item".into());
+    };
+    if item.chars().count() > PROOF_WORD_MAX {
+        return Err(format!("names an item of over {PROOF_WORD_MAX} characters"));
+    }
+    if exam::item_specialist(item).is_none() {
+        return Err(format!(
+            "names {:?}, which is no item name (`<specialist>.<name>`)",
+            shown(item)
+        ));
+    }
+    let mut line = ProofLine {
+        item: item.to_string(),
+        values: BTreeMap::new(),
+    };
+    for w in words {
+        let Some((k, v)) = w.split_once('=').filter(|(k, v)| is_key(k) && !v.is_empty()) else {
+            return Err(format!("holds {:?}, which is not `key=value`", shown(w)));
+        };
+        if line.values.insert(k.to_string(), v.to_string()).is_some() {
+            return Err(format!("sets {:?} twice", shown(k)));
+        }
+    }
+    Ok(line)
+}
+
+/// What BR011 finds on one `proof:` line, each in words: its grammar ([`proof_line`]), each value outside
+/// [`exam::arg_value_ok`], and, with the exams' items, an item none of them defines or a value
+/// [`exam::value_problem`] refuses (a key that is no placeholder of the item a value may set, a scene not among the
+/// item's).
+fn proof_line_problems(text: &str, items: Option<&BTreeMap<String, ExamItem>>) -> Vec<String> {
+    let line = match proof_line(text) {
+        Ok(l) => l,
+        Err(why) => return vec![why],
+    };
+    let Some(items) = items else {
+        return line
+            .values
+            .iter()
+            .filter(|(_, v)| !exam::arg_value_ok(v))
+            .map(|(k, v)| {
+                format!(
+                    "{}: {k} {:?} is not a value ([a-z0-9][a-z0-9._=-]*)",
+                    line.item,
+                    shown(v)
+                )
+            })
+            .collect();
+    };
+    let Some(item) = items.get(&line.item) else {
+        return vec![format!(
+            "names `{}`, which no usable exam at the integration head defines",
+            line.item
+        )];
+    };
+    line.values
+        .iter()
+        .filter_map(|(k, v)| exam::value_problem(item, k, v))
+        .map(|why| format!("{}: {why}", line.item))
+        .collect()
+}
+
+/// The most characters of a `proof:` line's item, and of a key.
+pub const PROOF_WORD_MAX: usize = 100;
+
+/// Whether `k` is a key of a `proof:` line: `[a-z][a-z0-9_]*`, at most 40 characters.
+fn is_key(k: &str) -> bool {
+    k.len() <= 40
+        && k.bytes().next().is_some_and(|c| c.is_ascii_lowercase())
+        && k.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+/// A word of a `proof:` line as a message shows it: at most 40 characters.
+fn shown(s: &str) -> String {
+    s.chars().take(40).collect()
+}
+
+/// The brief's acceptance checks (`run:`, `entry:`, `bar:` and `proof:` lines).
 pub fn acceptance(b: &Brief) -> &[AcceptanceCheck] {
     &b.acceptance
 }
@@ -467,13 +619,14 @@ fn acceptance_line(line: &str, n: u32) -> Result<Option<AcceptanceCheck>, Format
     }
     let bad = || FormatError::Syntax {
         line: n,
-        message: "acceptance lines are `run:`, `entry:` or `bar:`".into(),
+        message: "acceptance lines are `run:`, `entry:`, `bar:` or `proof:`".into(),
     };
     let (k, v) = t.split_once(':').ok_or_else(bad)?;
     let kind = match k.trim().to_ascii_lowercase().as_str() {
         "run" => AcceptanceKind::Run,
         "entry" => AcceptanceKind::Entry,
         "bar" => AcceptanceKind::Bar,
+        "proof" => AcceptanceKind::Proof,
         _ => return Err(bad()),
     };
     let v = v.trim();

@@ -4324,6 +4324,36 @@ fn contract_omits_required_items_when_exam_does_not_parse() {
     assert_eq!(write(), none, "a directory in the exam's place");
 }
 
+/// Specialists §7.3 (SP10.c): the skeleton a brief step starts from holds a `proof:` line per item the slice's class
+/// requires in the exam at the integration head (`brief new`), and the prompt asks the step to keep them; a slice
+/// with no class gets none.
+#[test]
+fn brief_step_prompt_keeps_the_class_proof_lines() {
+    let project = Project::new();
+    project.team("");
+    commit_proof_file(&project, "alpha", "exam.toml", Some(EXAM_TOML));
+    for (id, class) in [("DOC1-S1", Some("guide")), ("DOC1-S2", None)] {
+        let mut input = json!({"id": id, "title": "Add the guide", "commit": true});
+        if let Some(class) = class {
+            input["class"] = json!(class);
+        }
+        project.op("slice.new", input);
+    }
+    let ctx = engine_ctx(&project);
+    let prompt = caster_engine::claude::brief_step_prompt(&ctx, "DOC1-S1").unwrap();
+    assert!(
+        prompt.contains("proof: alpha.render\nproof: alpha.lint\nproof: alpha.bare\n```\n"),
+        "{prompt}"
+    );
+    assert!(
+        prompt
+            .contains("keeping its title line, its mode comment and each `proof: <item>` line of its acceptance block"),
+        "{prompt}"
+    );
+    let plain = caster_engine::claude::brief_step_prompt(&ctx, "DOC1-S2").unwrap();
+    assert!(!plain.contains("\nproof: "), "{plain}");
+}
+
 /// Specialists §3.5: a specialist's step never runs without its rules. A charter that lacks its no-penalty exit, or
 /// is not at the integration head, refuses the contract, naming the file and what it lacks; the engine's step then
 /// fails to start, and no run is spawned.

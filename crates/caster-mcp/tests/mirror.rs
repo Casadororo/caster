@@ -127,7 +127,7 @@ mirror!(
     "brief.lint",
     ["brief", "lint"],
     Read,
-    "Lint briefs (BR001 to BR009, PLACEHOLDER)",
+    "Lint briefs (BR001 to BR011, PLACEHOLDER)",
     "caster.brief.lint/1",
     "brief_lint",
     Core,
