@@ -1548,6 +1548,106 @@ fn claude_auth_and_cargo_jobs_shape_the_step_environment() {
     }
 }
 
+/// Adds `[claude] plugin_dir = '<value>'` to the project's user config, the machine's.
+fn set_plugin_dir(project: &Project, value: &str) {
+    let text = std::fs::read_to_string(&project.user_file).unwrap();
+    let cli = "cli = 'caster-test-no-claude'\n";
+    assert!(text.contains(cli), "{text}");
+    let text = text.replace(cli, &format!("{cli}plugin_dir = '{value}'\n"));
+    std::fs::write(&project.user_file, text).unwrap();
+}
+
+#[test]
+fn the_user_configs_plugin_dir_goes_on_every_run_of_a_step() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let plugin = project.repo.scratch().join("plugin");
+    std::fs::create_dir_all(&plugin).unwrap();
+    set_plugin_dir(&project, &fwd(&plugin));
+    // A build the owner stops while it runs; the next engine rebuilds its session from the record and resumes it.
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-build",
+        &[init(), said("Building."), result(REPORT_AT_HEAD, None)],
+        &[
+            ("FAKE_EXEC_DELAY_MS", "60000".into()),
+            ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join("01.pid"))),
+            ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01"))),
+        ],
+    );
+    queue.push(
+        "02-build-resumed",
+        &[init(), said("Going on."), result(REPORT_AT_HEAD, None)],
+        &[("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02")))],
+    );
+    let mut engine_a = engine_for(&project, agents(), &queue);
+    let guard = engine_a.open().unwrap();
+    tick_until(&mut engine_a, &project, "the build runs", 60, |_| {
+        first(&project, StepKind::Build).is_some_and(|s| s.state == StepState::Running && s.agent.is_some())
+    });
+    let build = first(&project, StepKind::Build).unwrap().step;
+    engine_a.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    assert!(fake_exec_gone(&queue.dir.join("01.pid")), "the stop killed the build");
+    let rec = files::read_step(&project.ops(), &build).unwrap();
+    let session = rec.agent.as_ref().unwrap().session_id.clone();
+    let mut engine_b = engine_for(&project, agents(), &queue);
+    let _guard = engine_b.open().unwrap();
+    tick_until(
+        &mut engine_b,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let rec = files::read_step(&project.ops(), &build).unwrap();
+    assert_eq!(rec.state, StepState::Done, "{rec:#?}");
+    let start = queue.read_dump("01")["args"].clone();
+    assert_eq!(
+        start.as_array().unwrap()[..5],
+        [
+            json!("-p"),
+            json!("--plugin-dir"),
+            json!(fwd(&plugin)),
+            json!("--output-format"),
+            json!("stream-json")
+        ],
+        "{start}"
+    );
+    let agent = start.as_array().unwrap().iter().position(|a| a == "--agent").unwrap();
+    assert_eq!(start[agent + 1], "caster:lane", "{start}");
+    // The rebuilt session's resume loads it again, or the session would go on without the plugin's hooks.
+    let resume = queue.read_dump("02")["args"].clone();
+    assert_eq!(
+        resume.as_array().unwrap()[..5],
+        [
+            json!("-p"),
+            json!("--plugin-dir"),
+            json!(fwd(&plugin)),
+            json!("--resume"),
+            json!(session)
+        ],
+        "{resume}"
+    );
+
+    // A relative path would resolve against the step's cwd, a worktree its lane writes: the step does not start.
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    set_plugin_dir(&project, "plugin");
+    let queue = Queue::new(&project);
+    queue.push("01-never", &[init(), result(REPORT_AT_HEAD, None)], &[]);
+    let build = run_until_ended(&project, agents(), &queue, StepKind::Build);
+    assert_eq!(build.state, StepState::Failed, "{build:#?}");
+    let error = build.error.clone().unwrap();
+    assert!(
+        error.starts_with("the agent did not start: claude.plugin_dir: \"plugin\" is not an absolute path"),
+        "{error}"
+    );
+    assert_eq!(queue.left(), 1, "nothing ran");
+}
+
 #[test]
 fn the_timeout_counts_run_time_not_downtime() {
     let project = Project::new();

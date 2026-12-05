@@ -63,13 +63,13 @@ use crate::contract;
 use crate::engine::{role_model, step_role};
 use crate::mech;
 use caster_claude::headless::{self, ProcessWatch, StepControl, StepOutcome, StepResult, StepSpec};
-use caster_contracts::config::{ClaudeAuth, RoleModel};
+use caster_contracts::config::{ClaudeAuth, RoleModel, UserConfig};
 use caster_contracts::engine::{EchoCheck, EnginePlan, PlanEntry, StepAgent, StepCost, StepKind, StepRecord};
 use caster_contracts::ledger::Role;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_hooks::files::StepToken;
 use caster_merge::review::FixRecord;
-use caster_op::{Ctx, ProjectHandle};
+use caster_op::{Ctx, EnvFacts, ProjectHandle};
 use caster_state::engine::DisplayNames;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -1334,6 +1334,36 @@ fn prompt_of(ctx: &Ctx, kind: StepKind, id: &str) -> Result<(String, Option<Stri
     }
 }
 
+/// The plugin dir of the project's steps (engine §4.1): the user config's `[claude] plugin_dir`
+/// ([`headless::plugin_dir`]), refused (`CONFIG_INVALID`) inside the project's checkouts: the main checkout, the
+/// integration worktree and the lanes' worktrees dir. A lane's commit lands there once merged, and a lane writes
+/// its own worktree, so a plugin there would be one a lane chose.
+fn step_plugin_dir(user: &UserConfig, env: &EnvFacts, p: &ProjectHandle) -> Result<Option<PathBuf>, CasterError> {
+    let Some(dir) = headless::plugin_dir(user, env)? else {
+        return Ok(None);
+    };
+    let mut checkouts = vec![
+        ("the main checkout", p.main_root.clone()),
+        ("the lanes' worktrees dir", mech::worktrees_dir(p)),
+    ];
+    let integration = p.config.git.integration_worktree.trim();
+    if !integration.is_empty() {
+        checkouts.push(("the integration worktree", p.main_root.join(integration)));
+    }
+    match checkouts.iter().find(|(_, root)| caster_op::is_within(&dir, root)) {
+        Some((what, root)) => Err(CasterError::new(
+            ErrorCode::ConfigInvalid,
+            format!(
+                "claude.plugin_dir: {} is inside {what} ({}), where a lane's work lands; put it outside the project's checkouts",
+                dir.display(),
+                root.display()
+            ),
+        )
+        .with_run("caster config explain claude.plugin_dir")),
+        None => Ok(Some(dir)),
+    }
+}
+
 /// A scratch file of a step beside its record: `steps/<step>.<suffix>`.
 fn scratch(ctx: &Ctx, step: &str, suffix: &str, text: &str) -> Result<PathBuf, CasterError> {
     let path = caster_state::engine::steps_dir(&ctx.project()?.ops_dir).join(format!("{step}.{suffix}"));
@@ -1342,11 +1372,13 @@ fn scratch(ctx: &Ctx, step: &str, suffix: &str, text: &str) -> Result<PathBuf, C
 }
 
 impl ClaudeAgents {
-    /// What every run of a role's step starts from: the engine's environment, the CLI, the role, its turn limit,
-    /// the project's `[engine] claude_auth` and `cargo_jobs` (engine §4.2), and the role's tools.
+    /// What every run of a role's step starts from: the engine's environment, the CLI, the user config's `[claude]
+    /// plugin_dir` (engine §4.1: machine scope, never the project's), the role, its turn limit, the project's
+    /// `[engine] claude_auth` and `cargo_jobs` (engine §4.2), and the role's tools. A resume clones its start's.
     fn base_spec(&self, ctx: &Ctx, p: &ProjectHandle, role: Role, rm: &RoleModel) -> Result<StepSpec, CasterError> {
         let mut spec = StepSpec::from_env(&ctx.env);
         spec.cli = self.cli.clone();
+        spec.plugin_dir = step_plugin_dir(&ctx.user, &ctx.env, p)?;
         spec.role = role;
         spec.max_turns = rm.max_turns.max(1);
         spec.inherit_auth = p.config.engine.claude_auth == ClaudeAuth::Inherit;
@@ -2274,6 +2306,61 @@ mod tests {
         assert!(parts[2].starts_with('4'), "{a}");
         assert!("89ab".contains(&parts[3][..1]), "{a}");
         assert!(a.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
+    }
+
+    /// Engine §4.1: the plugin dir every step loads lies outside every checkout a lane's work reaches.
+    #[test]
+    fn claude_plugin_dir_lies_outside_the_projects_checkouts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("demo");
+        for d in [
+            main.join("plugin"),
+            tmp.path().join("demo-lanes").join("G1-S1").join("plugin"),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut config = caster_contracts::config::ProjectConfig::default();
+        config.project.id = "demo".into();
+        let handle = |config: &caster_contracts::config::ProjectConfig| {
+            ProjectHandle::new(
+                config.clone(),
+                caster_op::ConfigSource::MainRoot,
+                main.clone(),
+                main.clone(),
+                tmp.path().join("ops"),
+            )
+        };
+        let env = EnvFacts::from_vars(BTreeMap::new(), false, false);
+        let mut user = UserConfig::default();
+        assert_eq!(step_plugin_dir(&user, &env, &handle(&config)).unwrap(), None);
+        // Beside the project, even under a name that starts as the project's: loaded.
+        for outside in [tmp.path().join("plugin"), tmp.path().join("demo-plugin")] {
+            user.claude.plugin_dir = outside.display().to_string();
+            assert_eq!(step_plugin_dir(&user, &env, &handle(&config)).unwrap(), Some(outside));
+        }
+        // Inside the main checkout, a lane's worktree (`../demo-lanes`) or the integration worktree: refused.
+        config.git.integration_worktree = "../demo-integration".into();
+        for (inside, what) in [
+            (main.clone(), "the main checkout"),
+            (main.join("plugin"), "the main checkout"),
+            (
+                tmp.path().join("demo-lanes").join("G1-S1").join("plugin"),
+                "the lanes' worktrees dir",
+            ),
+            (
+                tmp.path().join("demo-integration").join("plugin"),
+                "the integration worktree",
+            ),
+        ] {
+            user.claude.plugin_dir = inside.display().to_string();
+            let e = step_plugin_dir(&user, &env, &handle(&config)).unwrap_err();
+            assert_eq!(e.code, ErrorCode::ConfigInvalid, "{}", e.message);
+            assert!(
+                e.message.starts_with("claude.plugin_dir: ") && e.message.contains(what),
+                "{}",
+                e.message
+            );
+        }
     }
 
     /// Engine §3.3: each role's tools are an allowlist, pinned here.

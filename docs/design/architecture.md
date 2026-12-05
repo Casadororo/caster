@@ -480,6 +480,7 @@ schema = 1
 [claude]
 home = ""                        # "" = $CLAUDE_CONFIG_DIR, else ~/.claude
 cli = "claude"
+plugin_dir = ""                  # "" = none; else every engine step runs with --plugin-dir <it> (engine §4.1)
 
 [ops]
 root = ""                        # "" = <data_local_dir>/caster/ops (Windows %LOCALAPPDATA%\caster\ops)

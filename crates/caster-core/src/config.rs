@@ -2328,6 +2328,11 @@ static ROWS: &[Row] = &[
         "The Claude Code home; \"\" means $CLAUDE_CONFIG_DIR, else ~/.claude.",
     ),
     u("claude.cli", Leaf, "The Claude Code command."),
+    u(
+        "claude.plugin_dir",
+        Leaf,
+        "A plugin directory every engine step loads with --plugin-dir: an absolute path (~ expanded) outside the project's checkouts (main, integration and lane worktrees); \"\" means none, so steps use the plugins installed in Claude Code. Only the user config sets it.",
+    ),
     u("ops", Section, "The durable ops dir."),
     u(
         "ops.root",

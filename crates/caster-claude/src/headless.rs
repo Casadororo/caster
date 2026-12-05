@@ -6,6 +6,7 @@
 //! engine follows it by its pid and reads its `result` line from the JSONL ([`final_result`], engine §8).
 
 use crate::cli::{self, Call};
+use caster_contracts::config::UserConfig;
 use caster_contracts::economy::TokenUsage;
 use caster_contracts::ledger::Role;
 use caster_contracts::{CasterError, ErrorCode};
@@ -62,6 +63,9 @@ pub struct StepSpec {
     pub contract: Option<PathBuf>,
     /// `--allowedTools`; a step without tools is refused.
     pub allowed_tools: Vec<String>,
+    /// `--plugin-dir`, on the start and on every resume: the user config's `[claude] plugin_dir` ([`plugin_dir`]).
+    /// An absolute path to a directory; any other is refused before the spawn.
+    pub plugin_dir: Option<PathBuf>,
     /// Where the stream goes: created for a start, appended to for a resume.
     pub jsonl: PathBuf,
     /// The environment the step starts from: the engine's ([`StepSpec::from_env`]). The child gets exactly
@@ -91,6 +95,7 @@ impl Default for StepSpec {
             json_schema: None,
             contract: None,
             allowed_tools: Vec::new(),
+            plugin_dir: None,
             jsonl: PathBuf::from("step.jsonl"),
             env: BTreeMap::new(),
             step: String::new(),
@@ -241,9 +246,9 @@ pub fn argv(spec: &StepSpec) -> Vec<String> {
     if spec.resume.is_some() {
         return resume_argv(spec);
     }
-    let mut out = vec![
-        program(&spec.cli),
-        "-p".into(),
+    let mut out = vec![program(&spec.cli), "-p".into()];
+    push_plugin_dir(&mut out, spec);
+    out.extend([
         "--output-format".into(),
         "stream-json".into(),
         "--verbose".into(),
@@ -259,7 +264,7 @@ pub fn argv(spec: &StepSpec) -> Vec<String> {
         spec.allowed_tools.join(","),
         "--max-turns".into(),
         spec.max_turns.to_string(),
-    ];
+    ]);
     if let Some(schema) = &spec.json_schema {
         out.push("--json-schema".into());
         out.push(one_line_json(schema));
@@ -272,18 +277,19 @@ pub fn argv(spec: &StepSpec) -> Vec<String> {
 }
 
 /// The full resume command of the step's session (§4.4), including the CLI program. The message is not in it: it
-/// goes on stdin. The model and the JSON schema are given again (the CLI does not document that a resume keeps
-/// them); the contract is not, since the session recorded its system prompt.
+/// goes on stdin. The model, the JSON schema and the plugin dir are given again (the CLI does not document that a
+/// resume keeps them, and a resume without the plugin dir would run without the plugin's hooks); the contract is
+/// not, since the session recorded its system prompt.
 pub fn resume_argv(spec: &StepSpec) -> Vec<String> {
-    let mut out = vec![
-        program(&spec.cli),
-        "-p".into(),
+    let mut out = vec![program(&spec.cli), "-p".into()];
+    push_plugin_dir(&mut out, spec);
+    out.extend([
         "--resume".into(),
         spec.session_id.clone(),
         "--output-format".into(),
         "stream-json".into(),
         "--verbose".into(),
-    ];
+    ]);
     if !spec.model.trim().is_empty() {
         out.push("--model".into());
         out.push(spec.model.clone());
@@ -301,6 +307,35 @@ pub fn resume_argv(spec: &StepSpec) -> Vec<String> {
         out.push(one_line_json(schema));
     }
     out
+}
+
+/// `--plugin-dir <dir>` right after `-p`, the form `xtask real` confirmed live with `--agent` (engine §14), when
+/// the step has a plugin dir.
+fn push_plugin_dir(out: &mut Vec<String>, spec: &StepSpec) {
+    if let Some(dir) = &spec.plugin_dir {
+        out.push("--plugin-dir".into());
+        out.push(dir.to_string_lossy().into_owned());
+    }
+}
+
+/// The plugin dir of every engine step (engine §4.1): the user config's `[claude] plugin_dir`, `~` expanded against
+/// the user's home (`env`'s, else the system's). `None` when it is empty. A path that is not absolute is refused
+/// (`CONFIG_INVALID`): it would resolve against the step's cwd, a worktree its lane writes. Only the user config
+/// carries the key; a project's `caster.toml` cannot (`CONFIG_SCOPE`).
+pub fn plugin_dir(user: &UserConfig, env: &EnvFacts) -> Result<Option<PathBuf>, CasterError> {
+    let raw = user.claude.plugin_dir.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let home = env.home().or_else(dirs::home_dir);
+    match caster_op::expand_home(raw, home.as_deref()) {
+        Some(dir) => Ok(Some(dir)),
+        None => Err(error(
+            ErrorCode::ConfigInvalid,
+            format!("claude.plugin_dir: {raw:?} is not an absolute path; give the plugin directory's full path"),
+        )
+        .with_run("caster config explain claude.plugin_dir")),
+    }
 }
 
 /// A JSON text on one line (a schema that does not parse is refused before the spawn, [`check`]).
@@ -585,6 +620,26 @@ fn check(spec: &StepSpec) -> Result<(), CasterError> {
             ErrorCode::NotFound,
             "headless step: the working directory does not exist",
         ));
+    }
+    if let Some(dir) = &spec.plugin_dir {
+        if !dir.is_absolute() {
+            return Err(error(
+                ErrorCode::ConfigInvalid,
+                format!(
+                    "headless step: the plugin dir {} is not an absolute path",
+                    dir.display()
+                ),
+            ));
+        }
+        if !dir.is_dir() {
+            return Err(error(
+                ErrorCode::NotFound,
+                format!(
+                    "headless step: the plugin dir {} ([claude] plugin_dir) is not a directory",
+                    dir.display()
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -957,6 +1012,86 @@ mod tests {
         spec.json_schema = Some("schema.json".into());
         let err = spawn(&spec, &StepControl::new()).unwrap_err();
         assert!(err.message.contains("JSON schema"), "{}", err.message);
+    }
+
+    #[test]
+    fn headless_plugin_dir_goes_on_the_start_and_every_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("plugin");
+        let shown = plugin.to_string_lossy().into_owned();
+        let with = StepSpec {
+            plugin_dir: Some(plugin.clone()),
+            ..spec()
+        };
+        // Right after `-p`, as `xtask real` ran `--agent` from `--plugin-dir` (engine §14); the rest is unchanged.
+        let start = argv(&with);
+        assert_eq!(start[..4], ["claude", "-p", "--plugin-dir", shown.as_str()]);
+        let mut without = start.clone();
+        without.drain(2..4);
+        assert_eq!(without, argv(&spec()));
+        // A resume, after a stall or with an answer, loads it again: without it the session would lose the
+        // plugin's hooks.
+        for resumed in [with.resumed("Continue.", true), with.resumed("The answer.", false)] {
+            let args = argv(&resumed);
+            assert_eq!(args[..4], ["claude", "-p", "--plugin-dir", shown.as_str()]);
+            assert_eq!(args[4..6], ["--resume", "11111111-1111-1111-1111-111111111111"]);
+            let mut without = args.clone();
+            without.drain(2..4);
+            assert_eq!(without, resume_argv(&spec().resumed("Continue.", true)));
+        }
+        assert!(
+            !argv(&spec()).iter().any(|a| a == "--plugin-dir"),
+            "no plugin dir: the installed plugins"
+        );
+    }
+
+    #[test]
+    fn headless_plugin_dir_is_the_user_configs_absolute_path() {
+        let home = tempfile::tempdir().unwrap();
+        let env = EnvFacts::from_vars(
+            BTreeMap::from([
+                ("HOME".to_string(), home.path().display().to_string()),
+                ("USERPROFILE".to_string(), home.path().display().to_string()),
+            ]),
+            false,
+            false,
+        );
+        let mut user = UserConfig::default();
+        assert_eq!(plugin_dir(&user, &env).unwrap(), None, "none by default");
+        user.claude.plugin_dir = "  ".into();
+        assert_eq!(plugin_dir(&user, &env).unwrap(), None);
+        let absolute = home.path().join("plugins").join("caster");
+        user.claude.plugin_dir = absolute.display().to_string();
+        assert_eq!(plugin_dir(&user, &env).unwrap(), Some(absolute.clone()));
+        user.claude.plugin_dir = "~/plugins/caster".into();
+        assert_eq!(plugin_dir(&user, &env).unwrap(), Some(absolute));
+        // A relative path would resolve against the step's cwd, a worktree its lane writes.
+        for relative in ["plugin", "./plugin", "../plugin"] {
+            user.claude.plugin_dir = relative.into();
+            let err = plugin_dir(&user, &env).unwrap_err();
+            assert_eq!(err.code, ErrorCode::ConfigInvalid, "{relative}");
+            assert!(err.message.starts_with("claude.plugin_dir: "), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn headless_spawn_refuses_a_relative_or_missing_plugin_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = spec();
+        // Never the real CLI, even if a check let the step through.
+        spec.cli = "caster-test-no-claude".into();
+        spec.cwd = dir.path().to_path_buf();
+        spec.jsonl = dir.path().join("step.jsonl");
+        spec.plugin_dir = Some(PathBuf::from("plugin"));
+        std::fs::create_dir_all(dir.path().join("plugin")).unwrap();
+        let err = spawn(&spec, &StepControl::new()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigInvalid, "{}", err.message);
+        assert!(err.message.contains("not an absolute path"), "{}", err.message);
+        spec.plugin_dir = Some(dir.path().join("missing"));
+        let err = spawn(&spec, &StepControl::new()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound, "{}", err.message);
+        assert!(err.message.contains("not a directory"), "{}", err.message);
+        assert!(!spec.jsonl.exists(), "refused before anything starts");
     }
 
     #[test]

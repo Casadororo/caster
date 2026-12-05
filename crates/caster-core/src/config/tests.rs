@@ -280,6 +280,51 @@ fn load_from_git_reads_the_committed_config() {
     assert_eq!(verify_of(&p), "echo main");
 }
 
+/// `[claude] plugin_dir` is machine scope (acceptance A3): every engine step loads that plugin, so only the user
+/// config sets it. The main checkout's `caster.toml`, a lane's committed one and its working copy cannot.
+#[test]
+fn a_plugin_dir_only_the_user_config_sets() {
+    let fx = Fixture::new();
+    let env = |c: &mut Command| {
+        fx.env.apply(c);
+    };
+    let plugin = fx.tmp.path().join("plugin").display().to_string().replace('\\', "/");
+    let section = format!("\n[claude]\nplugin_dir = \"{plugin}\"\n");
+
+    // The user config sets it, and lints clean.
+    let user_file = fx.tmp.path().join("config.toml");
+    fs::write(&user_file, format!("schema = 1\n{section}")).unwrap();
+    let (user, _) = load_user(Some(&user_file)).unwrap();
+    assert_eq!(user.claude.plugin_dir, plugin);
+    let lint = lint_user(&format!("schema = 1\n{section}"));
+    assert!(lint.is_empty(), "{lint:?}");
+    assert_eq!(explain("claude.plugin_dir").unwrap().file, ConfigFile::User);
+
+    // The main checkout's caster.toml: refused at load and at lint.
+    let with = format!("{MAIN_CFG}{section}");
+    let other = fx.tmp.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    let f = write_cfg(&other, &with);
+    let e = Project::load(&f).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ConfigScope, "{}", e.message);
+    assert!(e.message.contains("`claude` is a machine fact"), "{}", e.message);
+    assert!(ids_of(&lint_project(&with, None)).contains(&("CFG002".into(), "claude".into())));
+
+    // A lane's commit: refused when read from git, as merge and the integration ref read it.
+    let lane = fx.tmp.path().join("lane1");
+    fx.worktree(&lane, "lane1");
+    fs::write(lane.join(PROJECT_FILE), &with).unwrap();
+    git(&fx.env, &lane, &["commit", "-q", "-am", "the lane sets a plugin dir"]);
+    let e = load_from_git_with(&fx.main, "lane1", &env).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ConfigScope, "{}", e.message);
+
+    // The lane's working copy is never read for enforcement: its sessions get the main checkout's config, which
+    // has no `[claude]` to carry.
+    let p = trusted_project(Project::discover_trusted(&lane).unwrap());
+    assert!(same_path(&p.main_root, &fx.main));
+    assert_eq!(verify_of(&p), "echo main");
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Loading.
 

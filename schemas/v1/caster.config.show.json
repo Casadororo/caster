@@ -21,7 +21,8 @@
         "schema": 1,
         "claude": {
           "home": "",
-          "cli": "claude"
+          "cli": "claude",
+          "plugin_dir": ""
         },
         "ops": {
           "root": ""
@@ -1666,7 +1667,8 @@
           "$ref": "#/$defs/ClaudeSection",
           "default": {
             "home": "",
-            "cli": "claude"
+            "cli": "claude",
+            "plugin_dir": ""
           }
         },
         "ops": {
@@ -1742,11 +1744,17 @@
         "cli": {
           "type": "string",
           "default": "claude"
+        },
+        "plugin_dir": {
+          "description": "A plugin directory every engine step loads with `--plugin-dir`, its start and its resumes (engine §4.1): an\nabsolute path, `~` expanded, outside the project's checkouts. \"\" means none: steps use the plugins\ninstalled in Claude Code. A machine fact only the user config sets: a project's or a lane's `caster.toml`\nwith `[claude]` is refused (`CONFIG_SCOPE`), so no lane chooses what every step loads.",
+          "type": "string",
+          "default": ""
         }
       },
       "required": [
         "home",
-        "cli"
+        "cli",
+        "plugin_dir"
       ]
     },
     "OpsSection": {

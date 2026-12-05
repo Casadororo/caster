@@ -265,6 +265,7 @@ schema = 1
 [claude]
 home = ""
 cli = "claude"
+plugin_dir = ""
 
 [ops]
 root = ""

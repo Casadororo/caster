@@ -1043,6 +1043,11 @@ pub struct ClaudeSection {
     /// "" means `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
     pub home: String,
     pub cli: String,
+    /// A plugin directory every engine step loads with `--plugin-dir`, its start and its resumes (engine §4.1): an
+    /// absolute path, `~` expanded, outside the project's checkouts. "" means none: steps use the plugins
+    /// installed in Claude Code. A machine fact only the user config sets: a project's or a lane's `caster.toml`
+    /// with `[claude]` is refused (`CONFIG_SCOPE`), so no lane chooses what every step loads.
+    pub plugin_dir: String,
 }
 
 impl Default for ClaudeSection {
@@ -1050,6 +1055,7 @@ impl Default for ClaudeSection {
         Self {
             home: String::new(),
             cli: "claude".into(),
+            plugin_dir: String::new(),
         }
     }
 }

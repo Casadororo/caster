@@ -231,7 +231,7 @@ The engine runs no shell command that a model wrote. Everything a model decides 
 `caster-claude` stays the only crate that spawns `claude` (architecture §1). It gains `headless::spawn(StepSpec)`:
 
 ```
-claude -p --output-format stream-json --verbose
+claude -p [--plugin-dir <[claude] plugin_dir>] --output-format stream-json --verbose
        --session-id <uuid> --agent caster:<role> --model <roles.<role>.model>
        --permission-mode dontAsk --allowedTools <the role's tools> --max-turns <roles.<role>.max_turns>
        [--json-schema <file>] --append-system-prompt-file <the step's contract>
@@ -239,6 +239,16 @@ claude -p --output-format stream-json --verbose
 
 - The prompt goes on stdin.
 - The cwd is the step's cwd.
+- `--plugin-dir` comes from the user config's `[claude] plugin_dir` (A3 of `docs/design/acceptance.md`), on the
+  start and on every resume (§4.4): a resume without it would run without the plugin's hooks. Empty, the default,
+  passes none, and steps run the plugin installed in Claude Code. It is a machine fact: a project's or a lane's
+  `caster.toml` with `[claude]` is refused (`CONFIG_SCOPE`), so no lane chooses the plugin every step loads. The
+  path is absolute (`~` expanded) and lies outside the project's checkouts (the main checkout, the integration
+  worktree, `[engine] worktrees`), where a lane's work lands once merged; a relative one would resolve against
+  the step's cwd, a worktree its lane writes. A run whose plugin dir breaks either rule, or is not a directory,
+  does not start, a start or a resume alike: that step fails, and the others go on. `xtask real` confirmed live
+  that `claude -p --plugin-dir <dir> --agent <plugin>:<name>` runs the plugin's agent with its hooks (§14); the
+  acceptance's steps load the plugin this way, with no plugin installed (acceptance §1).
 - stdout streams to the step's jsonl. The stream parser moves from `caster-exec/src/stream.rs` to `caster-formats`, before E7 removes caster-exec.
 - The final `result` message gives the session ID, `subtype`, `is_error`, `num_turns`, `total_cost_usd` (an estimate) and `usage`.
 
@@ -262,7 +272,7 @@ claude -p --output-format stream-json --verbose
 
 - **A stall** is no stream line for `lane.stall_min`. The engine kills the process tree and resumes once: `claude -p --resume <session>` with the continue line on stdin and `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A second stall fails the step and flags the slice.
   - `headless::spawn` takes a `StepControl`: every stdout line stamps `last_line_ms`, and `cancel` kills the process tree and ends the step as `Cancelled` (a timeout ends it as `TimedOut`).
-  - A resume (`StepSpec::resumed`) runs `claude -p --resume <session> --output-format stream-json --verbose --permission-mode dontAsk --allowedTools <tools> --max-turns <n>`, sends its message on stdin (a Windows `.cmd` shim breaks a multi-line argument), and appends to the step's JSONL.
+  - A resume (`StepSpec::resumed`) runs `claude -p [--plugin-dir <dir>] --resume <session> --output-format stream-json --verbose --permission-mode dontAsk --allowedTools <tools> --max-turns <n>`, sends its message on stdin (a Windows `.cmd` shim breaks a multi-line argument), and appends to the step's JSONL.
 - **A usage limit.** A result or stream text "hit your … limit", or an API error status 429, sets the engine's state to `limited` until the reset that the quota reader gives (`caster-claude/src/quota.rs`). No agent step starts while it is limited, and the cut step resumes after the reset.
   - The `-p` form of a limit hit is not documented. E6 confirms it live.
 - **As built in E3.**
