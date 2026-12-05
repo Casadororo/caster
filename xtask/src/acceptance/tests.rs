@@ -8,7 +8,8 @@ fn acceptance_plan_lists_every_stage_and_the_caps() {
         assert!(text.contains(st.name), "{}: {text}", st.id);
     }
     assert!(text.contains("smoke") && text.contains("(built)"), "{text}");
-    assert!(text.contains("not built: A2"), "{text}");
+    assert!(text.contains("not built: A5"), "{text}");
+    assert!(!text.contains("not built: A2"), "{text}");
     assert!(text.contains("waits for: SP18.a"), "{text}");
     assert!(
         text.contains("max_agents = 2") && text.contains("stall_min = 5"),

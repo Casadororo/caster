@@ -3236,3 +3236,67 @@ fn proof_exam_readers_agree_on_every_exam_shape() {
     assert_eq!(state.keys().collect::<Vec<_>>(), ["alpha", "zeta"]);
     assert_eq!(state, flow);
 }
+
+/// The scripted fake's brief step (the acceptance's scripted pass): it asks its question through `ask add`, then its
+/// structured output is applied as a `claude -p` run's is, through `brief lint` and `brief commit`; a structured
+/// output the lint refuses fails the step and commits nothing.
+#[test]
+fn scripted_brief_step_asks_and_applies_its_structured_output() {
+    let project = Project::new();
+    project.plan_slice(S1, "Add the greeting");
+    project.plan_slice(S2, "Add the farewell");
+    let ask = caster_engine::scripted::ScriptAsk {
+        title: "A taste question".into(),
+        question: "Which greeting?".into(),
+        options: vec!["a=Hello".into(), "b=Hi".into()],
+        default: Some("a".into()),
+    };
+    let good = ScriptStep {
+        kind: StepKind::Brief,
+        slice: Some(S1.into()),
+        ask: vec![ask],
+        structured: Some(json!({"brief": brief(S1, "Add the greeting", "src/greeting.txt")})),
+        ..ScriptStep::default()
+    };
+    let bad = ScriptStep {
+        kind: StepKind::Brief,
+        slice: Some(S2.into()),
+        structured: Some(json!({"brief": "# G1-S2: no sections\n"})),
+        ..ScriptStep::default()
+    };
+    let mut engine = project.engine(Box::new(ScriptedAgents::new(Script {
+        steps: vec![good, bad],
+        ..Script::default()
+    })));
+    let _guard = engine.open().unwrap();
+    let ended = |id: &str| {
+        files::read_steps(&project.ops())
+            .into_iter()
+            .find(|s| s.kind == StepKind::Brief && s.slice.as_deref() == Some(id) && s.ended_at.is_some())
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while ended(S1).is_none() || ended(S2).is_none() {
+        assert!(Instant::now() < deadline, "{:#?}", step_states(&project));
+        engine.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let done = ended(S1).unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    assert!(done.result.contains("lint clean, committed"), "{}", done.result);
+    let shown = project.op("brief.show", json!({"id": S1}));
+    assert!(shown.to_string().contains("src/greeting.txt"), "{shown:#}");
+    let asked = project.op("ask.list", json!({"open": true}));
+    assert!(asked.to_string().contains("A taste question"), "{asked:#}");
+    let refused = ended(S2).unwrap();
+    assert_eq!(refused.state, StepState::Failed, "{refused:#?}");
+    assert!(
+        refused.error.as_deref().is_some_and(|e| e.contains("lint")),
+        "{refused:#?}"
+    );
+    let log = project.git(&["log", "--format=%s", "main"]);
+    assert!(
+        !log.contains("G1-S2"),
+        "nothing of the refused brief is committed: {log}"
+    );
+    engine.shutdown("test over").unwrap();
+}

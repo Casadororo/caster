@@ -1,8 +1,10 @@
 //! The scripted fake [`Agents`] (tests only: compiled under `cfg(test)` or the `fake-agents` feature, which no
 //! release build enables). A JSON script says, per kind and slice, how many polls a step runs, how it ends, and
 //! what the "agent" did, applied through the same ops a real lane or reviewer reaches: files written in the
-//! worktree and `lane commit`, then `lane report`, for a build; `review record` for a review. Every call is
-//! logged for the tests to read. A step the engine asks to echo its contract nonce (specialists §9.2) echoes it,
+//! worktree and `lane commit`, then `lane report`, for a build; `review record` for a review; questions through
+//! `ask add`; and for a brief, a plan (an intake included) or a decide, a structured output applied as a
+//! `claude -p` run's is ([`crate::claude::apply_scripted`]: the same ops and checks). Every call is logged for the
+//! tests to read. A step the engine asks to echo its contract nonce (specialists §9.2) echoes it,
 //! as a model its contract reached does, unless its script step says `no_echo`; the Claude Code version the fake
 //! reports is the script's, which a test may change while the engine runs ([`ScriptedAgents::claude_version_handle`]).
 //!
@@ -59,6 +61,23 @@ pub struct ScriptStep {
     pub result: String,
     /// Asked to echo its contract nonce, the step does not: it ends failed with the echo `missing`, nothing applied.
     pub no_echo: bool,
+    /// Questions the step asks first, through `ask add`, as a lane does (`ask_add`).
+    pub ask: Vec<ScriptAsk>,
+    /// The step's structured output, applied as a finished `claude -p` run's (a brief, a plan, an intake, a
+    /// decide), after everything above; `result` is its final message.
+    pub structured: Option<Value>,
+}
+
+/// A question a scripted step asks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScriptAsk {
+    pub title: String,
+    pub question: String,
+    /// `K=TEXT` options.
+    pub options: Vec<String>,
+    /// The option key used until the owner answers.
+    pub default: Option<String>,
 }
 
 /// A whole script.
@@ -190,7 +209,8 @@ impl ScriptedAgents {
         a
     }
 
-    /// What the scripted agent did, through the ops: files, `lane commit`, `lane report`, `review record`.
+    /// What the scripted agent did, through the ops: questions, files, `lane commit`, `lane report`, `review
+    /// record`, then its structured output.
     fn apply(ctx: &Ctx, rec: &StepRecord, s: &ScriptStep) -> Result<String, CasterError> {
         let cwd = rec
             .agent
@@ -204,6 +224,13 @@ impl ScriptedAgents {
         let io = |p: &Path, e: std::io::Error| {
             CasterError::new(ErrorCode::Io, format!("cannot write {}: {}", p.display(), e.kind()))
         };
+        for q in &s.ask {
+            reg.run_json(
+                &here,
+                "ask.add",
+                json!({"title": q.title, "question": q.question, "options": q.options, "default": q.default}),
+            )?;
+        }
         for (rel, text) in &s.files {
             let path = cwd.join(rel);
             if let Some(parent) = path.parent() {
@@ -229,6 +256,15 @@ impl ScriptedAgents {
             let file = scratch.join(format!("{}.review.md", rec.step));
             std::fs::write(&file, format!("Review done.\n\n```json\n{text}\n```\n")).map_err(|e| io(&file, e))?;
             reg.run_json(ctx, "review.record", json!({"id": id, "file": file}))?;
+        }
+        if let Some(out) = &s.structured {
+            let text = if s.result.is_empty() {
+                "Done."
+            } else {
+                s.result.as_str()
+            };
+            return crate::claude::apply_scripted(ctx, rec, text, Some(out.clone()))
+                .map_err(|why| CasterError::new(ErrorCode::Internal, why));
         }
         Ok(if s.result.is_empty() {
             format!("{} {id}: done (scripted)", rec.kind.as_str())

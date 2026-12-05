@@ -12,6 +12,9 @@ to end on a new project the harness makes; the owner does no step.
 - `run --go [--stages 0-4] [--hours 3] [--max-steps 60] [--budget-usd 30] [--resume <stamp>]`; `--scripted <file>`
   runs the stages against an engine built with `fake-agents`, at no quota, before a real run.
 - `stop <stamp>` holds the project and stops its engine; `report <stamp>` writes the report again from the ledger.
+- `script [--out <file>]` writes the agents script of a scripted pass of stages 0 to 4: every agent step the
+  scenario causes, played by the `fake-agents` engine (questions asked and structured outputs applied as a `claude
+  -p` run's are). It proves the stages, the card table and the checks, not what a model does with its prompt.
 
 The record (`run.toml`, `progress.log`, `report.toml`) goes to `build/acceptance/<stamp>/` of the worktree that runs
 it. The project goes to `<temp>/caster-acceptance/<stamp>/`: Claude Code loads every `CLAUDE.md` above a session's

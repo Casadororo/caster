@@ -1367,6 +1367,28 @@ fn step_plugin_dir(user: &UserConfig, env: &EnvFacts, p: &ProjectHandle) -> Resu
     }
 }
 
+/// Applies a scripted step's output as a finished run's (the scripted fake's brief, plan and decide steps, which
+/// return structured output): the same ops and checks as a `claude -p` run's ([`ClaudeAgents`]'s `apply`), from a
+/// successful result with `result` as its final message. The step's result line, or why it would go back or fail.
+#[cfg(any(test, feature = "fake-agents"))]
+pub(crate) fn apply_scripted(
+    ctx: &Ctx,
+    rec: &StepRecord,
+    result: &str,
+    structured: Option<Value>,
+) -> Result<String, String> {
+    let mut r = StepResult::default();
+    r.subtype = "success".into();
+    r.exit_code = Some(0);
+    r.result = result.to_string();
+    r.structured_output = structured;
+    ClaudeAgents::apply(ctx, rec, &r).map_err(|p| match p {
+        Problem::Refused(m) => format!("refused: {m}"),
+        Problem::Lint(m) => format!("lint: {m}"),
+        Problem::Fail(m) => m,
+    })
+}
+
 /// A scratch file of a step beside its record: `steps/<step>.<suffix>`.
 fn scratch(ctx: &Ctx, step: &str, suffix: &str, text: &str) -> Result<PathBuf, CasterError> {
     let path = caster_state::engine::steps_dir(&ctx.project()?.ops_dir).join(format!("{step}.{suffix}"));

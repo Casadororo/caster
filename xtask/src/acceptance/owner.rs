@@ -373,6 +373,9 @@ pub struct OwnerTable {
     /// Globs the protected paths of a refusal must all match for an Allow: the fronts' `specialists/<id>/` and
     /// the instrument paths of the config the harness wrote.
     pub protected: Vec<String>,
+    /// When set, the globs an Allow for a slice may lift, by the slice's ID (its own front's directory, say): each
+    /// refused path must match one of these as well as one of `protected`.
+    pub scope: Option<fn(&str) -> Vec<String>>,
     /// Per slice, the `--loosen` values an Allow for it carries; only where the scenario asks.
     pub loosen: BTreeMap<String, Vec<String>>,
     /// The gates the scenario signs off.
@@ -387,7 +390,7 @@ impl OwnerTable {
             Card::Question { n, default, .. } => default.as_ref().map(|d| ("ask.answer", json!({"n": n, "text": d}))),
             Card::Quote { request, go, .. } => go.then(|| ("go", json!({"request": request}))),
             Card::Protected { id, paths, sha } => {
-                if sha.len() < 8 || paths.is_empty() || !paths.iter().all(|p| self.allows(p)) {
+                if sha.len() < 8 || paths.is_empty() || !paths.iter().all(|p| self.allows(id, p)) {
                     return None;
                 }
                 let mut input = json!({"id": id, "paths": paths, "sha": sha8(sha)});
@@ -404,19 +407,23 @@ impl OwnerTable {
         }
     }
 
-    fn allows(&self, path: &str) -> bool {
+    /// Whether an Allow for slice `id` may lift `path`.
+    pub fn allows(&self, id: &str, path: &str) -> bool {
         let path = path.replace('\\', "/");
         // Only a plain relative path: `specialists/a/../../x` would match `specialists/a/**`.
         if path.starts_with('/') || path.contains(':') || path.split('/').any(|s| s.is_empty() || s == "." || s == "..")
         {
             return false;
         }
-        self.protected.iter().any(|g| {
-            globset::GlobBuilder::new(g)
-                .literal_separator(true)
-                .build()
-                .is_ok_and(|g| g.compile_matcher().is_match(&path))
-        })
+        let matches = |globs: &[String]| {
+            globs.iter().any(|g| {
+                globset::GlobBuilder::new(g)
+                    .literal_separator(true)
+                    .build()
+                    .is_ok_and(|g| g.compile_matcher().is_match(&path))
+            })
+        };
+        matches(&self.protected) && self.scope.is_none_or(|scope| matches(&scope(id)))
     }
 }
 

@@ -17,13 +17,14 @@
 //! answers the cards from the [`owner::OwnerTable`], and the caps of §3. At the end it stops the engine (and holds
 //! the project when the invocation stopped short), runs the canary again and writes the report ([`report`]).
 //!
-//! The stages are [`Stage`]s. This change builds the harness and one stage of its own, `smoke` ([`smoke`]), which
-//! proves it end to end at no quota; the scenario's stages 0 to 4 (the seed project, the drafts, the card table,
-//! the checks) come with A2 in `scenario.rs` and `seed/`, and [`built_stages`] lists them.
+//! The stages are [`Stage`]s: the harness's own `smoke` ([`smoke`]), which proves it end to end at no quota, and
+//! the scenario's stages 0 to 4 ([`scenario`]: the seed project in `seed/`, the drafts, the card table, the
+//! checks); [`built_stages`] lists them. `script` writes the agents script of a scripted pass of the scenario.
 
 mod owner;
 mod record;
 mod report;
+mod scenario;
 mod smoke;
 
 pub use owner::{Card, OwnerTable};
@@ -71,7 +72,6 @@ const MAX_HOURS: f64 = 168.0;
 const CARD_GRACE: Duration = Duration::from_secs(60);
 
 /// The share of a cap at which the harness opens no new request (acceptance §3).
-#[allow(dead_code, reason = "the stage API the scenario's stages use (A2)")]
 pub const REQUEST_SHARE: f64 = 0.8;
 
 /// The step records `engine status` lists per poll: all of them.
@@ -171,9 +171,16 @@ pub trait Stage {
     fn run(&self, h: &mut Harness) -> Result<(), Halt>;
 }
 
-/// The stages this harness has code for. A2 adds the scenario's here.
+/// The stages this harness has code for.
 pub fn built_stages() -> Vec<Box<dyn Stage>> {
-    vec![Box::new(smoke::Smoke)]
+    vec![
+        Box::new(smoke::Smoke),
+        Box::new(scenario::Facts),
+        Box::new(scenario::Adopt),
+        Box::new(scenario::TheHead),
+        Box::new(scenario::Hiring),
+        Box::new(scenario::ByName),
+    ]
 }
 
 /// The caps of the project's `caster.toml` (acceptance §3): each role's `(max_turns, timeout_min)`, every role on
@@ -242,6 +249,8 @@ pub enum AcceptanceCmd {
     Stop(StampArgs),
     /// Write a run's report again from its record and its project's ledger.
     Report(StampArgs),
+    /// Write the agents script of a scripted pass of stages 0 to 4 (for `run --scripted`).
+    Script(ScriptArgs),
     /// The watchdog of an invocation (`run` starts it).
     #[command(hide = true)]
     Watchdog(WatchdogArgs),
@@ -286,6 +295,13 @@ pub struct StampArgs {
 }
 
 #[derive(Debug, Clone, clap::Args)]
+pub struct ScriptArgs {
+    /// The file to write; without it, the script prints.
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, clap::Args)]
 pub struct WatchdogArgs {
     #[arg(long, value_name = "DIR")]
     pub record: PathBuf,
@@ -312,6 +328,7 @@ pub fn run(args: &AcceptanceArgs) -> ExitCode {
         AcceptanceCmd::Run(a) => run_cmd(a),
         AcceptanceCmd::Stop(a) => stop_cmd(a),
         AcceptanceCmd::Report(a) => report_cmd(a),
+        AcceptanceCmd::Script(a) => script_cmd(a),
         AcceptanceCmd::Watchdog(a) => watchdog_cmd(a),
     }
 }
@@ -798,7 +815,6 @@ fn invocation(root: &Path, stamp: &str, args: &RunArgs) -> Result<StopReason> {
 
 /// What one poll read.
 #[derive(Debug, Clone, Default)]
-#[allow(dead_code, reason = "the stage API the scenario's stages use (A2)")]
 pub struct Poll {
     pub status: EngineStatus,
     pub owner: OwnerState,
@@ -957,7 +973,6 @@ impl Harness {
 
     /// Writes a hire draft for the front `id` from caster's template `kind` into the project's `build/hire/<id>/`
     /// (`specialist.toml` with the template's config block and `extra` after it, and `hire.toml`).
-    #[allow(dead_code, reason = "the stage API the scenario's stages use (A2)")]
     pub fn draft(
         &self,
         id: &str,
@@ -1050,7 +1065,6 @@ impl Harness {
     }
 
     /// Opens a request to `to` (`head` or specialists' names), unless 80% of a cap is used (acceptance §3).
-    #[allow(dead_code, reason = "the stage API the scenario's stages use (A2)")]
     pub fn open_request(&mut self, to: &[&str], text: &str) -> Result<String, Halt> {
         self.account()?;
         if let Some((reason, why)) = cap_reached(self.invocation(), self.started.elapsed(), REQUEST_SHARE) {
@@ -1247,7 +1261,6 @@ impl Harness {
     }
 
     /// Records a fact in `xtask real`'s shape (`verified`, `failed`, `observed`, `not-probed`).
-    #[allow(dead_code, reason = "the stage API the scenario's stages use (A2)")]
     pub fn fact(&mut self, id: &str, status: &str, evidence: &str) {
         self.rec.facts.insert(
             id.to_string(),
@@ -1604,6 +1617,29 @@ fn stop_cmd(args: &StampArgs) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail("acceptance stop", &e),
+    }
+}
+
+fn script_cmd(args: &ScriptArgs) -> ExitCode {
+    let text = match serde_json::to_string_pretty(&scenario::agents_script()) {
+        Ok(t) => t + "\n",
+        Err(e) => return fail("acceptance script", &anyhow::anyhow!("{e}")),
+    };
+    match &args.out {
+        Some(path) => match std::fs::write(path, text) {
+            Ok(()) => {
+                println!("acceptance: the agents script is in {}", record::fwd(path));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(
+                "acceptance script",
+                &anyhow::anyhow!("cannot write {}: {e}", path.display()),
+            ),
+        },
+        None => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
     }
 }
 
