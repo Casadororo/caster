@@ -3436,6 +3436,82 @@ fn ratchet_refuses_known_bad_removal() {
     );
 }
 
+/// alpha's debt over existing work at the integration head in [`ratchet_refuses_debt_growth`] (§6.2): one run in
+/// debt per failing path, one per value.
+fn guard_debt() -> String {
+    format!(
+        "measured = \"{}\"\nstep = \"20260101-0001-proof-debt_alpha\"\n\n[[debt]]\nitem = \"alpha.style\"\n\
+         value = 2.0\nfailing = [\"docs/guide/a.md\", \"docs/guide/b.md\"]\n\n[[debt]]\nitem = \"alpha.style\"\n\
+         args = {{ scene = \"night\" }}\nvalue = 0.4\n",
+        "a".repeat(40)
+    )
+}
+
+/// `debt.toml` only shrinks (§6.2, §7.6): a slice may remove an entry, a failing path of one, or the file, never add
+/// an entry, change a value, add a failing path, turn an entry between per path and per item, change what was
+/// measured, or create the file; each is refused `RATCHET`, recorded at the lane head, and no loosening lifts it.
+#[test]
+fn ratchet_refuses_debt_growth() {
+    let debt = guard_debt();
+    let head: Vec<(&str, &str)> = GUARD_HEAD
+        .iter()
+        .copied()
+        .chain([("debt.toml", debt.as_str())])
+        .collect();
+    let added = format!("{debt}\n[[debt]]\nitem = \"alpha.tone\"\nvalue = 1.0\n");
+    let path_added = debt.replace("\"docs/guide/b.md\"]", "\"docs/guide/b.md\", \"docs/guide/c.md\"]");
+    let value = debt.replace("value = 0.4", "value = 0.6");
+    let per_item = debt.replace("failing = [\"docs/guide/a.md\", \"docs/guide/b.md\"]\n", "");
+    let remeasured = debt.replace(&"a".repeat(40), &"b".repeat(40));
+    let fewer_paths = debt.replace("[\"docs/guide/a.md\", \"docs/guide/b.md\"]", "[\"docs/guide/b.md\"]");
+    let shrunk = &fewer_paths[..fewer_paths.rfind("[[debt]]").unwrap()];
+    let w = guard_world(
+        &head,
+        &[
+            ("DOC0-S1", &[("debt.toml", added.as_str())], &[]),
+            ("DOC0-S2", &[("debt.toml", path_added.as_str())], &[]),
+            ("DOC0-S3", &[("debt.toml", value.as_str())], &[]),
+            ("DOC0-S4", &[("debt.toml", per_item.as_str())], &[]),
+            ("DOC0-S5", &[("debt.toml", remeasured.as_str())], &[]),
+            ("DOC0-S6", &[], &["debt.toml"]),
+            ("DOC0-S7", &[("debt.toml", shrunk)], &[]),
+        ],
+    );
+    let path = format!("{ALPHA_PROOF}/debt.toml");
+    for (id, want) in [
+        (
+            "DOC0-S1",
+            "the debt adds alpha.tone; only the engine records debt, and a slice may only remove it",
+        ),
+        ("DOC0-S2", "the debt of alpha.style adds failing path docs/guide/c.md"),
+        ("DOC0-S3", "the debt of alpha.style scene=night changes its value"),
+        (
+            "DOC0-S4",
+            "the debt of alpha.style changes between per path and per item",
+        ),
+        ("DOC0-S5", "the debt's measured head or step changes"),
+    ] {
+        let head = allowed_at_head(&w, id);
+        w.allow_loosen_at(id, &head, &["specialists/alpha/**"], &["alpha.style.question=none"]);
+        guard_refused(&w, id, &path, want);
+    }
+
+    // Removed whole, or an entry and a failing path removed: the debt shrinks, and stages.
+    allowed_at_head(&w, "DOC0-S6");
+    assert!(w.plan(&["DOC0-S6"]).unwrap().rows[0].ready);
+    allowed_at_head(&w, "DOC0-S7");
+    assert!(w.plan(&["DOC0-S7"]).unwrap().rows[0].ready);
+    w.stage("DOC0-S7").expect("a debt that only shrinks stages");
+
+    // Created where the integration head holds none, even empty: the file is the record of the engine's measurement.
+    let w = guard_world(
+        GUARD_HEAD,
+        &[("DOC0-S1", &[("debt.toml", "measured = \"\"\nstep = \"\"\n")], &[])],
+    );
+    allowed_at_head(&w, "DOC0-S1");
+    guard_refused(&w, "DOC0-S1", &path, "the slice creates the debt");
+}
+
 /// A slice that changes exam data (here a known-bad) stages only with the engine's passing kill table for its lane
 /// head (R-PROOF-01, §7.6 lock 5), judged once the exam's own ratchet holds: with none, with one no done proof step
 /// backs, with one of another lane head or of another integration head, or with one whose row does not hold (whatever

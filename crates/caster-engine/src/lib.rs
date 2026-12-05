@@ -15,9 +15,10 @@
 //! - [`intake`]: a plan step that takes in an owner request: its roster, prompt, schema, routing and outcome;
 //! - [`jobs`]: programs the engine runs outside its tick, through a [`Jobs`] implementation: [`ProcessJobs`] starts
 //!   `caster-engine job` workers; a launch's `[lane] setup` commands are the first job the tick starts;
-//! - [`proof`]: the proof step, a job: its runs, their evidence and its receipt (specialists §7.3), and the night
-//!   job of the quiet items (§8);
+//! - [`proof`]: the proof step, a job: its runs, their evidence and its receipt (specialists §7.3), the night job
+//!   of the quiet items (§8), and the job that measures a first exam's debt over existing work (§6.2);
 //! - [`awake`]: the keep-awake holder while a night job is queued or running (specialists §8);
+//! - [`commit`]: the engine's own commits on the integration branch, batched per tick (§3.4, §7.5): the debt first;
 //! - [`evidence`]: the reviewer's copy of a receipt's evidence, staged before a review and checked again before its
 //!   record (specialists §7.4);
 //! - [`mech`]: the mechanical steps;
@@ -27,6 +28,7 @@
 pub mod agents;
 pub mod awake;
 pub mod claude;
+pub mod commit;
 pub mod contract;
 mod engine;
 pub mod evidence;

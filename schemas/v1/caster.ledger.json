@@ -2085,6 +2085,10 @@
         "report": {
           "description": "It ran in report mode: its item is one the slice's plan entry rebaselines (docs/design/specialists.md §6.5),\nso its result counts toward nothing (not the label, not a finding) and its evidence is a candidate golden for\nthe owner's accept. The merge reads the plan entry, never this mark, to know which items wait for the accept.",
           "type": "boolean"
+        },
+        "debt": {
+          "description": "When it passed only as debt over existing work (docs/design/specialists.md §6.2): the `debt.toml` it failed\nwithin, `<path>@<sha8>` of the integration head that holds it; empty otherwise.",
+          "type": "string"
         }
       },
       "required": [
@@ -2097,7 +2101,7 @@
       "description": "How a run ended (§7.1): only `pass` passes; a timeout, crash, missing result or unarmed item is a failure.",
       "oneOf": [
         {
-          "description": "Its value met the integration head's threshold.",
+          "description": "Its value met the integration head's threshold; or, for a run selected only because the diff touches the\nitem's `affected_by` (no class, plan class or brief line), it failed within the debt its specialist's\n`debt.toml` records at the integration head (docs/design/specialists.md §6.2), which its `debt` names.",
           "type": "string",
           "const": "pass"
         },
@@ -2502,7 +2506,7 @@
           "default": "notes"
         },
         "act": {
-          "description": "The `ts` of the owner act it carries out.",
+          "description": "The `ts` of the owner act it carries out; empty for `debt`, which follows a first exam's merge, no act.",
           "type": "string",
           "default": ""
         }

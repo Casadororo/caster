@@ -14,9 +14,12 @@
 //! **Mutant specs.** [`parse_mutants`] reads `specialists/<id>/proof/mutants.toml` (§3.3) as strictly: `[[mutant]]`
 //! tables, each an `item`, an operator `op`, the ranges of its `params` and the `golden` it starts from. The merge's
 //! ratchet keeps every spec (§7.6); the kill table runs them (SP17).
+//!
+//! **Debt.** [`parse_debt`] reads `specialists/<id>/proof/debt.toml` (§6.2), the engine's record of what the
+//! specialist's regression items failed on existing work, as strictly; [`render_debt`] writes it.
 
 use crate::{FormatError, invisible};
-use caster_contracts::proof::{Exam, ExamItem, MutantRange, Mutants};
+use caster_contracts::proof::{Debt, Exam, ExamItem, MutantRange, Mutants};
 
 /// The placeholder keys a value from outside the exam may fill: a brief's `proof:` line and `[regression] args`.
 pub const SETTABLE: &[&str] = &["scene"];
@@ -35,6 +38,80 @@ pub fn exam_path(id: &str) -> String {
 /// The path of the specialist `id`'s mutant specs: `specialists/<id>/proof/mutants.toml`.
 pub fn mutants_path(id: &str) -> String {
     format!("specialists/{id}/proof/mutants.toml")
+}
+
+/// The path of the specialist `id`'s debt over existing work: `specialists/<id>/proof/debt.toml` (§6.2).
+pub fn debt_path(id: &str) -> String {
+    format!("specialists/{id}/proof/debt.toml")
+}
+
+/// The most characters of one path a `result.json` lists as `failing`.
+pub const FAILING_PATH_MAX: usize = 400;
+
+/// The most paths one `result.json`'s `failing` list may hold; a longer list is read as none.
+pub const FAILING_MAX: usize = 2000;
+
+/// A path an instrument lists as `failing` in its `result.json` (§6.2), as debt keeps it: `\` read as `/`, a leading
+/// `./` dropped; `None` for one that is not a plain relative repository path (empty, absolute, a drive or stream
+/// `:`, an empty, `.` or `..` part, an invisible character, or over [`FAILING_PATH_MAX`] characters).
+pub fn failing_path(raw: &str) -> Option<String> {
+    let p = raw.replace('\\', "/");
+    let p = p.strip_prefix("./").unwrap_or(&p);
+    let ok = !p.is_empty()
+        && p.chars().count() <= FAILING_PATH_MAX
+        && !p.starts_with('/')
+        && !p.contains(':')
+        && !p.chars().any(invisible)
+        && p.split('/').all(|part| !part.is_empty() && part != "." && part != "..");
+    ok.then(|| p.to_string())
+}
+
+/// Reads `specialists/<id>/proof/debt.toml` (§6.2) strictly: an unknown key is an error with its line; then
+/// `measured` is empty or a full lower-case SHA, and each `[[debt]]` names an item, takes values that pass
+/// [`arg_value_ok`], gives a finite `value` if any, and lists `failing` paths as [`failing_path`] keeps them.
+pub fn parse_debt(text: &str) -> Result<Debt, FormatError> {
+    let debt: Debt = toml::from_str(text).map_err(|e| FormatError::Syntax {
+        line: e.span().map_or(1, |s| line_at(text, s.start)),
+        message: e.message().trim().to_string(),
+    })?;
+    let mut problems = Vec::new();
+    let sha =
+        |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !debt.measured.is_empty() && !sha(&debt.measured) {
+        problems.push("`measured` is not a full commit SHA".to_string());
+    }
+    if debt.step.chars().any(invisible) {
+        problems.push("`step` holds an invisible character".to_string());
+    }
+    for (n, d) in debt.debt.iter().enumerate() {
+        let at = format!("debt {}", n + 1);
+        if d.item.trim().is_empty() || d.item.trim() != d.item || d.item.chars().any(invisible) {
+            problems.push(format!("{at}: `item` names no exam item"));
+        }
+        if d.args.iter().any(|(k, v)| !arg_value_ok(k) || !arg_value_ok(v)) {
+            problems.push(format!("{at}: an argument is not one plain value"));
+        }
+        if d.value.is_some_and(|v| !v.is_finite()) {
+            problems.push(format!("{at}: `value` is not a finite number"));
+        }
+        if d.failing.iter().any(|p| failing_path(p).as_deref() != Some(p.as_str())) {
+            problems.push(format!("{at}: a `failing` path is not a plain relative path"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(debt)
+    } else {
+        Err(FormatError::Invalid(problems.join("; ")))
+    }
+}
+
+/// `debt.toml`'s text for `debt`, which [`parse_debt`] reads back, under a comment that says who writes it.
+pub fn render_debt(debt: &Debt) -> Result<String, FormatError> {
+    let body = toml::to_string(debt).map_err(|e| FormatError::Invalid(format!("the debt does not serialise: {e}")))?;
+    Ok(format!(
+        "# Written by the caster engine (docs/design/specialists.md §6.2): the regression runs that failed on the\n\
+         # integration head when this exam first merged. A slice may only remove entries or paths.\n{body}"
+    ))
 }
 
 /// A placeholder of an item's `args`.

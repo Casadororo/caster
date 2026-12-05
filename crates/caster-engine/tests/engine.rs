@@ -5599,3 +5599,361 @@ fn keep_awake_holder_lives_only_while_night_job_queued() {
     wait_for("the holder ends", 10, || !caster_io::proc::pid_alive(pid));
     engine.shutdown("test over").unwrap();
 }
+
+// Debt over existing work (SP19.c, specialists §6.2, §3.4): when a specialist's first exam with `[regression] items`
+// merges, the engine runs them on the integration head and commits `debt.toml` through its own commit path; a slice's
+// regression run then fails only on new debt.
+
+/// An instrument that scores the files under `src/` whose name holds `bad` (at most 0 passes) and lists them as
+/// `failing`; shell builtins only.
+const DEBT_SCRIPT: &str = r#"n=0
+list=""
+for f in src/*.txt; do
+  case $f in
+    *bad*)
+      n=$((n+1))
+      if [ -n "$list" ]; then list="$list,"; fi
+      list="$list\"$f\""
+      ;;
+  esac
+done
+printf '{"value": %s, "failing": [%s]}' "$n" "$list" > "$1/result.json"
+"#;
+
+/// alpha's exam: one item, `alpha.check` ([`DEBT_SCRIPT`]), affected by `src/**`, which `[regression]` lists.
+const DEBT_EXAM: &str = "[items.\"alpha.check\"]\nkind = \"judge\"\ntier = \"metric\"\nlabel = \"no bad files\"\n\
+     instrument = \"tools/proof/check.sh\"\nuses = [\"tools/proof/check.sh\"]\nargs = \"{out}\"\n\
+     affected_by = [\"src/**\"]\n\n[items.\"alpha.check\".threshold.score]\nvalue = 0.0\n\
+     direction = \"lower_is_tighter\"\n\n[regression]\nitems = [\"alpha.check\"]\n";
+
+/// alpha's debt path.
+const DEBT_PATH: &str = "specialists/alpha/proof/debt.toml";
+
+/// A team project with `[proof]` and the work already there: `src/bad-old.txt`, which [`DEBT_SCRIPT`] fails on, and
+/// `src/fine.txt`, committed by the owner.
+fn debt_project() -> Project {
+    let project = Project::new();
+    project.team("");
+    project.configure("\n[proof]\ninstrument_paths = [\"tools/proof/**\"]\n");
+    for (rel, text) in [("src/bad-old.txt", "old work\n"), ("src/fine.txt", "fine\n")] {
+        let path = project.root().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    project.git(&["add", "--", "src"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: the work already there\n\nCaster-Stage: owner",
+    ]);
+    project
+}
+
+/// Writes `files` (repository path, text) and commits them as the owner with `message`.
+fn owner_commits(project: &Project, files: &[(&str, &str)], message: &str) {
+    for (rel, text) in files {
+        let path = project.root().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        project.git(&["add", "--", rel]);
+    }
+    project.git(&["commit", "-q", "-m", &format!("{message}\n\nCaster-Stage: owner")]);
+}
+
+/// The engine's debt steps.
+fn debt_steps(project: &Project) -> Vec<StepRecord> {
+    files::read_steps(&project.ops())
+        .into_iter()
+        .filter(|s| s.kind == StepKind::Proof && s.slice.as_deref().is_some_and(|x| x.starts_with("debt@")))
+        .collect()
+}
+
+/// The `engine.committed` lines of the ledger, with whether the engine wrote each.
+fn engine_commits(project: &Project) -> Vec<(caster_contracts::ledger::EngineCommitted, bool)> {
+    caster_io::ledger::Ledger::open(&project.ops())
+        .unwrap()
+        .read(&caster_io::ledger::Filter::default())
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            caster_contracts::ledger::Event::EngineCommitted(c) => Some((c, l.src.engine == Some(true))),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn first_exam_merge_writes_debt_from_regression_failures() {
+    let project = debt_project();
+    // alpha's first exam, merged into the integration branch from a branch of its own.
+    project.git(&["checkout", "-q", "-b", "exam"]);
+    owner_commits(
+        &project,
+        &[
+            ("specialists/alpha/proof/exam.toml", DEBT_EXAM),
+            ("tools/proof/check.sh", DEBT_SCRIPT),
+        ],
+        "Owner 2026-01-01: alpha's first exam",
+    );
+    project.git(&["checkout", "-q", "main"]);
+    project.git(&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "Owner 2026-01-01: merge alpha's first exam\n\nCaster-Stage: owner",
+        "exam",
+    ]);
+    let merged = project.git(&["rev-parse", "main"]);
+    project.push();
+    let bin = worker_bin(project.repo.scratch());
+    let mut engine = project.engine_with_jobs(
+        Box::new(ScriptedAgents::new(Script::default())),
+        Box::new(ProcessJobs::new(&bin)),
+    );
+    let _guard = engine.open().unwrap();
+    ticks_while_jobs_run(&mut engine, &project, "the debt step ends", 240, || {
+        debt_steps(&project)
+            .first()
+            .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
+    });
+    let rec = debt_steps(&project).remove(0);
+    assert_eq!(
+        rec.state,
+        StepState::Done,
+        "{rec:#?}\n{}",
+        worker_log(&project, &rec.step)
+    );
+    assert_eq!(rec.slice.as_deref(), Some("debt@alpha"));
+    assert!(
+        rec.result.starts_with(&format!("committed {DEBT_PATH} at ")),
+        "{}",
+        rec.result
+    );
+    // Measured once: the file in the history is the record.
+    for _ in 0..5 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(debt_steps(&project).len(), 1, "{:#?}", debt_steps(&project));
+    engine.shutdown("test over").unwrap();
+
+    // One engine commit on the merge, holding only the debt, through the hooks with the engine's trailer.
+    let committed = engine_commits(&project);
+    assert_eq!(committed.len(), 1, "{committed:#?}");
+    let (line, by_engine) = &committed[0];
+    assert!(by_engine, "the engine's own line");
+    assert_eq!(line.commit_kind, caster_contracts::ledger::EngineCommitKind::Debt);
+    assert_eq!(line.act, "", "a debt carries out no owner act");
+    let sha = line.sha.clone();
+    assert!(
+        project.git(&["merge-base", "--is-ancestor", &sha, "main"]).is_empty(),
+        "on the integration branch"
+    );
+    assert_eq!(project.git(&["rev-parse", &format!("{sha}^1")]), merged);
+    assert_eq!(project.git(&["show", "--name-only", "--format=", &sha]), DEBT_PATH);
+    assert_eq!(
+        project.git(&["log", "-1", "--format=%(trailers:key=Caster-Stage,valueonly)", &sha]),
+        "engine"
+    );
+    // The current failures per item and path, measured on the merge.
+    let text = project.git(&["show", &format!("{sha}:{DEBT_PATH}")]);
+    let debt = caster_formats::exam::parse_debt(&text).unwrap();
+    assert_eq!(
+        (debt.measured.as_str(), debt.step.as_str()),
+        (merged.as_str(), rec.step.as_str())
+    );
+    assert_eq!(debt.debt.len(), 1, "{debt:#?}");
+    let e = &debt.debt[0];
+    assert_eq!((e.item.as_str(), e.value), ("alpha.check", Some(1.0)));
+    assert!(e.args.is_empty());
+    assert_eq!(e.failing, ["src/bad-old.txt"]);
+    assert!(
+        !caster_merge::merge::lock_path(&project.ops()).exists(),
+        "the merge lock is released"
+    );
+    // The owner's card offers the backfill request.
+    let questions = project.op("ask.list", json!({}));
+    let card = questions["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["title"] == format!("alpha: debt over existing work at {}", &sha[..7]))
+        .unwrap_or_else(|| panic!("{questions:#}"));
+    let question = card["question"].as_str().unwrap();
+    assert!(question.contains("caster request alpha \""), "{question}");
+    assert!(
+        card["context"]
+            .as_str()
+            .unwrap()
+            .contains("alpha.check (1 failing path)"),
+        "{card:#}"
+    );
+}
+
+#[test]
+fn regression_fails_only_on_new_debt() {
+    let project = debt_project();
+    let head = project.git(&["rev-parse", "main"]);
+    let debt = format!(
+        "measured = \"{head}\"\nstep = \"20260101-0001-proof-debt_alpha\"\n\n[[debt]]\nitem = \"alpha.check\"\n\
+         value = 1.0\nfailing = [\"src/bad-old.txt\"]\n"
+    );
+    owner_commits(
+        &project,
+        &[
+            ("specialists/alpha/proof/exam.toml", DEBT_EXAM),
+            ("tools/proof/check.sh", DEBT_SCRIPT),
+            (DEBT_PATH, debt.as_str()),
+        ],
+        "Owner 2026-01-01: alpha's exam and its debt",
+    );
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    project.push();
+    let bin = worker_bin(project.repo.scratch());
+
+    // The run fails, but only on the path the debt records: it passes as debt.
+    let first = ftp_proved(
+        &project,
+        &bin,
+        vec![ftp_build(S1, "src/greeting.txt"), ftp_review(S1)],
+        S1,
+    );
+    let r = receipt_of(&project, &first);
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Passed, "{r:#?}");
+    let item = &r.items[0];
+    assert_eq!(
+        (item.item.as_str(), item.result, item.value),
+        ("alpha.check", caster_contracts::proof::ItemResult::Pass, Some(1.0))
+    );
+    let main = project.git(&["rev-parse", "main"]);
+    assert_eq!(item.debt, format!("{DEBT_PATH}@{}", &main[..8]));
+    assert!(item.note.contains("within the debt"), "{}", item.note);
+    assert!(
+        debt_steps(&project).is_empty(),
+        "a recorded debt is never measured again"
+    );
+
+    // A new failing path is new debt: the run fails.
+    project.briefed(S2, "Add a bad file", "src/bad-new.txt");
+    project.push();
+    let second = ftp_proved(
+        &project,
+        &bin,
+        vec![ftp_build(S2, "src/bad-new.txt"), ftp_review(S2), ftp_review(S1)],
+        S2,
+    );
+    let r = receipt_of(&project, &second);
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Failed, "{r:#?}");
+    let item = &r.items[0];
+    assert_eq!(item.result, caster_contracts::proof::ItemResult::Fail);
+    assert_eq!(item.value, Some(2.0));
+    assert!(item.debt.is_empty());
+    assert!(item.note.contains("new debt beyond"), "{}", item.note);
+    assert!(item.note.contains("failing src/bad-new.txt"), "{}", item.note);
+}
+
+#[test]
+fn engine_commit_records_engine_committed() {
+    use caster_engine::commit::{EngineCommit, debt_commit, land, recover};
+    let project = debt_project();
+    project.push();
+    let ctx = project.ctx();
+    let ops = project.ops();
+    let head = project.git(&["rev-parse", "main"]);
+    let mut debt = caster_contracts::proof::Debt::default();
+    debt.measured = head.clone();
+    debt.step = "20260101-0001-proof-debt_alpha".into();
+    let mut entry = caster_contracts::proof::DebtEntry::default();
+    entry.item = "alpha.check".into();
+    entry.value = Some(1.0);
+    entry.failing = vec!["src/bad-old.txt".into()];
+    debt.debt.push(entry);
+    let c = debt_commit("alpha", &debt).unwrap();
+    let lock = caster_merge::merge::lock_path(&ops);
+
+    // Never while a merge is staged: the slice's lock stands, nothing is written.
+    std::fs::write(
+        &lock,
+        json!({"id": S1, "dir": fwd(project.root()), "base": head, "source": head}).to_string(),
+    )
+    .unwrap();
+    let e = land(&ctx, &c).unwrap_err();
+    assert_eq!(e.code, ErrorCode::DirtyTree, "{}", e.message);
+    assert!(
+        e.message.contains(&format!("the merge of {S1} is staged")),
+        "{}",
+        e.message
+    );
+    assert_eq!(caster_merge::merge::read_lock(&ops).unwrap().unwrap().id, S1);
+    std::fs::remove_file(&lock).unwrap();
+    // Only the paths its kind names, and only on a clean worktree.
+    let mut other = EngineCommit::default();
+    other.kind = caster_contracts::ledger::EngineCommitKind::Debt;
+    other.subject = "engine: not debt".into();
+    other.files = vec![("specialists/alpha/proof/exam.toml".into(), b"x".to_vec())];
+    assert_eq!(land(&ctx, &other).unwrap_err().code, ErrorCode::PolicyDenied);
+    std::fs::write(project.root().join("stray.txt"), "owner's edit\n").unwrap();
+    assert_eq!(land(&ctx, &c).unwrap_err().code, ErrorCode::DirtyTree);
+    std::fs::remove_file(project.root().join("stray.txt")).unwrap();
+    assert_eq!(project.git(&["rev-parse", "main"]), head, "nothing committed");
+    assert!(engine_commits(&project).is_empty());
+
+    // The commit: one, on the head, through the hooks, recorded by the engine, the lock released.
+    let sha = land(&ctx, &c).unwrap();
+    assert_eq!(project.git(&["rev-parse", "main"]), sha);
+    assert_eq!(project.git(&["rev-parse", &format!("{sha}^1")]), head);
+    assert_eq!(project.git(&["show", "--name-only", "--format=", &sha]), DEBT_PATH);
+    assert!(project.git(&["status", "--porcelain"]).is_empty());
+    let committed = engine_commits(&project);
+    assert_eq!(committed.len(), 1);
+    assert_eq!(
+        (
+            committed[0].0.sha.as_str(),
+            committed[0].0.commit_kind,
+            committed[0].0.act.as_str(),
+            committed[0].1
+        ),
+        (sha.as_str(), caster_contracts::ledger::EngineCommitKind::Debt, "", true)
+    );
+    assert!(caster_merge::merge::read_lock(&ops).unwrap().is_none());
+
+    // A lock an engine left mid-commit: files it had written are put back, nothing recorded.
+    let mut engine_lock = caster_merge::merge::EngineLock::default();
+    engine_lock.kind = caster_contracts::ledger::EngineCommitKind::Debt;
+    engine_lock.paths = vec![DEBT_PATH.into()];
+    let mut left = caster_merge::merge::MergeLock::default();
+    left.dir = fwd(project.root());
+    left.base = sha.clone();
+    left.engine = Some(engine_lock.clone());
+    caster_io::opsfs::write_json(&lock, &left).unwrap();
+    std::fs::write(project.root().join(DEBT_PATH), "half written").unwrap();
+    project.git(&["add", "--", DEBT_PATH]);
+    assert!(recover(&ctx).unwrap());
+    assert!(project.git(&["status", "--porcelain"]).is_empty(), "put back");
+    assert!(caster_merge::merge::read_lock(&ops).unwrap().is_none());
+    assert_eq!(engine_commits(&project).len(), 1);
+    // One whose commit landed before its line: the line is written at the next start, once.
+    owner_commits(
+        &project,
+        &[(DEBT_PATH, "measured = \"\"\nstep = \"\"\n")],
+        "engine: debt again",
+    );
+    let landed = project.git(&["rev-parse", "main"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "--amend",
+        "-m",
+        "engine: debt again\n\nCaster-Stage: engine",
+    ]);
+    let landed_amended = project.git(&["rev-parse", "main"]);
+    assert_ne!(landed, landed_amended);
+    left.base = sha.clone();
+    caster_io::opsfs::write_json(&lock, &left).unwrap();
+    assert!(recover(&ctx).unwrap());
+    let committed = engine_commits(&project);
+    assert_eq!(committed.len(), 2, "{committed:#?}");
+    assert_eq!(committed[1].0.sha, landed_amended);
+    assert!(!recover(&ctx).unwrap(), "no lock left");
+}

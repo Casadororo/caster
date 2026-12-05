@@ -2,8 +2,8 @@
 //! §3.3), the receipt of a proof step, the ledger line `proof.ran` (`caster.receipt/1`, §7.3 step 9), and the kill
 //! table of a candidate exam, the ledger line `ratchet.ran` (§7.6).
 //!
-//! The rubric (`rubric.toml`) and the mutant specs (`mutants.toml`) of the same directory are read here too, with
-//! no schema: their changes are the ratchet's (§7.6).
+//! The rubric (`rubric.toml`), the mutant specs (`mutants.toml`) and the debt over existing work (`debt.toml`, §6.2)
+//! of the same directory are read here too, with no schema: their changes are the ratchet's (§7.6).
 //!
 //! The exam is read, never written, by caster: a charter slice writes it and the owner's Allow merges it. Its parse
 //! is strict (`caster_formats::exam::parse`): every struct here refuses an unknown key (`deny_unknown_fields`), so a
@@ -267,6 +267,44 @@ pub enum MutantRange {
     Float([f64; 2]),
 }
 
+/// A specialist's debt over existing work, `specialists/<id>/proof/debt.toml` (docs/design/specialists.md §6.2): what
+/// its `[regression] items` failed on the integration head when its first exam with them merged, which the engine
+/// measured and committed (`engine.committed`, `commit_kind = "debt"`). A failing regression run of a slice then
+/// fails only on new debt; a class-required run stays absolute. Read strictly (`caster_formats::exam::parse_debt`);
+/// a slice may only shrink it (the ratchet, §7.6). A file, not a contract with a schema: the engine writes it, and
+/// only the engine's proof step and the ratchet read it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Debt {
+    /// The integration head the regression items ran on, a full SHA.
+    pub measured: String,
+    /// The engine's proof step that ran them, by step ID.
+    pub step: String,
+    /// Each run that failed there, `[[debt]]`, in the job's order.
+    pub debt: Vec<DebtEntry>,
+}
+
+/// One regression run that failed on the integration head: a value the engine judged off the item's threshold.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DebtEntry {
+    /// The item, `<specialist>.<name>`.
+    pub item: String,
+    /// The value each settable placeholder of its `args` took (`scene`): the run's identity besides the item.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub args: BTreeMap<String, String>,
+    /// The value its `result.json` gave. Without `failing`, a later failure counts as this debt only when its value
+    /// is no worse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    /// The repository paths its `result.json` listed as failing (`/`-separated), sorted; empty when it listed none.
+    /// With them, a later failure counts as this debt only when every path it lists is one of these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failing: Vec<String>,
+}
+
 /// `proof.ran` (`caster.receipt/1`, docs/design/specialists.md §7.3 step 9): one proof step's receipt for one (lane
 /// head, integration head) pair. The items ran on the would-be merge commit (`subject`) with their definitions, the
 /// trusted paths and the thresholds read at the integration head; the engine compared each value with its threshold
@@ -330,6 +368,10 @@ pub struct ReceiptItem {
     /// the owner's accept. The merge reads the plan entry, never this mark, to know which items wait for the accept.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub report: bool,
+    /// When it passed only as debt over existing work (docs/design/specialists.md §6.2): the `debt.toml` it failed
+    /// within, `<path>@<sha8>` of the integration head that holds it; empty otherwise.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub debt: String,
 }
 
 /// How a run ended (§7.1): only `pass` passes; a timeout, crash, missing result or unarmed item is a failure.
@@ -337,7 +379,9 @@ pub struct ReceiptItem {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ItemResult {
-    /// Its value met the integration head's threshold.
+    /// Its value met the integration head's threshold; or, for a run selected only because the diff touches the
+    /// item's `affected_by` (no class, plan class or brief line), it failed within the debt its specialist's
+    /// `debt.toml` records at the integration head (docs/design/specialists.md §6.2), which its `debt` names.
     Pass,
     /// Its value missed the threshold, or the engine failed it for its evidence (over `[proof] evidence_cap_mb`:
     /// `EVIDENCE_TOO_LARGE`, in its note).

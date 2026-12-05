@@ -55,6 +55,10 @@
 //! - `mutants.toml` (`caster_formats::exam::parse_mutants`, strict): every spec of the integration head's stays as it
 //!   is, as often as it is there (removed or retargeted is refused, never loosened); specs may be added;
 //! - `known-bad/**`: every file stays, with the same content; files may be added;
+//! - `debt.toml` (`caster_formats::exam::parse_debt`, strict; §6.2): only shrinks, never loosened. An entry may be
+//!   removed, and a failing path from an entry that lists paths; an entry added, a value changed, a path added, an
+//!   entry turned between per path and per item, the measured head or step changed, or the file created is refused
+//!   (the engine alone writes debt, through its own commit);
 //! - `golden/**`: every file stays, with the same content (only the owner's accept replaces one, SP19); a new golden
 //!   is never empty nor the content of one of the specialist's known-bads at the integration head, and needs its
 //!   provenance from ledger records, never commit metadata: its content equals a file of the evidence of a passed
@@ -82,8 +86,8 @@ use crate::repo::Repo;
 use caster_contracts::config::ProjectConfig;
 use caster_contracts::ledger::Event;
 use caster_contracts::proof::{
-    EvidenceManifest, Exam, ExamItem, ExamLease, ExamThreshold, ItemResult, MutantSpec, Receipt, ReceiptLabel, Rubric,
-    RubricItem, ThresholdDirection,
+    Debt, EvidenceManifest, Exam, ExamItem, ExamLease, ExamThreshold, ItemResult, MutantSpec, Receipt, ReceiptLabel,
+    Rubric, RubricItem, ThresholdDirection,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::CharterScope;
@@ -655,6 +659,8 @@ enum Guarded {
     Golden,
     /// `known-bad/**`: never removed or changed.
     KnownBad,
+    /// `debt.toml`: the engine's record of a first exam's failures over existing work (§6.2), which only shrinks.
+    Debt,
 }
 
 /// The largest rubric or mutant specs the ratchet reads, as an exam.
@@ -703,6 +709,7 @@ fn guarded(cfg: &ProjectConfig, scope: &CharterScope, path: &str) -> Option<(Gua
     let (kind, name) = match (first.as_str(), rest.len()) {
         ("rubric.toml", 1) => (Guarded::Rubric, "rubric.toml"),
         ("mutants.toml", 1) => (Guarded::Mutants, "mutants.toml"),
+        ("debt.toml", 1) => (Guarded::Debt, "debt.toml"),
         ("golden", n) if n > 1 => (Guarded::Golden, "golden"),
         ("known-bad", n) if n > 1 => (Guarded::KnownBad, "known-bad"),
         // A short name for a directory below `proof/`: which one it reads as is not known, so it is refused.
@@ -1081,6 +1088,110 @@ fn mutants(repo: &Repo, at: Carried<'_>, head: &str, path: &str) -> Result<Found
     Ok(out)
 }
 
+/// The weakenings of a changed `debt.toml`, `path` (§6.2): the engine writes it once, and a slice may only shrink it.
+/// An entry may be removed, and a failing path removed from an entry that lists paths; anything else is refused and
+/// never lifted: an entry added (debt the engine did not measure), an entry's value changed, a path added, an entry
+/// listing paths turned into one that lists none (which would excuse every path), the measured head or step
+/// changed, or the file created where the integration head holds none (it would stop the engine's measurement). A
+/// deleted file removes every entry. Entries are matched by item and arguments, each as often as the
+/// integration head holds it.
+fn debt(repo: &Repo, at: Carried<'_>, head: &str, path: &str) -> Result<Found, CasterError> {
+    use caster_core::proof::run_text;
+    let mut out = Found::new();
+    let read = |blob: Blob| -> Result<Option<Debt>, String> {
+        if matches!(blob, Blob::Absent) {
+            return Ok(None);
+        }
+        spec_text(blob).and_then(|t| {
+            caster_formats::exam::parse_debt(&t)
+                .map(Some)
+                .map_err(|e| format!("does not parse: {e}"))
+        })
+    };
+    let old = match read(blob_at(repo, head, path, true)?) {
+        Ok(Some(d)) => Some(d),
+        Ok(None) => None,
+        Err(why) => {
+            out.push((
+                format!(
+                    "the integration head's debt {why}, so no change to it can be judged; the owner fixes it on the \
+                     integration branch"
+                ),
+                None,
+            ));
+            return Ok(out);
+        }
+    };
+    let new = match read(carried(repo, at, path, true)?) {
+        Ok(Some(d)) => d,
+        // Deleted: every entry removed, which only shrinks the debt.
+        Ok(None) => return Ok(out),
+        Err(why) => {
+            out.push((format!("the debt the merge would carry {why}"), None));
+            return Ok(out);
+        }
+    };
+    // Created: the file in the history is the record that the engine measured, so a slice's file would stop it.
+    let Some(old) = old else {
+        out.push((
+            "the slice creates the debt; only the engine records debt, once, when the first exam merges".into(),
+            None,
+        ));
+        return Ok(out);
+    };
+    if new.measured != old.measured || new.step != old.step {
+        out.push((
+            "the debt's measured head or step changes; only the engine writes them".into(),
+            None,
+        ));
+    }
+    let mut used = vec![false; old.debt.len()];
+    for d in &new.debt {
+        let run = run_text(&d.item, &d.args);
+        let Some(i) =
+            (0..old.debt.len()).find(|i| !used[*i] && old.debt[*i].item == d.item && old.debt[*i].args == d.args)
+        else {
+            out.push((
+                format!("the debt adds {run}; only the engine records debt, and a slice may only remove it"),
+                None,
+            ));
+            continue;
+        };
+        used[i] = true;
+        let was = &old.debt[i];
+        if d.value != was.value {
+            out.push((
+                format!("the debt of {run} changes its value; a slice may only remove debt"),
+                None,
+            ));
+        }
+        if was.failing.is_empty() && !d.failing.is_empty() || !was.failing.is_empty() && d.failing.is_empty() {
+            out.push((
+                format!("the debt of {run} changes between per path and per item; a slice may only remove debt"),
+                None,
+            ));
+            continue;
+        }
+        let added: Vec<&str> = d
+            .failing
+            .iter()
+            .filter(|p| !was.failing.contains(p))
+            .map(String::as_str)
+            .collect();
+        if !added.is_empty() {
+            out.push((
+                format!(
+                    "the debt of {run} adds failing path{} {}; a slice may only remove debt",
+                    if added.len() == 1 { "" } else { "s" },
+                    added.join(", ")
+                ),
+                None,
+            ));
+        }
+    }
+    Ok(out)
+}
+
 /// A known-bad at the integration head: its path, its object name and the SHA-256 of its [`content`] (none over the
 /// cap).
 type KnownBad = (String, String, Option<String>);
@@ -1449,6 +1560,7 @@ fn guarded_weakenings(
             match kind {
                 Guarded::Rubric => rubric(repo, at, head, path, specialist)?,
                 Guarded::Mutants => mutants(repo, at, head, path)?,
+                Guarded::Debt => debt(repo, at, head, path)?,
                 Guarded::Golden | Guarded::KnownBad => artifact(repo, at, head, (path, *kind, specialist), &mut seen)?,
             }
         };
@@ -1827,8 +1939,8 @@ pub(crate) fn refusal(id: &str, sha: &str, r: &Ratchet) -> CasterError {
              threshold's metric or direction changed or a bound dropped, a noise floor no engine receipt measured, \
              a field this caster does not know, a rubric item that is not one binary question, a known-bad or a \
              mutant spec removed or changed, a golden replaced or removed, a new golden that is empty, holds a \
-             known-bad's content or is neither engine evidence of a passed receipt nor the owner's own commit, and a \
-             proof file not spelled exactly are never loosened: drop that change from {id}, or the owner commits it \
+             known-bad's content or is neither engine evidence of a passed receipt nor the owner's own commit, debt \
+             over existing work added or changed, and a proof file not spelled exactly are never loosened: drop that change from {id}, or the owner commits it \
              on the integration branch"
         ));
     }

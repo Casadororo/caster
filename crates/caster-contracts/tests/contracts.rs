@@ -318,6 +318,8 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         RubricItem,
         Mutants,
         MutantSpec,
+        Debt,
+        DebtEntry,
         Receipt,
         ReceiptItem,
         EvidenceManifest,

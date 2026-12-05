@@ -361,6 +361,46 @@ fn mutants_parse_is_strict() {
     }
 }
 
+/// The debt over existing work (`proof/debt.toml`, specialists §6.2) parses as strictly as the exam, and what
+/// `render_debt` writes reads back as it was: an unknown key is an error with its line; `measured` is a full SHA, each
+/// entry names an item, plain arguments, a finite value and plain relative failing paths.
+#[test]
+fn debt_parse_is_strict_and_renders_back() {
+    let sha = "a".repeat(40);
+    let ok = format!(
+        "measured = \"{sha}\"\nstep = \"20260101-0001-proof-debt_alpha\"\n\n[[debt]]\nitem = \"alpha.check\"\n\
+         value = 2.0\nfailing = [\"src/a.txt\"]\n\n[[debt]]\nitem = \"alpha.size\"\nargs = {{ scene = \"night\" }}\n"
+    );
+    let d = exam::parse_debt(&ok).expect("a debt parses");
+    assert_eq!(d.measured, sha);
+    assert_eq!(d.debt.len(), 2);
+    assert_eq!(
+        (d.debt[0].value, d.debt[0].failing.as_slice()),
+        (Some(2.0), &["src/a.txt".to_string()][..])
+    );
+    assert_eq!(d.debt[1].args["scene"], "night");
+    assert_eq!(exam::parse_debt(&exam::render_debt(&d).unwrap()).unwrap(), d);
+    assert!(exam::parse_debt("").unwrap().debt.is_empty());
+    match exam::parse_debt(&format!("{ok}extra = 1\n")) {
+        Err(FormatError::Syntax { line, .. }) => assert_eq!(line, 12),
+        other => panic!("{other:?}"),
+    }
+    let bad = "measured = \"abc\"\n\n[[debt]]\nitem = \" \"\nargs = { scene = \"../x\" }\nvalue = nan\n\
+               failing = [\"../x.txt\"]\n";
+    let Err(FormatError::Invalid(msg)) = exam::parse_debt(bad) else {
+        panic!("{bad} parsed");
+    };
+    for want in [
+        "`measured` is not a full commit SHA",
+        "debt 1: `item` names no exam item",
+        "an argument is not one plain value",
+        "`value` is not a finite number",
+        "a `failing` path is not a plain relative path",
+    ] {
+        assert!(msg.contains(want), "{want} in {msg}");
+    }
+}
+
 /// The argument grammar (§7.3 step 5, BR011): a value is `[a-z0-9][a-z0-9._=-]*`, so none reads as an option, a
 /// path or a quoted word; the placeholders are exactly `{scene}`, `{out}`, `{from}`, `{input:N}` and `{seed}`, and
 /// only `{scene}` is settable.

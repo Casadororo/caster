@@ -3,7 +3,8 @@
 //! - [`review`]: review packets (claims only, with the prompt hash the Agent hook checks), records, decisions,
 //!   checks and digests, kept in `<ops>/reviews/`.
 //! - [`merge`]: `merge plan`, `stage`, `finish` and `abort`, one slice at a time under the merge lock
-//!   `<ops>/merge.lock.json`.
+//!   `<ops>/merge.lock.json`; and the engine's own commits, through the same commit path and lock
+//!   ([`merge::engine_commit`]).
 //! - `proof`: the merge's exam check, `EXAM_INVALID`: a changed exam parses and lints clean against the integration
 //!   head's config (R-PROOF-02); and the proof gate, `PROOF_MISSING` and `PROOF_STALE`: the runs the integration head
 //!   selects need a passing receipt that stands for the lane head (R-SPEC-03); an exam at the integration head that

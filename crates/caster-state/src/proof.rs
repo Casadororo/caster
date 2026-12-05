@@ -55,8 +55,9 @@ use caster_op::Ctx;
 use std::collections::BTreeMap;
 
 pub use caster_core::proof::{
-    INSTRUMENT_EXTENSIONS, ProofLine, Reason, RefusedLine, SelectedRun, Selection, Unusable, kill_table_dir, meets,
-    select, select_nightly, threshold_value, threshold_words,
+    INSTRUMENT_EXTENSIONS, ProofLine, Reason, RefusedLine, SelectedRun, Selection, Unusable, is_regression,
+    kill_table_dir, meets, no_worse, regression_runs, run_text, select, select_nightly, threshold_value,
+    threshold_words,
 };
 
 /// The directory of every specialist at the root of a project.
@@ -693,6 +694,37 @@ fn candidate(s: &SliceState) -> bool {
         && !s.row.flags.contains(&Flag::Rejected)
         && !s.row.flags.contains(&Flag::Cut)
         && s.facts.lane_head.as_deref().is_some_and(|h| !h.is_empty())
+}
+
+/// The integration head's proof with no slice in it (docs/design/specialists.md §6.2): the head, its `[proof]`, its
+/// usable exams and those that cannot be used, read as [`view`] reads them, with nothing due. What the engine's debt
+/// job reads, which needs no slice built. Empty when the integration branch or its exams cannot be read.
+pub fn head_view(ctx: &Ctx) -> ProofView {
+    let mut v = ProofView::default();
+    let Ok(p) = ctx.project() else {
+        return v;
+    };
+    let Ok(git) = Git::open_with(&integration_dir(p), git_env(&ctx.env)) else {
+        return v;
+    };
+    let Ok(head) = git.rev_parse(&format!("refs/heads/{}", p.config.git.integration_branch)) else {
+        return v;
+    };
+    let Ok(read) = exams_read_at(&git, &head) else {
+        return v;
+    };
+    let env = git_env(&ctx.env);
+    let Ok(cfg) = Project::load_from_git_with(&p.main_root, &head, &|c| env.apply(c)).map(|p| p.cfg) else {
+        return v;
+    };
+    v.invalid = caster_core::proof::unusable(&read, &cfg);
+    v.exams = read
+        .into_iter()
+        .filter_map(|(id, x)| x.ok().map(|exam| (id, exam)))
+        .collect();
+    v.integration = head;
+    v.proof = cfg.proof.clone();
+    v
 }
 
 /// The proof view of the project (module docs). No integration branch, or none that resolves, is no proof: nothing

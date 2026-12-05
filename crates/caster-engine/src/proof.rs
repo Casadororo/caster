@@ -62,18 +62,27 @@
 //!   (`caster_state::proof::Night`) on the integration head itself, planned as a slice's runs are, under the reserved
 //!   name `nightly` (its receipt's `id`, its evidence directory); every run counts as measured, so its receipt is
 //!   `passed` or `failed`. The engine's plan drains the agent steps for it and keeps the machine quiet while it runs.
+//! - **Debt over existing work** (§6.2). A run selected only because the diff touches its `affected_by` (or as a
+//!   judge's source) is a regression run ([`Planned::regression`]); its specialist's `debt.toml` at the integration
+//!   head is read at the start into `job.json` ([`ProofJob::debt`]). One that fails by a value off its threshold, its
+//!   evidence kept, with an entry of the same item and arguments, passes as debt when the failure is within the
+//!   entry ([`ReceiptItem::debt`] names the file): every path its `result.json` lists as `failing` is one the entry
+//!   lists, or, for an entry with no paths, its value is no worse than the entry's. Anything else is new debt and
+//!   stays failed; a class-required, planned or brief run is never judged by debt. The job that measures a first
+//!   exam's debt ([`start_debt`], [`measured_debt`]) runs the exam's regression runs on the integration head itself,
+//!   with no subject commit; `crate::commit` commits what it measured.
 
 use crate::jobs::{self, ItemResult as JobResult, JobItem, JobSpec, JobTask};
 use caster_contracts::config::ProofSection;
 use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
 use caster_contracts::proof::{
-    EvidenceFile, EvidenceManifest, Exam, ExamItem, ExamItemKind, Fingerprint, ItemResult, KillExpect, KillRow,
-    KillTable, MutantDraw, MutantRange, ProofVariation, Receipt, ReceiptItem, ReceiptLabel,
+    Debt, DebtEntry, EvidenceFile, EvidenceManifest, Exam, ExamItem, ExamItemKind, Fingerprint, ItemResult, KillExpect,
+    KillRow, KillTable, MutantDraw, MutantRange, ProofVariation, Receipt, ReceiptItem, ReceiptLabel,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_flow::proof::{Harness, ItemCall, ItemEnd, OperatorCall, OperatorEnd, ProofTree, ProofTrees};
 use caster_op::{Ctx, EnvFacts, ProjectHandle};
-use caster_state::proof::{ProofView, Reason, SelectedRun};
+use caster_state::proof::{Due, ProofView, Reason, SelectedRun};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -163,6 +172,10 @@ pub struct Planned {
     /// It runs in report mode (module docs): its item is one the plan entry rebaselines.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub report: bool,
+    /// A regression run (selected only by the diff touching its `affected_by`, or as a judge's source): one that
+    /// fails within its specialist's debt passes as debt (§6.2). A class-required, planned or brief run never does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub regression: bool,
 }
 
 /// How a fail-to-pass run gets its reading on the integration head (module docs): a job item of the step, or the
@@ -273,6 +286,14 @@ pub struct ProofJob {
     /// instruments they run with ([`prior_kills`]), sorted.
     #[serde(default)]
     pub killed: Vec<String>,
+    /// The specialist whose debt over existing work the job measures (module docs, §6.2): its regression items on
+    /// the integration head itself, no slice; empty for a slice's proof job.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub measures: String,
+    /// The debt the integration head records for the specialists of the job's regression runs (their `debt.toml`,
+    /// read there at the start): a regression run that fails within it passes as debt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debt: Vec<DebtEntry>,
 }
 
 /// The kill table of a proof step (§7.6), all of it decided at the step's start: the candidate exams read at the
@@ -387,6 +408,10 @@ pub struct ProofResult {
     /// The fingerprint item's reading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<Fingerprint>,
+    /// The repository paths its `result.json` listed as `failing` (§6.2), each as debt keeps it
+    /// (`caster_formats::exam::failing_path`), sorted; empty when it listed none, or a list that does not read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failing: Vec<String>,
 }
 
 fn slash(p: &Path) -> String {
@@ -550,7 +575,7 @@ pub(crate) fn start(
         conflicts.clone_from(paths);
     }
     let subject = outcome.ready()?;
-    plan_job(ctx, p, view, ops, step, slice, due, &subject.sha, false)
+    plan_job(ctx, p, view, ops, step, slice, due, &subject.sha, false, "")
 }
 
 /// The night job of `view` (specialists §8, [`caster_state::proof::Night`]), for step `step`: the quiet runs of the
@@ -569,7 +594,7 @@ pub(crate) fn start_night(
     if !night.due || night.selection.is_empty() || !full_sha(&view.integration) {
         return Err(CasterError::new(ErrorCode::NotFound, "no night job is due"));
     }
-    let mut due = caster_state::proof::Due::default();
+    let mut due = Due::default();
     due.lane_head = view.integration.clone();
     due.selection = night.selection.clone();
     plan_job(
@@ -582,11 +607,77 @@ pub(crate) fn start_night(
         &due,
         &view.integration,
         true,
+        "",
     )
 }
 
+/// The slice part of a debt job's step and evidence (`debt@<specialist>`): no slice ID holds `@`, so it names no
+/// slice's lane or evidence.
+pub const DEBT_PREFIX: &str = "debt@";
+
+/// The step's slice part of the job that measures `specialist`'s debt ([`DEBT_PREFIX`]).
+pub fn debt_slice(specialist: &str) -> String {
+    format!("{DEBT_PREFIX}{specialist}")
+}
+
+/// The specialist a debt job's slice part names, when `slice` is one ([`debt_slice`]).
+pub fn debt_of(slice: &str) -> Option<&str> {
+    slice.strip_prefix(DEBT_PREFIX).filter(|s| !s.is_empty())
+}
+
+/// The step that measures `specialist`'s debt over existing work (§6.2, module docs): its exam's regression runs
+/// (`caster_state::proof::regression_runs`), planned as a slice's proof runs are, on the integration head itself (no
+/// subject commit), its evidence under `evidence/debt@<specialist>/<integration>/`. `NOT_FOUND` when the integration
+/// head holds no usable exam of the specialist, or one with no regression run.
+pub(crate) fn start_debt(
+    ctx: &Ctx,
+    p: &ProjectHandle,
+    view: &ProofView,
+    ops: &Path,
+    step: &str,
+    specialist: &str,
+) -> Result<Started, CasterError> {
+    let at = sha7(&view.integration);
+    let exam = view
+        .exams
+        .get(specialist)
+        .filter(|_| !view.invalid.contains_key(specialist) && full_sha(&view.integration))
+        .ok_or_else(|| CasterError::new(ErrorCode::NotFound, format!("no usable exam of {specialist} at {at}")))?;
+    let selection = caster_state::proof::regression_runs(exam, specialist);
+    if selection.runs.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::NotFound,
+            format!("the exam of {specialist} at {at} has no regression run"),
+        ));
+    }
+    let mut due = Due::default();
+    due.lane_head = view.integration.clone();
+    due.selection = selection;
+    let mut started = plan_job(
+        ctx,
+        p,
+        view,
+        ops,
+        step,
+        &debt_slice(specialist),
+        &due,
+        &view.integration,
+        false,
+        specialist,
+    )?;
+    // In a debt job, `regression` marks the runs the debt records: the items `[regression] items` lists, not the
+    // sources their judges read.
+    if let Some(job) = started.task.proof.as_mut() {
+        for pl in &mut job.runs {
+            pl.regression = exam.regression.items.contains(&pl.item);
+        }
+    }
+    Ok(started)
+}
+
 /// The runs, job items and `job.json` proof part of a proof step that measures `due` on `subject` (module docs): a
-/// slice's, or the night job's (`night`: every run counts as measured, and the job names no slice).
+/// slice's (on its would-be merge commit), the night job's (`night`: every run counts as measured, and the job names
+/// no slice), or a debt job's, whose specialist `measures` names (both on the integration head itself).
 #[allow(clippy::too_many_arguments)]
 fn plan_job(
     ctx: &Ctx,
@@ -595,9 +686,10 @@ fn plan_job(
     ops: &Path,
     step: &str,
     slice: &str,
-    due: &caster_state::proof::Due,
+    due: &Due,
     subject: &str,
     night: bool,
+    measures: &str,
 ) -> Result<Started, CasterError> {
     let worktrees = crate::mech::worktrees_dir(p);
     // Report mode (module docs): every run of an item the plan entry rebaselines.
@@ -619,6 +711,7 @@ fn plan_job(
                         .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
             }),
         allowed: (!due.instruments.is_empty()).then(|| due.lane_head.clone()),
+        measures: measures.to_string(),
         ..ProofJob::default()
     };
     let at = sha7(&view.integration);
@@ -632,12 +725,15 @@ fn plan_job(
     job.instruments = instruments_digest(&view.proof, &git.tree_files(&overlay)?);
     // Each run of the selection: a definition to run, or a result recorded now.
     let mut defs: Vec<Option<&ExamItem>> = Vec::new();
-    for run in &due.selection.runs {
+    for (i, run) in due.selection.runs.iter().enumerate() {
         let def = view.exams.get(&run.specialist).and_then(|e| e.items.get(&run.item));
         let mut pl = Planned {
             item: run.item.clone(),
             args: run.args.clone(),
             report: report.contains(&run.item),
+            // Only the diff touching its `affected_by`, or judges that are all regression runs reading it, selected
+            // it: debt may cover it.
+            regression: caster_state::proof::is_regression(&due.selection, i),
             ..Planned::default()
         };
         match def {
@@ -748,6 +844,25 @@ fn plan_job(
         }
         if !changed {
             break;
+        }
+    }
+    // The debt the integration head records for the specialists of the regression runs that run (§6.2): read there,
+    // never in the lane's tree. One that does not read covers nothing.
+    if measures.is_empty() {
+        let specialists: std::collections::BTreeSet<&str> = due
+            .selection
+            .runs
+            .iter()
+            .zip(&job.runs)
+            .filter(|(_, pl)| pl.regression && pl.n.is_some())
+            .map(|(r, _)| r.specialist.as_str())
+            .collect();
+        for sp in specialists {
+            let text = git.show_file(&view.integration, &caster_formats::exam::debt_path(sp));
+            if let Ok(Some(d)) = text.map(|t| t.and_then(|t| caster_formats::exam::parse_debt(&t).ok())) {
+                let own = |e: &DebtEntry| e.item.split_once('.').is_some_and(|(owner, _)| owner == sp);
+                job.debt.extend(d.debt.into_iter().filter(own));
+            }
         }
     }
     // The definitions the runs read, and the seed (a fail-to-pass run's key holds it).
@@ -1048,6 +1163,11 @@ fn run_proof(
     jobs::clear_running(dir);
     let ran = ran?;
     let mut res = ended(&ran.end, item.timeout_secs);
+    if res.end == RunEnd::Value
+        && let Some(inv) = &ran.invocation
+    {
+        res.failing = failing_of(&inv.out);
+    }
     if let Some(inv) = &ran.invocation {
         let mut argv = vec![slash(&inv.program)];
         argv.extend(inv.args.iter().cloned());
@@ -1065,6 +1185,34 @@ fn run_proof(
         keep_evidence(job, subject, &item.name, &inv.out, m, &mut res)?;
     }
     Ok(res)
+}
+
+/// The paths a run's `result.json` lists as `failing` (§6.2), read before its evidence is moved: each kept as
+/// `caster_formats::exam::failing_path` keeps it, sorted and once. A list that is not an array of such paths, or
+/// longer than `caster_formats::exam::FAILING_MAX`, reads as none: the run then counts as failing as a whole.
+fn failing_of(out: &Path) -> Vec<String> {
+    let Some(bytes) = read_capped(&out.join(caster_flow::proof::RESULT_FILE), RESULT_MAX_BYTES) else {
+        return Vec::new();
+    };
+    let Some(list) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|v| v.get("failing").and_then(|f| f.as_array().cloned()))
+    else {
+        return Vec::new();
+    };
+    if list.len() > caster_formats::exam::FAILING_MAX {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for v in &list {
+        match v.as_str().and_then(caster_formats::exam::failing_path) {
+            Some(p) => paths.push(p),
+            None => return Vec::new(),
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// The result of a run that ended `end` (`timeout_secs` its item's timeout), before any evidence is kept.
@@ -1257,6 +1405,9 @@ pub(crate) fn receipt(
             Some(n) => {
                 let r = by_n.get(&n).ok_or_else(|| format!("job item {n} has no result"))?;
                 judge(job, pl, r, &mut it);
+                if pl.regression && it.result == ItemResult::Fail {
+                    as_debt(job, pl, r, &mut it);
+                }
             }
         }
         // Only a run that passed on the subject is judged by its base reading.
@@ -1377,6 +1528,175 @@ fn judge(job: &ProofJob, pl: &Planned, r: &JobResult, it: &mut ReceiptItem) {
             it.note = p.why.clone();
         }
     }
+}
+
+// ───────────────────────────── debt over existing work (§6.2)
+
+/// A failing regression run of a slice's job judged against the debt its specialist's `debt.toml` records at the
+/// integration head (`job.debt`): within it, the run passes as debt, its `debt` naming the file and its note saying
+/// why; beyond it, the note names the new debt. Only a value off the threshold with its evidence kept can be debt
+/// (a timeout, a crash, a missing value or evidence over the cap never is); a run with no entry of the same item and
+/// arguments stays failed.
+fn as_debt(job: &ProofJob, pl: &Planned, r: &JobResult, it: &mut ReceiptItem) {
+    let Some(p) = r
+        .proof
+        .as_ref()
+        .filter(|p| r.error.is_none() && p.end == RunEnd::Value && !p.over_cap)
+    else {
+        return;
+    };
+    let (Some(v), Some(def)) = (p.value, job.items.get(&pl.item)) else {
+        return;
+    };
+    let Some(entry) = job.debt.iter().find(|d| d.item == pl.item && d.args == pl.args) else {
+        return;
+    };
+    let specialist = pl.item.split_once('.').map_or("", |(s, _)| s);
+    let file = format!(
+        "{}@{}",
+        caster_formats::exam::debt_path(specialist),
+        job.integration.get(..8).unwrap_or_default()
+    );
+    match within(def, job.bounds.get(&pl.item).copied(), v, &p.failing, entry) {
+        Ok(how) => {
+            it.result = ItemResult::Pass;
+            it.note = format!("{}; within the debt {file} records ({how})", it.note);
+            it.debt = file;
+        }
+        Err(why) => it.note = format!("{}; new debt beyond {file}: {why}", it.note),
+    }
+}
+
+/// Whether a failing run (`value`, the `failing` paths it listed) is within debt `entry` of its item `def`: with
+/// paths in the entry, every path it lists is one of them (a run listing none is new debt); without, its value is no
+/// worse than the entry's under the bound it was judged by (`caster_state::proof::no_worse`, `bound` the
+/// `threshold_from` one). `Ok` says how, `Err` why not.
+fn within(
+    def: &ExamItem,
+    bound: Option<f64>,
+    value: f64,
+    failing: &[String],
+    entry: &DebtEntry,
+) -> Result<String, String> {
+    if !entry.failing.is_empty() {
+        if failing.is_empty() {
+            return Err("it lists no failing paths, and the debt is per path".into());
+        }
+        let new: Vec<&str> = failing
+            .iter()
+            .filter(|p| !entry.failing.contains(p))
+            .map(String::as_str)
+            .collect();
+        if !new.is_empty() {
+            let shown: Vec<&str> = new.iter().take(3).copied().collect();
+            let more = new.len().saturating_sub(shown.len());
+            return Err(format!(
+                "failing {}{}",
+                shown.join(", "),
+                if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        return Ok(format!(
+            "{} failing path{} it lists",
+            failing.len(),
+            if failing.len() == 1 { "" } else { "s" }
+        ));
+    }
+    let Some(was) = entry.value else {
+        return Err("the debt records no value for it".into());
+    };
+    if caster_state::proof::no_worse(def, value, was, bound) {
+        Ok(format!("{value}, no worse than the {was} it records"))
+    } else {
+        Err(format!("{value}, worse than the {was} it records"))
+    }
+}
+
+/// What a debt job measured (§6.2, module docs), from its `spec` and `results`: the debt of every run of an item
+/// `[regression] items` lists that the engine judged off its threshold with its evidence kept (its value and the
+/// paths its `result.json` listed), and the step's lines: how many failed and passed, and each run that gave nothing
+/// to judge (not armed, a timeout, a crash, a missing value, evidence over the cap), which is no debt. `Err` when
+/// the job is no debt job, its fingerprint was not recorded, or no regression run gave a value.
+pub(crate) fn measured_debt(
+    rec: &StepRecord,
+    spec: &JobSpec,
+    results: &[JobResult],
+) -> Result<(Debt, Vec<String>), String> {
+    let job = spec.proof.as_ref().ok_or("the step's job is no proof job")?;
+    if job.measures.is_empty() {
+        return Err("the step's job measures no debt".into());
+    }
+    let by_n: BTreeMap<u32, &JobResult> = results.iter().map(|r| (r.n, r)).collect();
+    recorded_fingerprint(&by_n)?;
+    let mut debt = Debt::default();
+    debt.measured = job.integration.clone();
+    debt.step = rec.step.clone();
+    let (mut passed, mut unmeasured) = (0usize, Vec::new());
+    for pl in job.runs.iter().filter(|pl| pl.regression) {
+        let run = caster_state::proof::run_text(&pl.item, &pl.args);
+        let mut it = ReceiptItem::default();
+        let mut r_used = None;
+        match pl.n {
+            None => {
+                it.result = pl.result;
+                it.note = pl.note.clone();
+            }
+            Some(n) => {
+                let r = by_n.get(&n).ok_or_else(|| format!("job item {n} has no result"))?;
+                judge(job, pl, r, &mut it);
+                r_used = Some(*r);
+            }
+        }
+        let kept = r_used.and_then(|r| r.proof.as_ref()).filter(|p| !p.over_cap);
+        match (it.result, kept, it.value) {
+            (ItemResult::Pass, _, _) => passed += 1,
+            (ItemResult::Fail, Some(p), Some(v)) => {
+                let mut e = DebtEntry::default();
+                e.item = pl.item.clone();
+                e.args = pl.args.clone();
+                e.value = Some(v);
+                e.failing = p.failing.clone();
+                debt.debt.push(e);
+            }
+            _ => unmeasured.push(format!("{run}: {}: {}", it.result.as_str(), it.note)),
+        }
+    }
+    if passed + debt.debt.len() == 0 {
+        return Err(format!(
+            "no regression run of {} gave a value to judge: {}",
+            job.measures,
+            unmeasured.join("; ")
+        ));
+    }
+    let mut lines = vec![format!(
+        "debt of {} on {}: {} regression run{} fail, {passed} pass",
+        job.measures,
+        sha7(&job.integration),
+        debt.debt.len(),
+        if debt.debt.len() == 1 { "" } else { "s" }
+    )];
+    for e in &debt.debt {
+        let paths = if e.failing.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " ({} failing path{})",
+                e.failing.len(),
+                if e.failing.len() == 1 { "" } else { "s" }
+            )
+        };
+        lines.push(format!(
+            "in debt: {}: {}{paths}",
+            caster_state::proof::run_text(&e.item, &e.args),
+            e.value.map_or_else(String::new, |v| v.to_string())
+        ));
+    }
+    lines.extend(unmeasured.into_iter().map(|u| format!("not measured: {u}")));
+    Ok((debt, lines))
 }
 
 fn over_cap(job: &ProofJob, bytes: u64) -> String {
@@ -2769,6 +3089,7 @@ mod tests {
             note: note.into(),
             base: None,
             report: false,
+            regression: false,
         }
     }
 
@@ -2878,6 +3199,105 @@ mod tests {
         lost[0] = ran(1, RunEnd::Missing, None, "the proof runner failed: CONFIG_INVALID: x");
         let why = receipt(&rec, &spec, &lost).unwrap_err();
         assert!(why.contains("CONFIG_INVALID"), "{why}");
+    }
+
+    /// Debt over existing work (§6.2): a failing regression run passes as debt only within its entry (every failing
+    /// path listed there, or a value no worse than the recorded one); a run beyond it, a run with no entry, a run
+    /// listing no paths against a per-path entry and a class-required run stay failed.
+    #[test]
+    fn proof_debt_excuses_only_regression_runs_within_it() {
+        let mut job = ProofJob {
+            slice: "G1-S1".into(),
+            integration: "a".repeat(40),
+            lane_head: "b".repeat(40),
+            subject: "c".repeat(40),
+            covered: true,
+            ..ProofJob::default()
+        };
+        let names = ["a.old", "a.new", "a.class", "a.same", "a.worse", "a.nopaths", "a.none"];
+        for name in names {
+            job.items.insert(name.into(), item(Some(2.0)));
+        }
+        let entry = |item: &str, value: Option<f64>, failing: &[&str]| {
+            let mut e = DebtEntry::default();
+            e.item = item.into();
+            e.value = value;
+            e.failing = failing.iter().map(|p| p.to_string()).collect();
+            e
+        };
+        job.debt = vec![
+            entry("a.old", Some(1.0), &["src/x.txt", "src/y.txt"]),
+            entry("a.new", Some(1.0), &["src/x.txt"]),
+            entry("a.class", Some(1.0), &[]),
+            entry("a.same", Some(1.0), &[]),
+            entry("a.worse", Some(1.0), &[]),
+            entry("a.nopaths", Some(1.0), &["src/x.txt"]),
+        ];
+        job.runs = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let mut pl = planned(name, Some(u32::try_from(i).unwrap() + 2), ItemResult::Missing, "");
+                pl.regression = *name != "a.class";
+                pl
+            })
+            .collect();
+        let failing = |n: u32, value: f64, paths: &[&str]| {
+            let mut r = ran(n, RunEnd::Value, Some(value), "");
+            r.proof.as_mut().unwrap().failing = paths.iter().map(|p| p.to_string()).collect();
+            r
+        };
+        let mut fp = ran(1, RunEnd::Missing, None, "");
+        fp.proof.as_mut().unwrap().fingerprint = Some(Fingerprint::default());
+        let results = vec![
+            fp,
+            failing(2, 1.0, &["src/y.txt"]),
+            failing(3, 1.0, &["src/x.txt", "src/z.txt"]),
+            failing(4, 1.0, &[]),
+            failing(5, 1.5, &[]),
+            failing(6, 0.5, &[]),
+            failing(7, 1.0, &[]),
+            failing(8, 1.0, &[]),
+        ];
+        let spec = JobSpec {
+            proof: Some(job.clone()),
+            ..JobSpec::default()
+        };
+        let mut rec = StepRecord::default();
+        rec.step = "20260101-0001-proof-G1-S1".into();
+        let (r, _) = receipt(&rec, &spec, &results).unwrap();
+        let got: Vec<(&str, ItemResult)> = r.items.iter().map(|i| (i.item.as_str(), i.result)).collect();
+        assert_eq!(
+            got,
+            [
+                ("a.old", ItemResult::Pass),
+                ("a.new", ItemResult::Fail),
+                ("a.class", ItemResult::Fail),
+                ("a.same", ItemResult::Pass),
+                ("a.worse", ItemResult::Fail),
+                ("a.nopaths", ItemResult::Fail),
+                ("a.none", ItemResult::Fail),
+            ]
+        );
+        let file = format!("specialists/a/proof/debt.toml@{}", "a".repeat(8));
+        assert_eq!(r.items[0].debt, file);
+        assert!(r.items[0].note.contains("within the debt"), "{}", r.items[0].note);
+        assert!(r.items[1].debt.is_empty());
+        assert!(r.items[1].note.contains("new debt beyond"), "{}", r.items[1].note);
+        assert!(r.items[1].note.contains("failing src/z.txt"), "{}", r.items[1].note);
+        assert!(!r.items[2].note.contains("debt"), "{}", r.items[2].note);
+        assert!(
+            r.items[4].note.contains("0.5, worse than the 1 it records"),
+            "{}",
+            r.items[4].note
+        );
+        assert!(
+            r.items[5].note.contains("lists no failing paths"),
+            "{}",
+            r.items[5].note
+        );
+        assert_eq!(r.items[6].note, "score 1, at least 2", "no entry: no word of debt");
+        assert_eq!(r.label, ReceiptLabel::Failed);
     }
 
     #[test]

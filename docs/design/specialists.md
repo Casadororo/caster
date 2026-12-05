@@ -285,7 +285,7 @@ with no threshold, no scenes or no arguments is legal and not armed. The templat
 | `[specialists.*]`, `[proof]` | the owner | `caster.toml` is protected; R-CFG-01; schema 2 |
 | `canon/**` (but `notes.md`), `proof/**` | the lane and fixer of that specialist's charter `S` slice; the owner | hook exemption (soft, §9.3); at merge, the charter check and an Allow bound to the commit (hard); the ratchet |
 | instrument paths | the Head's charter `S` slices; the owner | the same; the kill table runs only after the Allow (§7.6) |
-| `notes.md`, escape known-bads, accepted goldens, `debt.toml` | the engine, from owner acts | engine commits, each recorded as `engine.committed {sha, kind, act}` |
+| `notes.md`, escape known-bads, accepted goldens, `debt.toml` | the engine, from owner acts (`debt.toml`: after a first exam's merge, no act) | engine commits, each recorded as `engine.committed {sha, kind, act}` |
 | `playbook/**`, `research/**` | any slice | ordinary blind review |
 | owned paths | any slice | every affected item runs (R-SPEC-03); a `produces` file only on its producer's track |
 
@@ -565,6 +565,31 @@ charter slice, approves its own canon or confirms its own hire.
 placeholder cues), the engine runs its regression items over the integration head and commits `proof/debt.toml`: the
 current failures per item and path. Regression runs then fail only on new debt, class-required items stay absolute,
 and the ratchet lets the list only shrink; a card offers the owner a backfill request.
+
+As built (SP19.c, `crates/caster-engine/src/commit.rs`, `crates/caster-merge/src/merge.rs`): the trigger is the
+history, not the merge event: when the integration head holds a usable exam of a configured specialist whose
+`[regression] items` give a run, and no `specialists/<id>/proof/debt.toml` ever was in its history, the engine runs
+those runs in one proof job on the integration head itself (no subject commit; the step's slice part is `debt@<id>`),
+and records each run whose value its threshold judges off (a value, so a crash, timeout or missing result is not
+debt), with its value and the `failing` paths its `result.json` listed. It commits the file even when nothing failed:
+the file in the history is the record that the measurement was made, so it is made once. The commit is an engine
+commit (below). A regression run is one selected only because the diff touches the item's `affected_by` (or feeds
+its inputs): a class, plan class or brief line makes it absolute. Such a run that fails passes within the debt the
+integration head's `debt.toml` records for its item and arguments: with `failing` paths, when every path it lists is
+one of them; without, when its value is no worse in the threshold's direction (a band: no farther from it). Its
+receipt item says `pass` and names the debt (`debt = "<path>@<sha8>"`), and `debt.toml` is one of the files a
+receipt depends on, so a change to it makes receipts stale. The owner's card is a question naming the runs in debt
+and the `caster request <id> "..."` that asks for the backfill.
+
+**Engine commits** (SP19.c, §3.4, `engine.committed`). The engine commits through `merge finish`'s commit path
+(`caster_merge::merge::engine_commit`): in the integration worktree, under the merge lock (which then names the
+engine's commit, so `merge stage` and `merge plan` say it is held), never while a merge is staged or the worktree
+holds a change, only to the paths its kind names (`debt`: the specialist's `debt.toml`), the gate run on the staged
+tree with `verify` from the integration head, the commit through the main root's hooks with `Caster-Stage: engine`,
+recorded `engine.committed {sha, commit_kind, act}` (`act` empty for `debt`). A step hands its commit to the tick's
+batch, committed once per tick before anything new starts and not while the owner's hold is on; a refused commit
+fails its step with the reason. A lock an engine left is resolved when the next engine opens: the line written when
+the commit landed, else the files put back.
 
 ### 6.3 Trial and certification (cut B)
 
@@ -1032,6 +1057,8 @@ Acceptance is unchanged (R-ACC-01).
   grow; a threshold moves only in its `direction`, which never changes; a band never widens;
 - a class's `required` and `fail_to_pass` only grow, and classes are never removed; `[regression]` only grows;
 - known-bad files and mutant specs are never removed or retargeted; a golden is replaced only by the owner's accept;
+- `debt.toml` (§6.2) only shrinks: an entry or a failing path may be removed, nothing added or changed, and only the
+  engine creates it;
 - a new golden's bytes equal evidence in a `proof.ran` receipt whose required items all passed, or come from the owner's
   accept, or from the owner's own commit: an integration commit no `merged` or `engine.committed` ledger line names
   (author, committer and trailers are never read);
@@ -1081,8 +1108,12 @@ by the `manifest.json` of a run of an item of the specialist's in a `passed` rec
 arguments and not over the cap; or an integration commit on the integration head's first-parent history that no
 `merged` and no `engine.committed` line names brought the same blob to a path that is no known-bad
 (`git log --first-parent --find-object`), as it is or as the canonical Git LFS pointer of its content. `engine.committed {sha, commit_kind, act}` (`commit_kind`: `notes`, `known_bad`, `golden`, `debt`;
-`act`, the owner act's `ts`) is in the ledger's contract; SP19 writes it. The manifests, like the ledger and the step
-records, are writable by lane code (§7.9).
+`act`, the owner act's `ts`) is in the ledger's contract; SP19 writes it (SP19.c: `debt`, §6.2). `debt.toml` parses
+strictly (`caster_formats::exam::parse_debt`: `measured`, `step`, `[[debt]]` with `item`, `args`, `value`, `failing`);
+an entry may be removed, and a failing path from an entry that lists paths; an entry added, a value changed, a path
+added, an entry turned between per path and per item, `measured` or `step` changed, or the file created where the
+integration head holds none (it would stop the engine's measurement) is refused, never loosened. The
+manifests, like the ledger and the step records, are writable by lane code (§7.9).
 
 **The kill table, in a proof job.** Every judge item of the candidate exam runs against every golden (must pass) and
 every locked known-bad and mutant (must fail on its item). Mutant parameters are drawn per run from OS randomness and

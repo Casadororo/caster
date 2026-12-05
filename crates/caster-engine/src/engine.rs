@@ -426,6 +426,10 @@ fn took_in(steps: &[StepRecord], why: &str, since: Option<DateTime<Utc>>) -> boo
     })
 }
 
+/// The `why` of every debt job (specialists §6.2), so a specialist's measurement and its retries count as one
+/// action's attempts (its slice part names the specialist).
+pub const DEBT_WHY: &str = "debt: a first exam's regression items run on the integration head";
+
 /// The `why` of every cleanup step, so the cleanup after a merge and its retries count as one action's attempts.
 pub const CLEANUP_WHY: &str = "merged: the lane's worktree and branch go";
 
@@ -1186,6 +1190,11 @@ pub struct Engine {
     sessions: Arc<Mutex<SessionsMemo>>,
     /// The keep-awake holder while the night job is queued or under way (specialists §8, [`crate::awake`]).
     awake: crate::awake::Awake,
+    /// The engine commits the steps that ended handed over, by step, which the tick commits once ([`crate::commit`]).
+    batch: BTreeMap<String, crate::commit::Pending>,
+    /// The integration head at which no specialist's debt was due ([`crate::commit::debts_due`]): its exams are not
+    /// read again until the head moves.
+    debt_quiet: Option<String>,
 }
 
 impl Engine {
@@ -1212,6 +1221,8 @@ impl Engine {
             version_read: None,
             sessions: Arc::new(Mutex::new(SessionsMemo::default())),
             awake: crate::awake::Awake::system(),
+            batch: BTreeMap::new(),
+            debt_quiet: None,
         }
     }
 
@@ -1282,6 +1293,10 @@ impl Engine {
         ev.note = note;
         store::record(&self.ops, Event::EngineStarted(ev))?;
         crate::contract::prune(&self.ops, &files::read_steps(&self.ops));
+        // An engine commit an earlier engine left half done holds the merge lock: its record is written, or its files
+        // put back (specialists §3.4).
+        let recovered = crate::commit::recover(&ctx).map(|_| ());
+        self.note(recovered);
         self.recover(&ctx);
         self.write_state(&ctx)?;
         Ok(guard)
@@ -1330,6 +1345,10 @@ impl Engine {
         self.version_read = None;
         self.reconcile(&ctx);
         let mut view = caster_state::tick_view(&ctx)?;
+        // The engine commits the steps that ended handed over, then reads the project again (specialists §3.4).
+        if self.flush(&ctx, &view) {
+            view = caster_state::tick_view(&ctx)?;
+        }
         if self.limited_until.is_some_and(|u| u <= ctx.now()) {
             self.limited_until = None;
         }
@@ -1357,7 +1376,7 @@ impl Engine {
         } else {
             self.cleanups(&ctx, &p, &view, &steps)
         };
-        let plan = plan(
+        let mut plan = plan(
             &view,
             &steps,
             &p.config,
@@ -1366,6 +1385,7 @@ impl Engine {
             &cleanups,
             self.started_at,
         );
+        self.plan_debt(&ctx, &p, &view, &steps, &mut plan);
         self.word = plan.state;
         self.reason = plan.reason;
         for s in plan.starts {
@@ -2314,25 +2334,27 @@ impl Engine {
         let slice = s.slice.clone().unwrap_or_default();
         let night = s.slice.is_none();
         let mut rec = self.record_for(ctx, StepKind::Proof, s);
-        if let Some(due) = view.proof.due.get(&slice).filter(|_| !night) {
+        // A debt job measures the integration head itself, read with no slice (specialists §6.2), and so does the night
+        // job (specialists §8).
+        let debt = crate::proof::debt_of(&slice).map(|sp| (sp.to_string(), caster_state::proof::head_view(ctx)));
+        let pair = match (&debt, view.proof.due.get(&slice)) {
+            _ if night => Some((view.proof.integration.clone(), view.proof.integration.clone())),
+            (Some((_, hv)), _) => Some((hv.integration.clone(), hv.integration.clone())),
+            (None, due) => due.map(|d| (d.lane_head.clone(), view.proof.integration.clone())),
+        };
+        if let Some((lane_head, integration)) = pair {
             let mut pair = StepProof::default();
-            pair.lane_head = due.lane_head.clone();
-            pair.integration = view.proof.integration.clone();
-            rec.proof = Some(pair);
-        } else if night {
-            // The night job measures the integration head itself (specialists §8).
-            let mut pair = StepProof::default();
-            pair.lane_head = view.proof.integration.clone();
-            pair.integration = view.proof.integration.clone();
+            pair.lane_head = lane_head;
+            pair.integration = integration;
             rec.proof = Some(pair);
         }
         self.begin(&rec, false);
         let step = rec.step.clone();
         let mut conflicts = Vec::new();
-        let started = if night {
-            crate::proof::start_night(ctx, p, &view.proof, &self.ops, &step)
-        } else {
-            crate::proof::start(ctx, p, &view.proof, &self.ops, &step, &slice, &mut conflicts)
+        let started = match &debt {
+            _ if night => crate::proof::start_night(ctx, p, &view.proof, &self.ops, &step),
+            Some((sp, hv)) => crate::proof::start_debt(ctx, p, hv, &self.ops, &step, sp),
+            None => crate::proof::start(ctx, p, &view.proof, &self.ops, &step, &slice, &mut conflicts),
         };
         let started = match started {
             Ok(started) => started,
@@ -2384,6 +2406,12 @@ impl Engine {
             .job
             .as_ref()
             .and_then(|j| jobs::load_spec(Path::new(&j.dir), &j.digest).ok());
+        if let Some(spec) = spec
+            .as_ref()
+            .filter(|s| s.proof.as_ref().is_some_and(|j| !j.measures.is_empty()))
+        {
+            return self.debt_ended(rec, spec, end, now, total);
+        }
         let made = match &spec {
             Some(spec) if end.results.len() == total => crate::proof::records(rec, spec, &end.results),
             Some(_) => Err(end
@@ -2427,6 +2455,195 @@ impl Engine {
         self.end(rec);
         if let Some(spec) = &spec {
             crate::proof::after_proof(&self.ops, rec, spec, &end.results);
+        }
+    }
+
+    /// A debt job that ended (specialists §6.2, [`crate::commit`]): what it measured goes to the tick's batch as the
+    /// commit of `debt.toml`, and the step ends when the batch commits it; a measurement without a result for every
+    /// run, without its fingerprint or without one value fails the step, so its attempts count.
+    fn debt_ended(
+        &mut self,
+        rec: &mut StepRecord,
+        spec: &jobs::JobSpec,
+        end: JobEnd,
+        now: DateTime<Utc>,
+        total: usize,
+    ) {
+        let measures = spec.proof.as_ref().map(|j| j.measures.clone()).unwrap_or_default();
+        let measured = if end.results.len() == total {
+            crate::proof::measured_debt(rec, spec, &end.results)
+        } else {
+            Err(end
+                .error
+                .clone()
+                .unwrap_or_else(|| "the debt job ended without a result for every run".into()))
+        };
+        let made = measured.and_then(|(debt, lines)| {
+            crate::commit::debt_commit(&measures, &debt)
+                .map(|commit| (debt, lines, commit))
+                .map_err(|e| crate::commit::refusal(&e))
+        });
+        match made {
+            Ok((debt, lines, commit)) => {
+                rec.result = clip(&lines.join("\n"));
+                self.persist(rec);
+                self.batch.insert(
+                    rec.step.clone(),
+                    crate::commit::Pending {
+                        rec: rec.clone(),
+                        commit,
+                        specialist: measures,
+                        debt,
+                        lines,
+                    },
+                );
+            }
+            Err(why) => {
+                rec.ended_at = Some(now);
+                rec.state = StepState::Failed;
+                rec.error = Some(why);
+                self.end(rec);
+            }
+        }
+    }
+
+    /// Commits the tick's batch (specialists §3.4, [`crate::commit`]): each engine commit a step handed over, in step
+    /// order, its step then done with its lines and the commit, or failed with the refusal (its attempts count, and
+    /// a debt is measured again); a committed debt with entries raises the owner's card. A commit refused because a
+    /// merge is staged or the integration worktree holds a change (`DIRTY_TREE`) waits in the batch for the next
+    /// tick, its step running and saying why. While the owner's hold is active nothing is committed and the batch
+    /// waits. Returns whether a commit landed.
+    fn flush(&mut self, ctx: &Ctx, view: &TickView) -> bool {
+        if self.batch.is_empty() || view.hold.active {
+            return false;
+        }
+        let mut landed = false;
+        for (step, pending) in std::mem::take(&mut self.batch) {
+            let mut rec = pending.rec.clone();
+            rec.ended_at = Some(ctx.now());
+            if let Err(why) = crate::commit::still_due(ctx, &pending.specialist, &pending.debt) {
+                rec.state = StepState::Failed;
+                rec.error = Some(format!("the debt was not committed: {why}"));
+                self.end(&rec);
+                continue;
+            }
+            match crate::commit::land(ctx, &pending.commit) {
+                Ok(sha) => {
+                    landed = true;
+                    let path = pending.commit.files.first().map_or("", |(p, _)| p.as_str());
+                    let mut lines = vec![format!("committed {path} at {}", sha.get(..7).unwrap_or_default())];
+                    lines.extend(pending.lines);
+                    rec.state = StepState::Done;
+                    rec.result = clip(&lines.join("\n"));
+                    rec.error = None;
+                    self.end(&rec);
+                    crate::commit::ask_backfill(&self.registry, ctx, &pending.specialist, &sha, &pending.debt);
+                }
+                Err(e) if e.code == ErrorCode::DirtyTree => {
+                    let mut waiting = pending.rec.clone();
+                    let mut lines = pending.lines.clone();
+                    lines.push(format!("waits to commit: {}", crate::commit::refusal(&e)));
+                    waiting.result = clip(&lines.join(
+                        "
+",
+                    ));
+                    self.persist(&waiting);
+                    self.batch.insert(step, pending);
+                }
+                Err(e) => {
+                    rec.state = StepState::Failed;
+                    rec.error = Some(format!("the engine commit was refused: {}", crate::commit::refusal(&e)));
+                    self.end(&rec);
+                }
+            }
+        }
+        landed
+    }
+
+    /// The debt job a tick starts (specialists §6.2, [`crate::commit::debts_due`]): for the first specialist whose
+    /// debt is due, while no proof job runs, the owner's hold is not active, no merge is staged, the integration
+    /// worktree is clean and no lease its regression items take is held; it goes before any slice's proof this tick
+    /// starts (the slices' regression runs need it). After `max_attempts` failures in a row it is left to the owner.
+    /// Each wait is named in the plan's reason.
+    fn plan_debt(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView, steps: &[StepRecord], plan: &mut Plan) {
+        if view.hold.active {
+            return;
+        }
+        let proof_running = steps.iter().any(|s| {
+            s.kind == StepKind::Proof
+                && matches!(
+                    s.state,
+                    StepState::Queued | StepState::Running | StepState::WaitingOwner | StepState::Limited
+                )
+        });
+        if proof_running {
+            return;
+        }
+        let branch = format!("refs/heads/{}", p.config.git.integration_branch);
+        let Ok(head) = mech::git_ok(ctx, &p.main_root, &["rev-parse", "--verify", &branch]) else {
+            return;
+        };
+        if self.debt_quiet.as_deref() == Some(head.as_str()) {
+            return;
+        }
+        // `next`'s proof view reads the exams only while a slice may need a proof: the debt needs none.
+        let hv = caster_state::proof::head_view(ctx);
+        let due = crate::commit::debts_due(ctx, p, &hv);
+        if due.is_empty() {
+            self.debt_quiet = Some(head);
+            return;
+        }
+        let mut notes: Vec<String> = Vec::new();
+        for id in due {
+            let slice = crate::proof::debt_slice(&id);
+            let t = tries(steps, StepKind::Proof, false, Some(&slice), DEBT_WHY, self.started_at);
+            if t.failed_in_row >= self.opts.max_attempts.max(1) {
+                notes.push(left_note("the debt job", Some(&slice), &t));
+                continue;
+            }
+            if let Some(why) = crate::commit::blocked(ctx, p) {
+                notes.push(format!("the debt of {id} waits: {why}"));
+                break;
+            }
+            let takes: BTreeSet<&str> = hv
+                .exams
+                .get(&id)
+                .map(|e| {
+                    caster_state::proof::regression_runs(e, &id)
+                        .runs
+                        .iter()
+                        .filter_map(|r| e.items.get(&r.item).and_then(|i| i.lease))
+                        .filter_map(caster_state::lease_token)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(t) = takes
+                .iter()
+                .find(|t| view.leases.held.get(**t).is_some_and(|h| !h.is_empty()))
+            {
+                notes.push(format!("the debt of {id} waits for `{t}`, which is held"));
+                continue;
+            }
+            let mut action = own_action(DEBT_WHY);
+            action.id = Some(slice.clone());
+            plan.starts.retain(|s| s.kind != StepKind::Proof);
+            plan.starts.push(Start {
+                kind: StepKind::Proof,
+                launch: false,
+                slice: Some(slice),
+                attempt: t.all + 1,
+                action,
+                request: None,
+            });
+            break;
+        }
+        if !notes.is_empty() {
+            let notes = notes.join("; ");
+            plan.reason = if plan.reason.is_empty() {
+                notes
+            } else {
+                format!("{}; {notes}", plan.reason)
+            };
         }
     }
 

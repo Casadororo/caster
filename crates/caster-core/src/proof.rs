@@ -880,6 +880,53 @@ pub fn select_nightly(exams: &BTreeMap<String, Exam>) -> Selection {
     }
 }
 
+/// The runs a specialist's first exam over existing work measures (docs/design/specialists.md §6.2), for its debt:
+/// each item `[regression] items` lists that is not quiet, with its first scene and each `[regression] args` scene it
+/// accepts (`Reason::Affected`, as a slice touching its `affected_by` runs it), then the items those judges read
+/// through `from`, down each chain (`Reason::Feeds`). An item the list names that the exam does not define is left
+/// out: there is nothing to run.
+pub fn regression_runs(exam: &Exam, specialist: &str) -> Selection {
+    let mut runs = Runs::new();
+    let regression = exam.regression.args.get(SCENE).map_or(&[][..], Vec::as_slice);
+    for name in &exam.regression.items {
+        let Some(item) = exam.items.get(name).filter(|_| !is_quiet(exam, name)) else {
+            continue;
+        };
+        runs.add(specialist, name, first_scene(item), Reason::Affected);
+        if takes_scene(item) {
+            for scene in regression.iter().filter(|s| item.scenes.contains(s)) {
+                runs.add(specialist, name, scene_arg(scene), Reason::Affected);
+            }
+        }
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut todo: Vec<String> = runs.0.keys().map(|(i, _)| i.clone()).collect();
+    while let Some(judge) = todo.pop() {
+        if !seen.insert(judge.clone()) {
+            continue;
+        }
+        let from = exam.items.get(&judge).map(|i| i.from.trim()).unwrap_or_default();
+        let Some(source) = exam.items.get(from).filter(|_| !is_quiet(exam, from)) else {
+            continue;
+        };
+        runs.add(specialist, from, first_scene(source), Reason::Feeds(judge.clone()));
+        todo.push(from.to_string());
+    }
+    Selection {
+        runs: runs
+            .0
+            .into_iter()
+            .map(|((item, args), (specialist, reasons))| SelectedRun {
+                item,
+                specialist,
+                args,
+                reasons: reasons.into_iter().collect(),
+            })
+            .collect(),
+        refused: Vec::new(),
+    }
+}
+
 /// A run's identity: its item and its arguments.
 type RunKey = (String, BTreeMap<String, String>);
 
@@ -1065,8 +1112,8 @@ pub fn shortfall(selection: &Selection, r: &Receipt) -> Vec<String> {
 
 /// The paths and globs an item's measurement depends on at the integration head, under `cfg` and `exams`: its
 /// `affected_by` (undeclared: its specialist's `owns` and the Head's, any path for an exam of no configured
-/// specialist, as [`select`] reads it), its own exam file, its `instrument`, `uses`, `inputs` and `threshold_from`
-/// file, and `caster.toml`. `None` when no exam at the integration head defines it.
+/// specialist, as [`select`] reads it), its own exam file and debt (`debt.toml`, §6.2), its `instrument`, `uses`,
+/// `inputs` and `threshold_from` file, and `caster.toml`. `None` when no exam at the integration head defines it.
 fn depends(cfg: &ProjectConfig, exams: &BTreeMap<String, Exam>, name: &str) -> Option<Vec<String>> {
     let (specialist, _) = name.split_once('.')?;
     let item = exams.get(specialist)?.items.get(name)?;
@@ -1092,6 +1139,8 @@ fn depends(cfg: &ProjectConfig, exams: &BTreeMap<String, Exam>, name: &str) -> O
         }
     }
     out.push(format!("specialists/{specialist}/proof/exam.toml"));
+    // A regression run that failed within the debt passed as debt (§6.2): a debt shrunk since no longer covers it.
+    out.push(format!("specialists/{specialist}/proof/debt.toml"));
     out.push(item.instrument.clone());
     out.extend(item.uses.iter().cloned());
     out.extend(item.inputs.iter().cloned());
@@ -1333,6 +1382,49 @@ pub fn meets(item: &ExamItem, value: f64, from_file: Option<f64>) -> Result<(boo
 pub fn threshold_words(item: &ExamItem, from_file: Option<f64>) -> Result<String, String> {
     let (metric, b) = bound(item, from_file)?;
     Ok(format!("{metric} {}", b.words()))
+}
+
+/// Whether a failing value `now` is no worse than the value `was` a debt over existing work records for the same run
+/// (docs/design/specialists.md §6.2), under the bound [`meets`] judges by: for a band, no farther outside it; for a
+/// bound with a direction, not farther in the failing direction. A value that is not finite, or a bound that does not
+/// read, is worse. `from_file` is [`meets`]'s.
+pub fn no_worse(item: &ExamItem, now: f64, was: f64, from_file: Option<f64>) -> bool {
+    if !now.is_finite() || !was.is_finite() {
+        return false;
+    }
+    match bound(item, from_file) {
+        Ok((_, Bound::Within(min, max))) => {
+            let off = |x: f64| (min - x).max(x - max).max(0.0);
+            off(now) <= off(was)
+        }
+        Ok((_, Bound::AtMost(_))) => now <= was,
+        Ok((_, Bound::AtLeast(_))) => now >= was,
+        Err(_) => false,
+    }
+}
+
+/// Whether run `i` of `selection` is a regression run (docs/design/specialists.md §6.2), which a debt over existing
+/// work may excuse: selected only because the diff touches its item's `affected_by` (`Reason::Affected`), or to feed
+/// judges every selected run of which is a regression run itself (`Reason::Feeds`). A run a class, a plan entry or a
+/// brief line selects, a run feeding such a judge, and a run with no reason are absolute.
+pub fn is_regression(selection: &Selection, i: usize) -> bool {
+    fn go(sel: &Selection, i: usize, depth: usize) -> bool {
+        let Some(run) = sel.runs.get(i) else {
+            return false;
+        };
+        if run.reasons.is_empty() || depth > sel.runs.len() {
+            return false;
+        }
+        run.reasons.iter().all(|why| match why {
+            Reason::Affected => true,
+            Reason::Feeds(judge) => {
+                let judges: Vec<usize> = (0..sel.runs.len()).filter(|j| &sel.runs[*j].item == judge).collect();
+                !judges.is_empty() && judges.into_iter().all(|j| go(sel, j, depth + 1))
+            }
+            _ => false,
+        })
+    }
+    go(selection, i, 0)
 }
 
 /// The bound of an item's one metric ([`bound`]).
@@ -2377,6 +2469,77 @@ args       = "--out {out}"
         // Refused lines alone still make a proof step: the brief asked for a check.
         let s = select(&cfg(), &exams(), &paths, "", &[], &lines[2..3]);
         assert!(s.runs.is_empty() && !s.is_empty());
+    }
+
+    /// A regression run (§6.2) is one only `affected_by` selected, or one feeding judges that all are; a class, plan
+    /// or brief run, a run feeding such a judge or no selected judge, and a run with no reason are absolute.
+    #[test]
+    fn selection_regression_runs_are_affected_or_feed_only_regression_judges() {
+        let run = |item: &str, reasons: Vec<Reason>| SelectedRun {
+            item: item.into(),
+            specialist: "alpha".into(),
+            args: BTreeMap::new(),
+            reasons,
+        };
+        let feeds = |judge: &str| Reason::Feeds(judge.into());
+        let s = Selection {
+            runs: vec![
+                run("alpha.capture", vec![Reason::Affected, feeds("alpha.measure")]),
+                run("alpha.measure", vec![Reason::Affected]),
+                run("alpha.shot", vec![feeds("alpha.grade")]),
+                run("alpha.grade", vec![Reason::Class("core".into()), Reason::Affected]),
+                run("alpha.planned", vec![Reason::Planned("core".into())]),
+                run("alpha.asked", vec![Reason::Affected, Reason::Brief]),
+                run("alpha.orphan", vec![feeds("alpha.gone")]),
+                run("alpha.none", vec![]),
+            ],
+            refused: Vec::new(),
+        };
+        let got: Vec<bool> = (0..s.runs.len()).map(|i| is_regression(&s, i)).collect();
+        assert_eq!(got, [true, true, false, false, false, false, false, false]);
+        assert!(!is_regression(&s, s.runs.len()));
+    }
+
+    /// A failing value is no worse than the debt's (§6.2) by the bound `meets` judges by: the direction, the distance
+    /// outside a band, the `threshold_from` bound; one that cannot be judged is worse.
+    #[test]
+    fn debt_value_no_worse_follows_the_bound_meets_judges_by() {
+        let with = |t: ExamThreshold, from: bool| {
+            let mut i = ExamItem::default();
+            i.threshold.insert("de".into(), t);
+            if from {
+                let mut f = caster_contracts::proof::ThresholdFrom::default();
+                f.path = "handoff/limits.toml".into();
+                f.key = "palette.de".into();
+                i.threshold_from = Some(f);
+            }
+            i
+        };
+        let mut lower = ExamThreshold::default();
+        lower.value = Some(2.0);
+        lower.direction = Some(ThresholdDirection::LowerIsTighter);
+        assert!(no_worse(&with(lower.clone(), false), 3.0, 3.0, None));
+        assert!(no_worse(&with(lower.clone(), false), 2.5, 3.0, None));
+        assert!(!no_worse(&with(lower.clone(), false), 3.5, 3.0, None));
+        assert!(no_worse(&with(lower.clone(), true), 2.5, 3.0, Some(1.0)));
+        assert!(
+            !no_worse(&with(lower, true), 2.5, 3.0, None),
+            "no threshold_from number"
+        );
+        let mut higher = ExamThreshold::default();
+        higher.value = Some(0.5);
+        higher.direction = Some(ThresholdDirection::HigherIsTighter);
+        assert!(no_worse(&with(higher.clone(), false), 0.4, 0.3, None));
+        assert!(!no_worse(&with(higher, false), 0.2, 0.3, None));
+        let mut band = ExamThreshold::default();
+        band.min = Some(1.0);
+        band.max = Some(3.0);
+        let band = with(band, false);
+        assert!(no_worse(&band, 3.5, 4.0, None));
+        assert!(no_worse(&band, 0.5, 4.0, None), "half below beats one above");
+        assert!(!no_worse(&band, 4.5, 4.0, None));
+        assert!(!no_worse(&band, f64::NAN, 4.0, None));
+        assert!(!no_worse(&ExamItem::default(), 1.0, 1.0, None), "no threshold");
     }
 
     #[test]

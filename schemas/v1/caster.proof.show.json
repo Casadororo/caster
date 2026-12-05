@@ -160,7 +160,7 @@
       "description": "How a run ended (§7.1): only `pass` passes; a timeout, crash, missing result or unarmed item is a failure.",
       "oneOf": [
         {
-          "description": "Its value met the integration head's threshold.",
+          "description": "Its value met the integration head's threshold; or, for a run selected only because the diff touches the\nitem's `affected_by` (no class, plan class or brief line), it failed within the debt its specialist's\n`debt.toml` records at the integration head (docs/design/specialists.md §6.2), which its `debt` names.",
           "type": "string",
           "const": "pass"
         },

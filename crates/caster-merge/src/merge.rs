@@ -40,6 +40,11 @@
 //! rebaselines the owner's accept of that lane head and receipt (`REBASELINE_PENDING`, specialists §6.5, recorded at
 //! the lane head, the commit `caster baseline accept` binds to). Stage, plan and finish judge the same pair; no Allow
 //! lifts any of them.
+//!
+//! The engine's own commits (docs/design/specialists.md §3.4, §7.5: a first exam's `debt.toml` for now) share this
+//! commit path and this lock ([`engine_commit`]): the lock names the engine's commit instead of a slice
+//! ([`MergeLock::engine`]) while it runs, so no stage starts meanwhile and none may be staged when it starts; the gate
+//! runs on its staged tree as on a merge, and the commit goes through the same hooks, recorded `engine.committed`.
 
 use crate::lane::{Lanes, charter_refused, protected_touched};
 use crate::proof::{BadExam, Carried, Proven, guarding_exams, invalid_exams, judge, proof_refusal};
@@ -50,12 +55,14 @@ use caster_contracts::config::ProjectConfig;
 use caster_contracts::flow::{GateMode, GateResult, MergeAbort, MergePlan, MergePlanRow, MergeResult, MergeStage};
 use caster_contracts::ids::SliceId;
 use caster_contracts::input::{MergeAbortInput, MergeFinishInput, MergePlanInput, MergeStageInput};
-use caster_contracts::ledger::{Event, MergeRefused, MergedEvent};
+use caster_contracts::ledger::{
+    EngineCommitKind, EngineCommitted, Event, LedgerLine, MergeRefused, MergedEvent, Source,
+};
 use caster_contracts::owner::StatusEntry;
 use caster_contracts::review::Review;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{CharterScope, foreign_handoffs, protected_paths};
-use caster_core::conventions::{CommitKind, PRIMARY_EXECUTOR};
+use caster_core::conventions::{CommitKind, PRIMARY_EXECUTOR, TRAILER_STAGE};
 use caster_core::owner::{allowed_protected, charter_opened};
 use caster_formats::{brief, review, secrets, status};
 use caster_io::fsx::atomic_write;
@@ -101,6 +108,30 @@ pub struct MergeLock {
     /// Every commit applied and `merge.regen` clean: ready to finish.
     pub complete: bool,
     pub staged_at: DateTime<Utc>,
+    /// The engine's own commit holds the lock ([`engine_commit`]): no slice is staged, `id` is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<EngineLock>,
+}
+
+/// What an engine commit that holds the merge lock writes ([`MergeLock::engine`]): enough for the next engine to
+/// finish its record or put its files back after a crash ([`engine_commit_recover`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EngineLock {
+    pub kind: EngineCommitKind,
+    /// The `ts` of the owner act it carries out; empty for debt.
+    pub act: String,
+    /// The repository paths it writes.
+    pub paths: Vec<String>,
+}
+
+/// Who holds the merge lock, in words: the merge of a slice, or the engine's own commit.
+fn held_by(l: &MergeLock) -> String {
+    match &l.engine {
+        Some(e) => format!("the engine's commit of {}", kind_word(e.kind)),
+        None => format!("the merge of {}", l.id),
+    }
 }
 
 /// `<ops>/merge.lock.json`.
@@ -162,6 +193,17 @@ fn sha7(sha: &str) -> String {
 }
 
 fn staged_elsewhere(other: &MergeLock) -> CasterError {
+    if other.engine.is_some() {
+        return CasterError::new(
+            ErrorCode::DirtyTree,
+            format!(
+                "{} holds the merge lock in {}; try again once it ends (the engine's next start finishes or undoes \
+                 one an engine left)",
+                held_by(other),
+                other.dir
+            ),
+        );
+    }
     CasterError::new(
         ErrorCode::DirtyTree,
         format!(
@@ -567,7 +609,10 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
             continue;
         };
         match &staged {
-            Some(l) if l.id == id.raw => row.blockers.push(format!("staged; run caster merge finish {}", id.raw)),
+            Some(l) if l.engine.is_none() && l.id == id.raw => {
+                row.blockers.push(format!("staged; run caster merge finish {}", id.raw))
+            }
+            Some(l) if l.engine.is_some() => row.blockers.push(format!("{} holds the merge lock", held_by(l))),
             Some(l) => row.blockers.push(format!("the merge of {} is staged", l.id)),
             None => {}
         }
@@ -1107,7 +1152,13 @@ pub fn finish(ctx: &Ctx, input: MergeFinishInput) -> Result<MergeResult, CasterE
     repo.require_on_integration()?;
     repo.refuse_replace_refs("merge finish")?;
     let lock = match read_lock(repo.ops_dir())? {
-        Some(l) if l.id == id.raw => l,
+        Some(l) if l.engine.is_none() && l.id == id.raw => l,
+        Some(l) if l.engine.is_some() => {
+            return Err(CasterError::new(
+                ErrorCode::NotFound,
+                format!("{} is not staged; {} holds the merge lock", id.raw, held_by(&l)),
+            ));
+        }
         Some(l) => {
             return Err(CasterError::new(
                 ErrorCode::NotFound,
@@ -1336,6 +1387,14 @@ pub fn abort(ctx: &Ctx, input: MergeAbortInput) -> Result<MergeAbort, CasterErro
     out.id = id.raw.clone();
     match read_lock(repo.ops_dir())? {
         None => return Ok(out),
+        Some(l) if l.engine.is_some() => {
+            return Err(usage(format!(
+                "{} holds the merge lock, not a merge of {}; it ends by itself, and the engine's next start finishes \
+                 or undoes one an engine left",
+                held_by(&l),
+                id.raw
+            )));
+        }
         Some(l) if l.id != id.raw => {
             return Err(usage(format!(
                 "the staged merge is {}'s, not {}'s; run caster merge abort {}",
@@ -1353,4 +1412,328 @@ pub fn abort(ctx: &Ctx, input: MergeAbortInput) -> Result<MergeAbort, CasterErro
     remove_lock(&held, repo.ops_dir())?;
     out.restored = repo.git.dirty()? == 0;
     Ok(out)
+}
+
+// ───────────────────────────── engine commits (docs/design/specialists.md §3.4, §7.5)
+
+/// The `Caster-Stage` trailer of an engine commit.
+pub const ENGINE_STAGE: &str = "engine";
+
+/// One commit the engine makes on the integration branch from its own process (docs/design/specialists.md §3.4): its
+/// kind, the owner act it carries out (the act's `ts`; empty for debt, which follows a first exam's merge), its
+/// subject line and the files it writes, each a repository path and its bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EngineCommit {
+    pub kind: EngineCommitKind,
+    pub act: String,
+    pub subject: String,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// The kind as the ledger writes it.
+fn kind_word(k: EngineCommitKind) -> &'static str {
+    match k {
+        EngineCommitKind::Notes => "notes",
+        EngineCommitKind::KnownBad => "known_bad",
+        EngineCommitKind::Golden => "golden",
+        EngineCommitKind::Debt => "debt",
+        _ => "other",
+    }
+}
+
+/// Whether an engine commit of `kind` may write the repository path `path` under `cfg`, the integration head's
+/// config: a specialist's `proof/debt.toml` for debt, spelled exactly (`<id>` as `caster.toml` writes it). Every
+/// other kind writes nothing yet: each later change opens its own paths.
+pub fn engine_path_ok(cfg: &ProjectConfig, kind: EngineCommitKind, path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    match (kind, parts.as_slice()) {
+        (EngineCommitKind::Debt, ["specialists", id, "proof", "debt.toml"]) => cfg.specialists.contains_key(*id),
+        _ => false,
+    }
+}
+
+/// Makes an engine commit `c` in the integration worktree, through the commit path of `merge finish` (docs/design/
+/// specialists.md §3.4, §7.5): under the merge lock ([`MergeLock::engine`]), refused while a merge is staged or the
+/// worktree holds any change, its files checked against [`engine_path_ok`] under the integration head's config, the
+/// gate run on the staged tree with `verify` from the integration head, then the commit through the main root's hooks
+/// with `Caster-Stage: engine`, and `engine.committed {sha, commit_kind, act}` recorded by the engine. Returns the
+/// commit's SHA. On any refusal after the lock is taken, the files are put back as the integration head holds them
+/// and the lock is released. Not an op: no CLI or MCP tool reaches it, and an engine step's session is refused.
+/// A lock an earlier engine left is resolved first ([`engine_commit_recover`]).
+pub fn engine_commit(ctx: &Ctx, c: &EngineCommit) -> Result<String, CasterError> {
+    caster_op::refuse_engine_step(&ctx.env, "an engine commit")?;
+    let repo = Repo::open(ctx)?;
+    repo.require_on_integration()?;
+    repo.refuse_replace_refs("an engine commit")?;
+    recover_engine_lock(&repo)?;
+    if c.files.is_empty() {
+        return Err(usage("an engine commit writes at least one file"));
+    }
+    if matches!(c.kind, EngineCommitKind::Other) {
+        return Err(usage("an engine commit names a kind engine.committed knows"));
+    }
+    let head = repo.git.head()?;
+    let trusted = repo.trusted_at(&head)?;
+    let mut paths: Vec<String> = Vec::new();
+    for (p, _) in &c.files {
+        if !engine_path_ok(&trusted, c.kind, p) || paths.contains(p) {
+            return Err(CasterError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "an engine commit of {} does not write {}",
+                    kind_word(c.kind),
+                    one_line(p, 120)
+                ),
+            ));
+        }
+        paths.push(p.clone());
+    }
+    let subject = one_line(&c.subject, 200);
+    if subject.trim().is_empty() {
+        return Err(usage("an engine commit needs a subject"));
+    }
+    secrets::guard(&subject)?;
+    let verify = verify_command(&trusted.gate.verify);
+    if verify.trim().is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::ConfigInvalid,
+            format!("[gate] verify is not set in {}:caster.toml", sha7(&head)),
+        ));
+    }
+    let lock = MergeLock {
+        dir: repo.dir.display().to_string(),
+        base: head.clone(),
+        staged_at: ctx.now(),
+        engine: Some(EngineLock {
+            kind: c.kind,
+            act: c.act.clone(),
+            paths: paths.clone(),
+        }),
+        ..MergeLock::default()
+    };
+    {
+        let held = opsfs::lock(repo.ops_dir())?;
+        if let Some(other) = read_lock(repo.ops_dir())? {
+            return Err(staged_elsewhere(&other));
+        }
+        // Clean, checked where a merge's stage checks for the lock: no stage can begin between the two.
+        let dirty = repo.git.dirty()?;
+        if dirty > 0 {
+            return Err(CasterError::new(
+                ErrorCode::DirtyTree,
+                format!(
+                    "the integration worktree {} has {dirty} changed path{}; the engine commits only on a clean one",
+                    repo.dir.display(),
+                    if dirty == 1 { "" } else { "s" }
+                ),
+            ));
+        }
+        write_lock(&held, repo.ops_dir(), &lock)?;
+    }
+    match commit_files(ctx, &repo, c, &paths, &subject, &trusted, &verify) {
+        Ok(sha) => {
+            let held = opsfs::lock(repo.ops_dir())?;
+            record_engine_commit(&repo, &held, &sha, c.kind, &c.act)?;
+            remove_lock(&held, repo.ops_dir())?;
+            Ok(sha)
+        }
+        Err(e) => {
+            let back = put_back(&repo, &head, &paths);
+            let held = opsfs::lock(repo.ops_dir())?;
+            remove_lock(&held, repo.ops_dir())?;
+            match back {
+                Ok(()) => Err(e),
+                Err(b) => Err(CasterError::new(
+                    e.code,
+                    format!("{}; and its files could not be put back: {}", e.message, b.message),
+                )),
+            }
+        }
+    }
+}
+
+/// Writes `c`'s files, stages exactly them, runs the gate on the staged tree and commits through the hooks.
+fn commit_files(
+    ctx: &Ctx,
+    repo: &Repo,
+    c: &EngineCommit,
+    paths: &[String],
+    subject: &str,
+    trusted: &ProjectConfig,
+    verify: &str,
+) -> Result<String, CasterError> {
+    for (rel, bytes) in &c.files {
+        let path = no_link(repo, rel)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                CasterError::new(
+                    ErrorCode::Io,
+                    format!("cannot create {}: {}", parent.display(), e.kind()),
+                )
+            })?;
+        }
+        atomic_write(&path, bytes)?;
+    }
+    let mut add: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
+    add.extend(paths.iter().map(String::as_str));
+    repo.git_text(&add)?;
+    let mut staged = repo.git.staged_paths()?;
+    staged.sort();
+    let mut want = paths.to_vec();
+    want.sort();
+    if staged.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::NotFound,
+            "the engine commit changes nothing: the integration head already holds its files",
+        ));
+    }
+    if staged.iter().any(|s| !want.contains(s)) {
+        return Err(CasterError::new(
+            ErrorCode::DirtyTree,
+            format!(
+                "other changes were staged in the integration worktree ({}); nothing was committed",
+                one_line(&staged.join(", "), 160)
+            ),
+        ));
+    }
+    let gate = ctx
+        .providers
+        .gate
+        .run(ctx, &repo.dir, GateMode::Full, verify)
+        .map_err(|mut e| {
+            if e.code == ErrorCode::GateFailed {
+                e.message = format!("on the engine's commit of {}: {}", kind_word(c.kind), e.message);
+            }
+            e
+        })?;
+    if gate.result != GateResult::Pass {
+        return Err(CasterError::new(
+            ErrorCode::GateFailed,
+            format!("the gate failed on the engine's commit of {}", kind_word(c.kind)),
+        )
+        .with_run("caster gate run --explain"));
+    }
+    let hooks = repo.main_root().join(trusted.git.hooks_path.trim());
+    let trailers = vec![(TRAILER_STAGE.to_string(), ENGINE_STAGE.to_string())];
+    repo.git.commit(subject, "", &trailers, &hooks)
+}
+
+/// The integration worktree's file `rel`, refused (`POLICY_DENIED`) when a link (a symbolic link, a junction, any
+/// reparse point) stands on the way to it or is it, so an engine commit never writes outside the worktree through one
+/// a commit brought; or when it is there and is no regular file.
+fn no_link(repo: &Repo, rel: &str) -> Result<PathBuf, CasterError> {
+    let path = repo.dir.join(rel);
+    let refused = |why: &str| {
+        CasterError::new(
+            ErrorCode::PolicyDenied,
+            format!("an engine commit does not write {}: {why}", one_line(rel, 120)),
+        )
+    };
+    if let Some(link) = caster_io::fsx::link_below(&repo.dir, &path) {
+        return Err(refused(&format!("{} is a link", link.display())));
+    }
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if !m.is_file() => Err(refused("it is there and is no regular file")),
+        _ => Ok(path),
+    }
+}
+
+/// Puts `paths` back as commit `head` holds them, in the index and the worktree (a file it does not hold is removed).
+fn put_back(repo: &Repo, head: &str, paths: &[String]) -> Result<(), CasterError> {
+    let mut reset: Vec<&str> = vec!["--literal-pathspecs", "reset", "-q", head, "--"];
+    reset.extend(paths.iter().map(String::as_str));
+    repo.git_text(&reset)?;
+    for rel in paths {
+        // A link on the way was never written through: there is nothing to put back there.
+        let Ok(path) = no_link(repo, rel) else {
+            continue;
+        };
+        match repo.git.show_bytes(head, rel)? {
+            Some(bytes) => atomic_write(&path, &bytes)?,
+            None => match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(CasterError::new(
+                        ErrorCode::Io,
+                        format!("cannot remove {}: {}", path.display(), e.kind()),
+                    ));
+                }
+            },
+        }
+    }
+    Ok(())
+}
+
+/// Appends `engine.committed {sha, commit_kind, act}` as the engine's line, under the held ops-dir lock.
+fn record_engine_commit(
+    repo: &Repo,
+    held: &OpsLock,
+    sha: &str,
+    kind: EngineCommitKind,
+    act: &str,
+) -> Result<(), CasterError> {
+    let mut ev = EngineCommitted::default();
+    ev.sha = sha.to_string();
+    ev.commit_kind = kind;
+    ev.act = act.to_string();
+    let line = LedgerLine::new(repo.ctx.now(), Source::engine(), Event::EngineCommitted(ev));
+    repo.ledger()?.append_line_held(held, &line)
+}
+
+/// Resolves a merge lock an earlier engine's commit left (it ended between taking the lock and releasing it): when
+/// the first commit after the lock's base on the integration branch's first-parent line is one with `Caster-Stage:
+/// engine` whose parent is the base, the commit landed and only its record may be missing, so `engine.committed` is
+/// recorded for it (once); otherwise its files are put back as HEAD holds them. Then the lock is released. Returns
+/// whether there was one. A merge lock of a slice is left as it is. Called by the engine at its start and before each
+/// of its commits.
+pub fn engine_commit_recover(ctx: &Ctx) -> Result<bool, CasterError> {
+    let repo = Repo::open(ctx)?;
+    recover_engine_lock(&repo)
+}
+
+fn recover_engine_lock(repo: &Repo) -> Result<bool, CasterError> {
+    let Some(lock) = read_lock(repo.ops_dir())? else {
+        return Ok(false);
+    };
+    let Some(e) = lock.engine.clone() else {
+        return Ok(false);
+    };
+    repo.require_on_integration()?;
+    let head = repo.git.head()?;
+    let base = lock.base.trim();
+    // The commit right after the base on the first-parent line, when the base is an ancestor of HEAD.
+    let next = if base.is_empty() || head.eq_ignore_ascii_case(base) {
+        None
+    } else {
+        repo.git_text(&["rev-list", "--first-parent", "--reverse", &format!("{base}..{head}")])
+            .ok()
+            .and_then(|out| out.lines().next().map(|l| l.trim().to_string()))
+            .filter(|c| !c.is_empty())
+    };
+    let landed = next.filter(|c| {
+        repo.git_text(&["rev-parse", "--verify", "--quiet", &format!("{c}^1")])
+            .is_ok_and(|p| p.trim().eq_ignore_ascii_case(base))
+            && repo
+                .git_text(&["log", "-1", "--format=%(trailers:key=Caster-Stage,valueonly)", c])
+                .is_ok_and(|t| t.lines().any(|l| l.trim() == ENGINE_STAGE))
+    });
+    let held = opsfs::lock(repo.ops_dir())?;
+    if let Some(sha) = landed {
+        let mut f = caster_io::ledger::Filter::default();
+        f.kinds = vec!["engine.committed".into()];
+        let recorded = repo
+            .events(&f)?
+            .iter()
+            .any(|l| matches!(&l.event, Event::EngineCommitted(c) if c.sha.eq_ignore_ascii_case(&sha)));
+        if !recorded {
+            record_engine_commit(repo, &held, &sha, e.kind, &e.act)?;
+        }
+    } else {
+        // Not landed: its files go back as HEAD holds them, whatever came after the base.
+        put_back(repo, &head, &e.paths)?;
+    }
+    remove_lock(&held, repo.ops_dir())?;
+    Ok(true)
 }

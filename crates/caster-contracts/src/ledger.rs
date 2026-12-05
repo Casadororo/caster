@@ -557,7 +557,7 @@ pub struct EngineCommitted {
     pub sha: String,
     /// What it commits (`kind` is the line's own tag).
     pub commit_kind: EngineCommitKind,
-    /// The `ts` of the owner act it carries out.
+    /// The `ts` of the owner act it carries out; empty for `debt`, which follows a first exam's merge, no act.
     pub act: String,
 }
 
