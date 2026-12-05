@@ -792,6 +792,32 @@ result. The worker is no registry op, so no agent can call it, and a run the eng
    itself; an instrument's own `pass` is ignored.
 8. **Fail-to-pass.** Flagged items run on the integration head too and must fail there; base results are cached by
    (item, args, integration sha).
+
+   As built (SP13.c, `crates/caster-engine/src/proof.rs`): a run is fail-to-pass when a class it is selected for
+   (`Reason::Class`, its paths touched, or `Reason::Planned`) lists it in `fail_to_pass`; one selected only by
+   `affected_by`, a brief line or a judge's need is not. Its base run is a job item of the same proof job with
+   `base = true`: `ProofTrees::prepare` with the integration head as the subject (its own harness), the same
+   overlay, evidence under `@ops/evidence/<ID>/<integration head>/<run>@base/`; a fail-to-pass judge's sources run
+   there too, each feeding the next. The base runs come right after the fingerprint, before the slice's own runs,
+   so this slice's lane code has not run in the trees during the job (earlier jobs' may have: kept caches, §7.9;
+   the job's result files stay writable by lane code while its runs go on, as every result file is).
+   It must fail there: only a value the engine judges off its threshold counts. A pass there makes the receipt
+   item `fail` ("passes without the change"); a timeout, crash, missing result or unarmed run there shows nothing,
+   and the item ends `missing`; an item already failing on the subject keeps its own result. The receipt lists
+   only the slice's runs. Readings are cached in `@ops/proof/base-cache.json` (engine-only, not a contract, newest
+   256 entries) by item, arguments, integration head and a definition hash: SHA-256 of the integration head's
+   `[proof]`, each run of the chain (the item, then its judge sources) with its definition and `threshold_from`
+   bound, and the step's seed when one of them takes `{seed}`. Only a pass or a fail is cached, never a seeded
+   chain's (no later step draws its seed), by the tick, after the step's record says done; reads of the cache and of
+   the result files it names are capped and never follow a link. The ops dir is writable by lane code, so an
+   entry counts only when the engine's own records give it again: a done proof step of the same integration head
+   whose `job.json` (in its job directory) has the digest the record holds, whose job item at the entry's number is
+   a base run of the same item and arguments hashing to the same definition, and whose result file, judged again
+   under that job's fingerprint, gives the same reading; anything else is a miss and the item runs again. That
+   raises the bar, it does not close it (a lane can forge records too, §7.9). A cached reading taken under another
+   fingerprint than the step's (only for a run that passed on the subject) fails the step without a receipt, and
+   the failed step forgets the cached readings it used that were taken under another fingerprint, so the next proof
+   runs them on the integration head again. A judge's source runs on the same commit as the judge (`jobs::check`).
 9. **Receipt.** `proof.ran {id, lane_head, integration, subject, items, variation, fingerprint, label}`.
 
    As built (SP13.a, `caster_contracts::proof::Receipt`, contract `caster.receipt/1`): `proof.ran {id, step,
@@ -837,7 +863,7 @@ result. The worker is no registry op, so no agent can call it, and a run the eng
    (`caster_core::proof::meets`), appends one `proof.ran`, then records the step done with the line's digest (a line
    that cannot be appended fails the step): `passed` when every run passed and some run was selected by a class's
    paths or an item's `affected_by`, `claimed` when every run passed and none was, `failed` otherwise; the step's
-   result lists each run that did not pass with why (`ReceiptItem.note`). Fail-to-pass (step 8) is SP13.c's.
+   result lists each run that did not pass with why (`ReceiptItem.note`). Fail-to-pass: step 8 (SP13.c).
 
 `lane setup` moves onto the same runner (it runs inside the tick today, `crates/caster-engine/src/mech.rs:443-481`),
 so a lane's first long import or build never freezes the loop.

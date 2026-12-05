@@ -526,6 +526,14 @@ pub fn check(spec: &JobSpec) -> Result<(), CasterError> {
                 }
                 crate::proof::check_run(u32::try_from(i + 1).unwrap_or(u32::MAX), name, run)
                     .map_err(|why| bad(&why))?;
+                // A judge reads a source run on the same commit: the integration head's for a base run.
+                let source = run
+                    .from
+                    .and_then(|f| (f as usize).checked_sub(1))
+                    .and_then(|k| spec.items.get(k));
+                if source.is_some_and(|s| s.run.as_ref().is_none_or(|s| s.base != run.base)) {
+                    return Err(bad("its source runs on another commit"));
+                }
                 continue;
             }
             (None, None) => {}

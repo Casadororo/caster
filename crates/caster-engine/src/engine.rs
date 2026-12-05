@@ -2148,17 +2148,19 @@ impl Engine {
     /// A proof step whose job ended (specialists §7.3): with a result for every run, the receipt
     /// ([`crate::proof::receipt`]) is appended as one `proof.ran` line, then the step's record says done with the
     /// line's digest (`StepProof::receipt`), which is what makes the line count. A line that cannot be appended
-    /// fails the step, so its attempts count; without a receipt the step fails and nothing is appended.
+    /// fails the step, so its attempts count; without a receipt the step fails and nothing is appended. Then the base
+    /// cache learns from the step (fail-to-pass, [`crate::proof::after_proof`]).
     fn proof_ended(&mut self, rec: &mut StepRecord, end: JobEnd, now: DateTime<Utc>) {
         let total = rec.job.as_ref().map_or(0, |j| j.items) as usize;
         let spec = rec
             .job
             .as_ref()
             .and_then(|j| jobs::load_spec(Path::new(&j.dir), &j.digest).ok());
-        let made = match spec {
-            Some(spec) if end.results.len() == total => crate::proof::receipt(rec, &spec, &end.results),
+        let made = match &spec {
+            Some(spec) if end.results.len() == total => crate::proof::receipt(rec, spec, &end.results),
             Some(_) => Err(end
                 .error
+                .clone()
                 .unwrap_or_else(|| "the proof job ended without a result for every run".into())),
             None => Err("the proof job's job.json cannot be read again".into()),
         };
@@ -2182,6 +2184,9 @@ impl Engine {
             }
         }
         self.end(rec);
+        if let Some(spec) = &spec {
+            crate::proof::after_proof(&self.ops, rec, spec, &end.results);
+        }
     }
 
     /// Ends a step failed with `error`.

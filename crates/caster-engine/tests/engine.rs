@@ -2954,15 +2954,25 @@ fn lost_setup_job_gets_one_new_worker_then_fails() {
 /// `tools/proof/check.sh` (`script`, given `{out}` as `$1`), passing at a `score` of at most 1; `[proof]` also gets
 /// `proof`. The slice `G1-S1` is briefed to add `src/greeting.txt`.
 fn proof_project(script: &str, proof: &str) -> Project {
+    let project = exam_project(script, proof, "");
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    project.push();
+    project
+}
+
+/// [`proof_project`] before any slice is planned, `classes` appended to `alpha`'s exam.
+fn exam_project(script: &str, proof: &str, classes: &str) -> Project {
     let project = Project::new();
     project.team("");
     project.configure(&format!("\n[proof]\ninstrument_paths = [\"tools/proof/**\"]\n{proof}"));
-    let exam = "[items.\"alpha.check\"]\nkind = \"judge\"\ntier = \"metric\"\nlabel = \"the greeting scores\"\n\
-                instrument = \"tools/proof/check.sh\"\nuses = [\"tools/proof/check.sh\"]\nargs = \"{out}\"\n\
-                affected_by = [\"src/**\"]\n\n[items.\"alpha.check\".threshold.score]\nvalue = 1.0\n\
-                direction = \"lower_is_tighter\"\n";
+    let exam = format!(
+        "[items.\"alpha.check\"]\nkind = \"judge\"\ntier = \"metric\"\nlabel = \"the greeting scores\"\n\
+         instrument = \"tools/proof/check.sh\"\nuses = [\"tools/proof/check.sh\"]\nargs = \"{{out}}\"\n\
+         affected_by = [\"src/**\"]\n\n[items.\"alpha.check\".threshold.score]\nvalue = 1.0\n\
+         direction = \"lower_is_tighter\"\n{classes}"
+    );
     for (rel, text) in [
-        ("specialists/alpha/proof/exam.toml", exam),
+        ("specialists/alpha/proof/exam.toml", exam.as_str()),
         ("tools/proof/check.sh", script),
     ] {
         let path = project.root().join(rel);
@@ -2976,8 +2986,6 @@ fn proof_project(script: &str, proof: &str) -> Project {
         "-m",
         "Owner 2026-01-01: alpha's exam\n\nCaster-Stage: owner",
     ]);
-    project.briefed(S1, "Add the greeting", "src/greeting.txt");
-    project.push();
     project
 }
 
@@ -3226,6 +3234,278 @@ fn long_proof_job_does_not_block_tick() {
         caster_contracts::proof::ReceiptLabel::Passed
     );
     engine.shutdown("test over").unwrap();
+}
+
+// Fail-to-pass (SP13.c, specialists §7.3 step 8): an item a class lists in `fail_to_pass` runs on the integration head
+// too and must fail there; its base reading is cached for the next slice on the same head.
+
+/// `alpha`'s exam class `core`: it requires `alpha.check`, which must fail on the integration head.
+const FTP_CLASS: &str = "\n[classes.core]\nrequired = [\"alpha.check\"]\nfail_to_pass = [\"alpha.check\"]\n";
+
+/// alpha's slice beside `G1-S1` (`S1`).
+const FTP_DOC: &str = "DOC1-S1";
+
+/// [`exam_project`] with [`FTP_CLASS`] and `script`; each slice of `slices` (ID, the file its build adds) planned in
+/// the class `core` and briefed with the `proof:` line the class requires (BR010).
+fn ftp_project(script: &str, slices: &[(&str, &str)]) -> Project {
+    let project = exam_project(script, "", FTP_CLASS);
+    for (id, file) in slices {
+        let title = format!("Add {file}");
+        project.op(
+            "slice.new",
+            json!({"id": id, "title": title, "class": "core", "commit": true}),
+        );
+        let rel = project.op("brief.new", json!({"id": id}))["path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let run = format!("run: test -f {file}\n");
+        let text = brief(id, &title, file).replace(&run, &format!("{run}proof: alpha.check\n"));
+        std::fs::write(project.root().join(rel), text).unwrap();
+        project.op("brief.commit", json!({"ids": [id], "summary": format!("brief {id}")}));
+    }
+    project.push();
+    project
+}
+
+/// A script step: the build of `id` that adds `file`, or its review, which never ends (so nothing merges).
+fn ftp_build(id: &str, file: &str) -> ScriptStep {
+    build_and_review(id, file).steps.remove(0)
+}
+
+fn ftp_review(id: &str) -> ScriptStep {
+    ScriptStep {
+        kind: StepKind::Review,
+        slice: Some(id.into()),
+        outcome: Outcome::Hang,
+        ..ScriptStep::default()
+    }
+}
+
+/// Runs an engine with the real worker (`bin`) over `steps` until `id`'s proof step ends, then stops it; returns the
+/// step's record, done.
+fn ftp_proved(project: &Project, bin: &Path, steps: Vec<ScriptStep>, id: &str) -> StepRecord {
+    let mut engine = project.engine_with_jobs(
+        Box::new(ScriptedAgents::new(Script {
+            steps,
+            ..Script::default()
+        })),
+        Box::new(ProcessJobs::new(bin)),
+    );
+    let guard = engine.open().unwrap();
+    ticks_while_jobs_run(&mut engine, project, "the proof step ends", 240, || {
+        proofs_of(project, id)
+            .first()
+            .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
+    });
+    engine.shutdown("test over").unwrap();
+    drop(guard);
+    let rec = proofs_of(project, id).remove(0);
+    assert_eq!(
+        rec.state,
+        StepState::Done,
+        "{rec:#?}\n{}",
+        worker_log(project, &rec.step)
+    );
+    rec
+}
+
+/// The receipt of `id`'s proof step `rec`.
+fn receipt_of(project: &Project, rec: &StepRecord) -> caster_contracts::proof::Receipt {
+    receipts(project)
+        .into_iter()
+        .find(|r| r.step == rec.step)
+        .expect("the step's receipt")
+}
+
+fn base_cache(project: &Project) -> caster_engine::proof::BaseCache {
+    let path = caster_engine::proof::base_cache_path(&project.ops());
+    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+}
+
+/// An instrument that passes (score 0.5) on a tree holding a slice's file and fails (score 5) on one that holds
+/// none, the integration head, adding one `x` to `count` each time it runs there.
+fn ftp_script(count: &Path) -> String {
+    format!(
+        "if [ -f src/greeting.txt ] || [ -f src/doc.txt ]; then printf '{{\"value\": 0.5}}' > \"$1/result.json\"\n\
+         else printf x >> {}; printf '{{\"value\": 5}}' > \"$1/result.json\"; fi\n",
+        sh_quoted(count)
+    )
+}
+
+#[test]
+fn fail_to_pass_item_must_fail_on_integration_head() {
+    // The instrument passes everywhere: on the integration head too, so the change shows nothing.
+    let project = ftp_project(
+        "printf '{\"value\": 0.5}' > \"$1/result.json\"\n",
+        &[(S1, "src/greeting.txt")],
+    );
+    let bin = worker_bin(project.repo.scratch());
+    let rec = ftp_proved(
+        &project,
+        &bin,
+        vec![ftp_build(S1, "src/greeting.txt"), ftp_review(S1)],
+        S1,
+    );
+    let main = project.git(&["rev-parse", "main"]);
+    assert_eq!(
+        rec.job.as_ref().map(|j| j.items),
+        Some(3),
+        "the fingerprint, the run on the integration head, the run on the subject"
+    );
+    let r = receipt_of(&project, &rec);
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Failed, "{r:#?}");
+    assert_eq!(r.items.len(), 1, "the base run is no receipt run: {r:#?}");
+    let item = &r.items[0];
+    assert_eq!(
+        (item.item.as_str(), item.result, item.value),
+        ("alpha.check", caster_contracts::proof::ItemResult::Fail, Some(0.5))
+    );
+    assert_eq!(
+        item.note,
+        format!(
+            "passes without the change: it passes on the integration head {} too, value 0.5",
+            &main[..7]
+        )
+    );
+    assert!(
+        rec.result.contains("alpha.check: fail: passes without the change"),
+        "{}",
+        rec.result
+    );
+    // The base run kept its evidence under the integration head, and its reading is cached.
+    let dir = project.ops().join(format!("evidence/{S1}/{main}/alpha.check@base"));
+    let m: caster_contracts::proof::EvidenceManifest =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!((m.item.as_str(), m.subject.as_str()), ("alpha.check", main.as_str()));
+    let cache = base_cache(&project);
+    assert_eq!(cache.entries.len(), 1, "{cache:#?}");
+    let e = &cache.entries[0];
+    assert_eq!(
+        (e.item.as_str(), e.integration.as_str(), e.reading.step.as_str()),
+        ("alpha.check", main.as_str(), rec.step.as_str())
+    );
+    assert_eq!(e.reading.result, caster_contracts::proof::ItemResult::Pass);
+    assert_eq!(e.reading.value, Some(0.5));
+}
+
+#[test]
+fn fail_to_pass_base_result_is_cached() {
+    let scratch = tempfile::tempdir().unwrap();
+    let count = scratch.path().join("base-runs");
+    let project = ftp_project(
+        &ftp_script(&count),
+        &[(S1, "src/greeting.txt"), (FTP_DOC, "src/doc.txt")],
+    );
+    let bin = worker_bin(project.repo.scratch());
+    let main = project.git(&["rev-parse", "main"]);
+    // alpha is held, so its slice waits while G1-S1 is proved first.
+    project.op("hold", json!({"specialist": "alpha"}));
+    let first = ftp_proved(
+        &project,
+        &bin,
+        vec![ftp_build(S1, "src/greeting.txt"), ftp_review(S1)],
+        S1,
+    );
+    assert_eq!(first.job.as_ref().map(|j| j.items), Some(3));
+    assert_eq!(
+        std::fs::read_to_string(&count).unwrap(),
+        "x",
+        "one run on the integration head"
+    );
+    let r = receipt_of(&project, &first);
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Passed, "{r:#?}");
+    assert_eq!(
+        r.items[0].note,
+        format!(
+            "fails on the integration head {}, value 5, as a fail-to-pass item must",
+            &main[..7]
+        )
+    );
+    let cache = base_cache(&project);
+    assert_eq!(cache.entries.len(), 1, "{cache:#?}");
+    assert_eq!(
+        (cache.entries[0].reading.result, cache.entries[0].reading.value),
+        (caster_contracts::proof::ItemResult::Fail, Some(5.0))
+    );
+
+    // The next slice on the same head reuses the reading: its job runs only the slice's own run.
+    project.op("go", json!({"specialist": "alpha"}));
+    let second = ftp_proved(
+        &project,
+        &bin,
+        vec![ftp_build(FTP_DOC, "src/doc.txt"), ftp_review(S1), ftp_review(FTP_DOC)],
+        FTP_DOC,
+    );
+    assert_eq!(
+        second.job.as_ref().map(|j| j.items),
+        Some(2),
+        "the fingerprint and the run on the subject"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&count).unwrap(),
+        "x",
+        "no second run on the integration head"
+    );
+    let r = receipt_of(&project, &second);
+    assert_eq!(r.integration, main, "the same integration head");
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Passed, "{r:#?}");
+    assert!(r.items[0].note.starts_with("fails on the integration head"), "{r:#?}");
+    assert_eq!(base_cache(&project), cache, "a reused reading is not written again");
+}
+
+#[test]
+fn fail_to_pass_cache_misses_on_changed_definition() {
+    let scratch = tempfile::tempdir().unwrap();
+    let count = scratch.path().join("base-runs");
+    let project = ftp_project(
+        &ftp_script(&count),
+        &[(S1, "src/greeting.txt"), (FTP_DOC, "src/doc.txt")],
+    );
+    let bin = worker_bin(project.repo.scratch());
+    project.op("hold", json!({"specialist": "alpha"}));
+    let first = ftp_proved(
+        &project,
+        &bin,
+        vec![ftp_build(S1, "src/greeting.txt"), ftp_review(S1)],
+        S1,
+    );
+    assert_eq!(std::fs::read_to_string(&count).unwrap(), "x");
+    // The cached reading was taken under another definition of the item (an exam or a reading of it that changed):
+    // on the same head, the next slice's run does not reuse it.
+    let mut cache = base_cache(&project);
+    let definition = cache.entries[0].definition.clone();
+    cache.entries[0].definition = "0".repeat(64);
+    std::fs::write(
+        caster_engine::proof::base_cache_path(&project.ops()),
+        serde_json::to_string_pretty(&cache).unwrap(),
+    )
+    .unwrap();
+
+    project.op("go", json!({"specialist": "alpha"}));
+    let second = ftp_proved(
+        &project,
+        &bin,
+        vec![ftp_build(FTP_DOC, "src/doc.txt"), ftp_review(S1), ftp_review(FTP_DOC)],
+        FTP_DOC,
+    );
+    assert_eq!(
+        second.job.as_ref().map(|j| j.items),
+        Some(3),
+        "the item runs on the integration head again"
+    );
+    assert_eq!(std::fs::read_to_string(&count).unwrap(), "xx");
+    let r = receipt_of(&project, &second);
+    assert_eq!(r.integration, receipt_of(&project, &first).integration);
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Passed, "{r:#?}");
+    let cache = base_cache(&project);
+    assert_eq!(cache.entries.len(), 2, "{cache:#?}");
+    let newest = &cache.entries[1];
+    assert_eq!(
+        (newest.definition.as_str(), newest.reading.step.as_str()),
+        (definition.as_str(), second.step.as_str()),
+        "the new reading, under the item's own definition"
+    );
 }
 
 /// The proof view's exam reader (`caster_state::proof::exams_at`, which cannot call caster-flow) and the brief
