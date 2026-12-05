@@ -337,6 +337,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         LaneShow,
         Review,
         ReviewFix,
+        ItemVerdict,
         LensScore,
         Finding,
         Decision,

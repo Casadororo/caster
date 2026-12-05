@@ -18,7 +18,8 @@ use caster_contracts::ids::SliceId;
 use caster_contracts::input::{
     ReviewCheckInput, ReviewDecideInput, ReviewPacketInput, ReviewRecordInput, ReviewShowInput,
 };
-use caster_contracts::ledger::{Event, FindingDecided, ReviewRecorded};
+use caster_contracts::ledger::{AskAdded, Event, FindingDecided, ReviewRecorded};
+use caster_contracts::owner::NewQuestion;
 use caster_contracts::proof::RubricSeverity;
 use caster_contracts::review::{
     Decision, DecisionValue, Finding, Review, ReviewCheck, ReviewCheckRow, ReviewDecideOutput, ReviewRecordOutput,
@@ -515,17 +516,7 @@ fn review_lenses(repo: &Repo, id: &SliceId, sha: &str) -> Vec<String> {
         Ok(asks) => repo.lenses(&asks.cfg, id, &owners(&asks.affected)),
         Err(_) => repo.lenses(&repo.cfg, id, &[]),
     };
-    // A recorded packet counts only when it is whole: its prompt hashes to its `prompt_sha256` and is the prompt its
-    // own fields print, so its lenses are the ones the reviewer was told.
-    let stored: Option<ReviewPacket> = std::fs::read(packet_path(repo.ops_dir(), &repo.review_key(id)))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
-    if let Some(p) = stored.filter(|p| {
-        p.id == id.raw
-            && p.sha.eq_ignore_ascii_case(sha)
-            && sha256_hex(p.prompt.as_bytes()) == p.prompt_sha256
-            && review::packet_prompt(p) == p.prompt
-    }) {
+    if let Some(p) = stored_packet(repo, id, sha) {
         for l in p.lenses {
             if !lenses.iter().any(|x| x.eq_ignore_ascii_case(&l)) {
                 lenses.push(l);
@@ -533,6 +524,121 @@ fn review_lenses(repo: &Repo, id: &SliceId, sha: &str) -> Vec<String> {
         }
     }
     lenses
+}
+
+/// The packet recorded for slice `id`'s commit `sha` (`<ops>/reviews/<key>.packet.json`), when it is whole: its
+/// prompt hashes to its `prompt_sha256` and is the prompt its own fields print, so what it holds is what the
+/// reviewer was told. `None` for no packet, another commit's, or one that is not whole.
+fn stored_packet(repo: &Repo, id: &SliceId, sha: &str) -> Option<ReviewPacket> {
+    let stored: ReviewPacket = std::fs::read(packet_path(repo.ops_dir(), &repo.review_key(id)))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())?;
+    (stored.id == id.raw
+        && stored.sha.eq_ignore_ascii_case(sha)
+        && sha256_hex(stored.prompt.as_bytes()) == stored.prompt_sha256
+        && review::packet_prompt(&stored) == stored.prompt)
+        .then_some(stored)
+}
+
+/// The rubric a review of slice `id` at `sha` answers (docs/design/specialists.md §7.8): the rubric of the packet
+/// recorded for that commit ([`stored_packet`]), the questions its reviewer was given; none without one. A packet is
+/// built before every review (the engine's review step, `caster review packet` before a reviewer subagent, which the
+/// Agent hook holds to its hash, R-REV-03), so a review with no packet for its commit answered no rubric.
+fn review_rubric(repo: &Repo, id: &SliceId, sha: &str) -> Vec<PacketRubricItem> {
+    stored_packet(repo, id, sha).map(|p| p.rubric).unwrap_or_default()
+}
+
+/// The questions file's default group, as `caster ask add` files a question that names no specialist.
+const DEFAULT_GROUP: &str = "Open";
+
+/// The title of the owner card of a `cant_tell` verdict on rubric item `item` in the review of slice `id` at `sha`:
+/// the slice, the commit and the item, so one review's verdict is one card, and a later review's is a new one.
+fn cant_tell_title(id: &str, sha: &str, item: &str) -> String {
+    let sha7: String = sha.trim().chars().take(7).collect();
+    format!(
+        "{id} at {sha7}: the review cannot tell rubric item {}",
+        one_line(item, usize::MAX)
+    )
+}
+
+/// The questions file of the project: `paths.questions`, in the ops dir for `@ops/<rest>`, else in the integration
+/// worktree (as `caster ask add` writes it).
+fn questions_path(repo: &Repo) -> PathBuf {
+    let rel = repo.cfg.paths.questions.trim();
+    let (base, rest) = match rel.strip_prefix("@ops/") {
+        Some(rest) => (repo.ops_dir(), rest),
+        None => (repo.dir.as_path(), rel),
+    };
+    rest.split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .fold(base.to_path_buf(), |p, s| p.join(s))
+}
+
+/// The owner cards of the `cant_tell` verdicts of review `r` of slice `id` (docs/design/specialists.md §7.8), added to
+/// the questions file text `text` as `ask add` adds a question: one question per item, grouped under the item's
+/// specialist (its ID), blocking the slice with no step waiting on it, so it holds nothing back (no penalty), each text
+/// made inert ([`caster_formats::questions::neutral`]). An item whose card is already in `text` (by its title: the same
+/// review recorded again) adds none. Returns the new text and the `ask.added` events, in item order; nothing is
+/// written.
+fn cant_tell_cards(
+    repo: &Repo,
+    id: &str,
+    r: &Review,
+    rubric: &[PacketRubricItem],
+    text: &str,
+) -> Result<(String, Vec<AskAdded>), CasterError> {
+    let loc = caster_core::locale::resolve(&repo.cfg);
+    let inert = |t: &str| caster_formats::questions::neutral(&one_line(t, usize::MAX), &loc);
+    let known: Vec<String> = caster_formats::questions::parse(text, &loc)
+        .into_iter()
+        .map(|q| q.title.trim().to_string())
+        .collect();
+    let sha7: String = r.sha.trim().chars().take(7).collect();
+    let mut text = text.to_string();
+    let mut events = Vec::new();
+    for (item, note) in review::cant_tell(r, rubric) {
+        let title = inert(&cant_tell_title(id, &r.sha, &item.id));
+        if known.contains(&title) || events.iter().any(|e: &AskAdded| e.title == title) {
+            continue;
+        }
+        let mut q = NewQuestion::default();
+        // The item's specialist by its ID; anything else (a packet the ops dir was given by hand) files under the
+        // default group, never under a heading it names.
+        let specialist = item.specialist.trim();
+        q.group = if caster_core::config::is_specialist_id(specialist) {
+            specialist.to_string()
+        } else {
+            DEFAULT_GROUP.to_string()
+        };
+        q.title = title;
+        let against = if item.golden.trim().is_empty() {
+            String::new()
+        } else {
+            format!(", against the golden {}", serde_json::Value::from(item.golden.trim()))
+        };
+        q.question = inert(&format!(
+            "The review of {id} at {sha7} could not tell from the evidence the rubric item {} of the specialist \
+             {}{against}: {}. Look at the evidence (caster proof show {id}) and answer what you see; the review \
+             records no finding for it, and nothing waits on your answer.",
+            serde_json::Value::from(item.id.trim()),
+            item.specialist.trim(),
+            serde_json::Value::from(item.question.trim()),
+        ));
+        if !note.trim().is_empty() {
+            q.context = inert(&format!("The reviewer's note: {}", note.trim()));
+        }
+        q.blocks = vec![id.to_string()];
+        let (next, n) = caster_formats::questions::add_checked(&text, &q, &loc)
+            .map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
+        text = next;
+        let mut ev = AskAdded::default();
+        ev.n = n;
+        ev.title = q.title.clone();
+        ev.group = q.group.clone();
+        ev.blocks = q.blocks.clone();
+        events.push(ev);
+    }
+    Ok((text, events))
 }
 
 /// The text of a review input: `--file F` (relative to the working directory) or `--stdin`.
@@ -582,6 +688,12 @@ fn read_input(ctx: &Ctx, input: &ReviewRecordInput) -> Result<String, CasterErro
 /// `source = "proof"` per run that did not pass in the newest receipt that counts for the reviewed commit and judged
 /// it (`caster_io::receipts`, the reading `next`, the engine and the merge's proof gate use; a ledger or steps
 /// directory that cannot be read refuses the record). A reviewer's finding that carries a source is refused (`REVIEW_INVALID`): only caster writes one.
+///
+/// The review answers the rubric of the packet recorded for its commit ([`review_rubric`], specialists §7.8): exactly
+/// one verdict in `items` per rubric item, none for anything else, or `REVIEW_INVALID`. Each `fail` adds a finding of
+/// the item's severity with `source = "rubric"`, after the proof's; each `cant_tell` raises an owner card
+/// (`ask.added`, grouped under the item's specialist, blocking the slice with no step waiting on it), with no finding
+/// and no penalty; a `pass` adds nothing, and passes no proof item: the merge's proof gate reads receipts only.
 pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput, CasterError> {
     caster_op::refuse_agent_writer(&ctx.env, "review record")?;
     let repo = Repo::open(ctx)?;
@@ -627,9 +739,34 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
     if !problems.is_empty() {
         return Err(invalid(problems));
     }
-    // The engine's findings from the receipt for the reviewed commit, after the reviewer's (specialists §5.4).
+    // One verdict per rubric item of the packet the reviewer was given (specialists §7.8), and none for another.
+    let rubric = review_rubric(&repo, &id, &r.sha);
+    if rubric.is_empty() && !r.items.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::ReviewInvalid,
+            format!(
+                "the review gives rubric verdicts, but no whole review packet recorded for {} asks a rubric: build \
+                 the packet again (`caster review packet {}`) and review against it",
+                &r.sha[..r.sha.len().min(7)],
+                id.raw
+            ),
+        ));
+    }
+    let problems = review::rubric_problems(&r, &rubric);
+    if !problems.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::ReviewInvalid,
+            format!(
+                "the review does not answer its packet's rubric: {}",
+                problems.join("; ")
+            ),
+        ));
+    }
+    // The engine's findings from the receipt for the reviewed commit, after the reviewer's (specialists §5.4), then
+    // one per rubric item the reviewer answers `fail` (§7.8).
     let receipts = repo.receipts()?;
     review::add_proof_findings(&mut r, receipts.of(&id.raw)).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
+    review::add_rubric_findings(&mut r, &rubric).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
     // Every free text of the record passes the secret lint before it reaches the ops dir.
     review::render_md_checked(&r, &repo.cfg.review).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
     let json = serde_json::to_string(&r)
@@ -649,6 +786,21 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
         return Ok(out);
     }
     let lock = opsfs::lock(repo.ops_dir())?;
+    // The owner's cards of the `cant_tell` verdicts are made before anything is written, so a card that cannot be
+    // made refuses the record whole. A write that fails after the review's leaves it recorded without its cards:
+    // recording it again raises them (a card is found by its title).
+    let questions = questions_path(&repo);
+    let before = match std::fs::read_to_string(&questions) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(CasterError::new(
+                ErrorCode::Io,
+                format!("cannot read {}: {}", questions.display(), e.kind()),
+            ));
+        }
+    };
+    let (cards_text, cards) = cant_tell_cards(&repo, &id.raw, &r, &rubric, &before)?;
     opsfs::write_json(&path, &r)?;
     let mut ev = ReviewRecorded::default();
     ev.id = id.raw.clone();
@@ -657,6 +809,12 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
     ev.reviewer = r.reviewer.clone();
     ev.findings = out.findings;
     repo.record_held(&lock, "review.record", Event::ReviewRecorded(ev))?;
+    if !cards.is_empty() {
+        caster_io::fsx::atomic_write(&questions, cards_text.as_bytes())?;
+        for card in cards {
+            repo.record_held(&lock, "review.record", Event::AskAdded(card))?;
+        }
+    }
     Ok(out)
 }
 

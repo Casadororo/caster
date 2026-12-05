@@ -1395,6 +1395,10 @@ impl Engine {
         if let Some(note) = self.awake.hold(plan.awake, self.pid) {
             eprintln!("caster-engine: {note}");
         }
+        // The proof's evidence the ops dir keeps, cut to what may still be read, once a day (specialists §7.4).
+        if let Some(Err(e)) = crate::evidence::gc_daily(&self.ops, p.config.proof.evidence_keep_days, ctx.now()) {
+            eprintln!("caster-engine: evidence gc: {}", e.message);
+        }
         self.write_state(&ctx)?;
         Ok(started)
     }

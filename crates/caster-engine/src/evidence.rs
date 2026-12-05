@@ -24,6 +24,9 @@
 //! - **Removed.** When the review step ends for good (done, failed, or cancelled with no resume), its copy goes
 //!   ([`remove`]: the read-only attribute cleared first); at the engine's start, every copy no live review step names
 //!   goes too ([`sweep`]). The listing stays beside the step's record: what the reviewer was given.
+//! - **Retention** (`evidence gc`, no op). Once a day at a tick ([`gc_daily`]), the evidence the ops dir keeps is cut
+//!   to what may still be read ([`gc`]): an unmerged slice keeps its latest bundle, a merged one keeps all of its
+//!   bundles for `[proof] evidence_keep_days`; nothing of a slice whose proof or review step may still run goes.
 
 use crate::proof::{EVIDENCE_DIR, MANIFEST_FILE, full_sha, plain_part};
 use caster_contracts::engine::{StepKind, StepRecord, StepState};
@@ -660,6 +663,186 @@ pub(crate) fn sweep(ops: &Path, root: &Path, steps: &[StepRecord]) {
             Err(_) => {}
         }
     }
+}
+
+/// How often the engine runs [`gc`], in seconds: once a day, at the first tick after a day went by.
+pub const GC_EVERY_SECS: i64 = 24 * 60 * 60;
+
+/// When the engine last ran [`gc`], `@ops/engine/evidence-gc.json`: engine-only, no schema.
+const GC_FILE: &str = "evidence-gc.json";
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct GcMark {
+    at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Runs [`gc`] when it did not run in the day before `now` (by `@ops/engine/evidence-gc.json`), then records `now`
+/// there, whatever came of it: retention is best effort, and a run that failed is tried again the next day. `None`
+/// when it was not due. The file is in the ops dir, which lane code can write (§7.9): a forged time keeps more
+/// evidence for a day, or runs [`gc`] again, which removes only what it may.
+pub(crate) fn gc_daily(
+    ops: &Path,
+    keep_days: u32,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<Result<Vec<String>, CasterError>> {
+    let mark = caster_state::engine::dir(ops).join(GC_FILE);
+    let last: GcMark = caster_io::opsfs::read_json(&mark).unwrap_or_default();
+    if last
+        .at
+        .is_some_and(|at| at <= now && now - at < chrono::Duration::seconds(GC_EVERY_SECS))
+    {
+        return None;
+    }
+    let out = gc(ops, keep_days, now);
+    let _ = caster_io::opsfs::write_json(&mark, &GcMark { at: Some(now) });
+    Some(out)
+}
+
+/// Whether a step of `rec`'s slice may still read or write its evidence in the ops dir: a proof step that may run
+/// (its worker writes the bundle before its receipt is recorded), or a review step that may (it stages a copy from
+/// the bundle at its start, and a resumed one stages afresh).
+fn reads_evidence(rec: &StepRecord) -> bool {
+    matches!(rec.kind, StepKind::Proof | StepKind::Review)
+        && (matches!(
+            rec.state,
+            StepState::Queued | StepState::Running | StepState::WaitingOwner | StepState::Limited
+        ) || (rec.state == StepState::Cancelled && rec.resumable))
+}
+
+/// Every step record, each read whole: a record that is there and does not read (a sharing violation while it is
+/// rewritten, a record lane code broke) is an error, never a step that is not there, since a step [`gc`] does not see
+/// is a slice whose evidence it would take as idle. A missing steps directory has no step. A step's other files
+/// (its listing `<step>.evidence.json`, its scratch `<step>.review.json`) are no records.
+fn steps_whole(ops: &Path) -> Result<Vec<StepRecord>, CasterError> {
+    let dir = caster_io::opsfs::steps_dir(ops);
+    let rd = match fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_err("list", &dir, &e)),
+    };
+    let mut steps = Vec::new();
+    for entry in rd {
+        let path = entry.map_err(|e| io_err("list", &dir, &e))?.path();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Some(stem) = name.strip_suffix(".json").filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        match caster_io::opsfs::read_json::<StepRecord>(&path) {
+            Some(rec) if rec.step == stem => steps.push(rec),
+            // A step's other files beside its record are `<step>.<what>.json` (its listing, its scratch).
+            _ if stem.contains('.') => {}
+            _ => return Err(conflict(format!("the step record {} does not read now", slash(&path)))),
+        }
+    }
+    steps.sort_by_key(|s| caster_io::opsfs::step_order(&s.step));
+    Ok(steps)
+}
+
+/// The engine's `evidence gc` (docs/design/specialists.md §7.4), no op: of each slice's bundles under
+/// `@ops/evidence/<ID>/` (a directory `<sha>` per commit its proof ran on, `<ID>/<subject>/` and, for the runs on the
+/// integration head, `<ID>/<integration>/`), it removes
+///
+/// - for a slice not merged (no `merged` ledger line), every bundle but its latest: those of its newest proof receipt
+///   that counts (`caster_io::receipts`: its `subject` and its `integration`), whatever their age. A bundle no such
+///   receipt names is read by nothing (a review stages, `caster evidence file` reads and the ratchet's provenance
+///   checks only a counted receipt's runs), so a slice with no receipt keeps none;
+/// - for a merged slice, every bundle once `keep_days` went by since its newest `merged` line (`[proof]
+///   evidence_keep_days`), and none before.
+///
+/// It removes nothing of a slice that a proof or review step may still read or write ([`reads_evidence`]), and nothing
+/// at all while a step record does not read ([`steps_whole`]). Only a directory named by a full SHA is a bundle; any
+/// other entry stays. It never follows a link: an `evidence` directory that is or lies under a link is left whole, a
+/// slice directory that is a link is skipped (and looked at again, with its real path, before each removal), and a
+/// bundle that is a link is removed itself; a bundle's read-only files are made writable first ([`remove_tree`]). A
+/// slice directory left empty goes too. Returns the bundles removed, as `<ID>/<sha>`, sorted. A ledger that cannot be
+/// read removes nothing.
+pub fn gc(ops: &Path, keep_days: u32, now: chrono::DateTime<chrono::Utc>) -> Result<Vec<String>, CasterError> {
+    let root = ops.join(EVIDENCE_DIR);
+    if fsx::link_below(ops, &root).is_some() || !fsx::real_dir(&root) {
+        return Ok(Vec::new());
+    }
+    let real_root = fs::canonicalize(&root).map_err(|e| io_err("resolve", &root, &e))?;
+    let mut filter = caster_io::ledger::Filter::default();
+    filter.kinds = vec!["proof.ran".into(), "merged".into()];
+    let ledger = caster_io::ledger::Ledger::open(ops)?.read(&filter)?;
+    let steps = steps_whole(ops)?;
+    let receipts = caster_io::receipts::Receipts::index(&ledger, &steps);
+    let mut merged: BTreeMap<String, chrono::DateTime<chrono::Utc>> = BTreeMap::new();
+    for l in &ledger {
+        if let caster_contracts::ledger::Event::Merged(m) = &l.event {
+            let at = merged.entry(m.id.trim().to_string()).or_insert(l.ts);
+            *at = (*at).max(l.ts);
+        }
+    }
+    let busy: BTreeSet<&str> = steps
+        .iter()
+        .filter(|s| reads_evidence(s))
+        .filter_map(|s| s.slice.as_deref().map(str::trim))
+        .collect();
+    let keep_for = chrono::Duration::days(i64::from(keep_days));
+    let mut removed = Vec::new();
+    let rd = fs::read_dir(&root).map_err(|e| io_err("read", &root, &e))?;
+    for entry in rd.flatten() {
+        let slice = entry.file_name().to_string_lossy().into_owned();
+        let dir = entry.path();
+        if !fsx::real_dir(&dir) || busy.contains(slice.as_str()) {
+            continue;
+        }
+        let keep: Option<BTreeSet<String>> = match merged.get(&slice) {
+            Some(at) if now < *at + keep_for => None,
+            Some(_) => Some(BTreeSet::new()),
+            None => Some(
+                receipts
+                    .of(&slice)
+                    .last()
+                    .map(|r| BTreeSet::from([r.subject.trim().to_string(), r.integration.trim().to_string()]))
+                    .unwrap_or_default(),
+            ),
+        };
+        let Some(keep) = keep else {
+            continue;
+        };
+        let Ok(bundles) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for b in bundles.flatten() {
+            let name = b.file_name().to_string_lossy().into_owned();
+            if !full_sha(&name) || keep.contains(&name) {
+                continue;
+            }
+            // Looked at again right before each removal: the way from the ops dir to the slice's directory holds no
+            // link, and the directory is still the evidence directory's own child.
+            let inside = fs::canonicalize(&dir).is_ok_and(|c| c == real_root.join(&slice));
+            if fsx::link_below(ops, &dir).is_some() || !inside {
+                break;
+            }
+            let path = b.path();
+            match fs::symlink_metadata(&path) {
+                Ok(m) if fsx::is_link(&m) => {
+                    if fs::remove_file(&path).or_else(|_| fs::remove_dir(&path)).is_err() {
+                        continue;
+                    }
+                }
+                Ok(m) if m.is_dir() => {
+                    remove_tree(&path);
+                    if fs::symlink_metadata(&path).is_ok() {
+                        continue;
+                    }
+                }
+                _ => continue,
+            }
+            removed.push(format!("{slice}/{name}"));
+        }
+        if fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_none()) {
+            let _ = fs::remove_dir(&dir);
+        }
+    }
+    removed.sort();
+    Ok(removed)
 }
 
 /// Removes a copy: its files' read-only attribute cleared first (Windows refuses to delete a read-only file), never

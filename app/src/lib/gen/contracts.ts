@@ -498,8 +498,9 @@ export interface Finding {
   decision: Decision | null;
   /**
    * Who wrote the finding: empty for the reviewer's own, [`PROOF_SOURCE`] for one `review record` adds from the
-   * failing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4). Only caster
-   * sets it: `review record` refuses a reviewer's finding that carries one, and a reviewer's schema leaves it out.
+   * failing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4), [`RUBRIC_SOURCE`]
+   * for one it adds from a reviewer's `fail` on a rubric item (§7.8). Only caster sets it: `review record` refuses
+   * a reviewer's finding that carries one, and a reviewer's schema leaves it out.
    */
   source?: string;
 }
@@ -576,6 +577,15 @@ export interface Integration {
   ahead: number;
   behind: number;
   dirty: number;
+}
+
+/** A reviewer's verdict on one rubric item of its review packet (docs/design/specialists.md §7.8). */
+export interface ItemVerdict {
+  /** The rubric item's `id`, as the packet names it. */
+  item: string;
+  verdict: RubricVerdict;
+  /** Why, in one line: what falls short for a `fail`, what the evidence lacks for a `cant_tell`. */
+  note?: string;
 }
 
 /** A recorded lane (`lanes.json`): an Agent or Workflow lane, or a pending launch keyed by ID. */
@@ -1082,6 +1092,13 @@ export interface Review {
   /** What the reviewer confirmed against the code. */
   confirmed: string;
   findings: Finding[];
+  /**
+   * One verdict per rubric item of the review packet (docs/design/specialists.md §7.8): `review record` requires
+   * exactly one for each item of the packet recorded for the reviewed commit and none for any other, turns a
+   * `fail` into a finding of the item's severity ([`RUBRIC_SOURCE`]) and a `cant_tell` into an owner card. A
+   * `pass` is the reviewer's reading only: it passes no proof item. Empty when the packet has no rubric.
+   */
+  items?: ItemVerdict[];
   /** Notes outside the findings. */
   also: string[];
   /**
@@ -1116,6 +1133,12 @@ export type Role = 'owner' | 'orchestrator' | 'lane' | 'reviewer' | 'fixer' | 'b
 
 /** A launcher row's state (§11.1). */
 export type RowState = 'ready' | 'folder_missing' | 'needs_setup' | 'config_error';
+
+/**
+ * What the evidence shows of a rubric question: yes (`pass`), no (`fail`), or nothing either way (`cant_tell`, the
+ * no-penalty exit: an owner card, never a finding).
+ */
+export type RubricVerdict = 'pass' | 'fail' | 'cant_tell';
 
 /** What runs a piece of work. */
 export type RunKind = 'agent' | 'workflow';

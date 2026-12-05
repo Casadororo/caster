@@ -289,8 +289,9 @@ pub fn decide_schema() -> Value {
 }
 
 /// The `--json-schema` of a kind: `caster.review/1` for a review, its `sha` required (the engine compares it with
-/// the commit it pinned at the step's start) and without `fixed` or a finding's `source`, which only caster sets
-/// (E3, specialists §5.4); `{brief}` for a brief; the plan's and the decisions' for a plan and a decide (E3),
+/// the commit it pinned at the step's start), each rubric verdict's `item` and `verdict` required (specialists §7.8:
+/// the packet's prompt asks one per rubric item, and `review record` refuses a review without them), and without
+/// `fixed` or a finding's `source`, which only caster sets (E3, specialists §5.4); `{brief}` for a brief; the plan's and the decisions' for a plan and a decide (E3),
 /// intake's for a plan step that takes in a request (specialists §5.1); none for a build or a fix. The review's names
 /// draft 2020-12 in `$schema`, as the catalog's schemas do, which Claude Code refuses: the command line carries every
 /// schema without it (`headless`, engine §14).
@@ -312,6 +313,11 @@ fn schema_of(kind: StepKind, intake: bool) -> Option<String> {
                         .and_then(Value::as_object_mut)
                     {
                         p.remove("source");
+                    }
+                    // A rubric verdict names its item and gives its verdict (specialists §7.8): `review record`
+                    // reads no missing one as `cant_tell`, and wants one per rubric item of the packet.
+                    if let Some(v) = d.get_mut("ItemVerdict").and_then(Value::as_object_mut) {
+                        v.insert("required".into(), json!(["item", "verdict"]));
                     }
                 }
             }
@@ -2995,6 +3001,15 @@ mod tests {
         let finding = finding.expect("the review schema defines a finding");
         assert!(finding["properties"].get("summary").is_some(), "{review:#}");
         assert!(finding["properties"].get("source").is_none(), "{review:#}");
+        // Specialists §7.8: a rubric verdict names its item and gives its verdict, one of three words.
+        assert!(review["properties"].get("items").is_some(), "{review:#}");
+        let verdict = review["$defs"]["ItemVerdict"]
+            .as_object()
+            .or(review["definitions"]["ItemVerdict"].as_object())
+            .expect("the review schema defines a rubric verdict");
+        assert_eq!(verdict["required"], json!(["item", "verdict"]), "{review:#}");
+        let words = review["$defs"]["RubricVerdict"]["enum"].clone();
+        assert_eq!(words, json!(["pass", "fail", "cant_tell"]), "{review:#}");
         let plan: Value = serde_json::from_str(&schema_of(StepKind::Plan, false).unwrap()).unwrap();
         assert_eq!(plan["required"], json!(["milestone", "slices"]));
         let decide: Value = serde_json::from_str(&schema_of(StepKind::Decide, false).unwrap()).unwrap();

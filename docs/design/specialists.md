@@ -939,7 +939,7 @@ After the instrument's tree is dead and before the next item runs, the worker ha
 (`fsx::sha256_hex`), moves it there and writes `manifest.json` (`caster_contracts::proof::EvidenceManifest`: the
 slice, step, subject, item, args, instrument and its hash, argv, files with their hashes and sizes, total bytes). A
 run over `[proof] evidence_cap_mb` keeps only the manifest (`over_cap`) and fails with `EVIDENCE_TOO_LARGE` (flow,
-exit 5) in its receipt line's `note`. Retention (`evidence gc`) is not built yet, and job directories stay under
+exit 5) in its receipt line's `note`. Retention is `evidence gc` (SP15.c, below); job directories stay under
 `@ops/engine/jobs/`.
 
 As built (SP15.a, `crates/caster-engine/src/evidence.rs`): the reviewer's copy is staged in `Engine::launch_agent`,
@@ -966,6 +966,16 @@ the run's process group, only while no other process holds its pid. A process wh
 that left the group (Unix) survives; the recheck, not the kill, is what guards the copy. The listing also keeps each
 file's write time, and the recheck refuses a file written since (even with its bytes put back) or no longer read-only;
 the review's start refuses a copy whose receipt measured another lane head than the packet's commit.
+
+As built (SP15.c, `caster_engine::evidence::gc`): the engine runs `evidence gc` at a tick when its last run, kept in
+`@ops/engine/evidence-gc.json`, is a day old or more. A bundle is a directory `@ops/evidence/<ID>/<sha>/` named by a
+full SHA. An unmerged slice (no `merged` ledger line) keeps the bundles of its newest receipt that counts (its
+`subject` and its `integration`, whose base runs it holds), whatever their age, and loses every other: nothing reads a
+bundle no counted receipt names. A merged slice keeps all of its bundles until `evidence_keep_days` after its newest
+`merged` line, then loses them. Nothing of a slice goes while a proof or review step of it may still run (queued,
+running, waiting, limited, or cancelled to resume). An `evidence` directory that is or lies under a link is left
+whole, a slice directory that is a link is skipped, a bundle that is a link is removed itself, and no other entry is
+touched.
 
 ### 7.5 The merge gate
 
@@ -1205,6 +1215,13 @@ known-bads from escapes, the Allow card's table, the table in `caster proof show
   head; the review gains a verdict per item (`pass`, `fail`, `cant_tell`); `fail` is a finding of the item's severity,
   `cant_tell` an owner card with no penalty. Every contract keeps the no-penalty exit: when a task is impossible,
   underspecified or a taste call, ask with `blocks` (ImpossibleBench: such an exit cut cheating from 54% to 9%).
+  As built (SP15.c): `Review.items` holds the verdicts (`{item, verdict, note}`). `review record` reads the rubric of
+  the packet recorded for the reviewed commit (whole: its prompt hashes and prints from its fields), none without one,
+  and requires one verdict per item and none for another (`REVIEW_INVALID`). A `fail` adds a finding of the item's
+  severity with `source = "rubric"`, after the proof's; a `cant_tell` adds an `ask.added` question under the item's
+  specialist, titled by the slice, the commit and the item (once per review), that blocks the slice with no step
+  waiting on it; a `pass` adds nothing, and no proof gate reads it. The review step's schema requires each verdict's
+  `item` and `verdict`; it cannot require one per item (no `minItems` has passed `--json-schema` live).
 - **Later.** Judge steps on the Reviewer role, never on Digest, the fail-closed sink
   (`crates/caster-hooks/src/role.rs:24`); a judge PASS counts only once owner-labelled negatives measure its
   true-negative rate.

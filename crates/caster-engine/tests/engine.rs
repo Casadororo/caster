@@ -4817,6 +4817,160 @@ fn evidence_sweep_removes_orphan_copies_never_through_a_link() {
     drop(guard);
 }
 
+// Retention of the evidence (SP15.c, specialists §7.4): the engine's `evidence gc`, once a day at a tick, keeps an
+// unmerged slice's latest bundle and a merged one's for `[proof] evidence_keep_days`; it never follows a link out of
+// `@ops/evidence/`, and never removes a bundle of a slice whose proof or review step may still run.
+
+/// `@ops/evidence/<id>/<sha>/`, a bundle of slice `id`: one run with a manifest and a read-only file.
+fn plant_bundle(project: &Project, id: &str, sha: &str) -> std::path::PathBuf {
+    let dir = project.ops().join("evidence").join(id).join(sha);
+    let run = dir.join("alpha.check");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("manifest.json"), "{}\n").unwrap();
+    let shot = run.join("shot.txt");
+    std::fs::write(&shot, "artifact\n").unwrap();
+    read_only(&shot, true);
+    dir
+}
+
+/// A directory outside the ops dir holding a read-only file, and a link to it where bundle `sha` of slice `id`
+/// would be: the file and the link.
+fn plant_link_bundle(project: &Project, id: &str, sha: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let outside = project.repo.scratch().join(format!("outside-{id}"));
+    std::fs::create_dir_all(&outside).unwrap();
+    let kept = outside.join("keep.txt");
+    std::fs::write(&kept, "keep\n").unwrap();
+    read_only(&kept, true);
+    let link = project.ops().join("evidence").join(id).join(sha);
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    assert!(link_dir(&outside, &link), "the link could not be made");
+    (kept, link)
+}
+
+/// The file outside is as it was: nothing was removed or made writable through a link.
+fn untouched(kept: &Path) {
+    assert_eq!(
+        std::fs::read_to_string(kept).unwrap(),
+        "keep\n",
+        "nothing is removed through a link"
+    );
+    assert!(
+        std::fs::metadata(kept).unwrap().permissions().readonly(),
+        "no attribute is changed through a link"
+    );
+}
+
+#[test]
+fn evidence_gc_keeps_latest_unmerged_bundle() {
+    let project = evidence_project();
+    // A bundle of a slice no receipt names, left before the engine starts: the first tick's gc removes it.
+    let orphan = plant_bundle(&project, "G9-S9", &"9".repeat(40));
+    let (mut engine, _calls) = evidence_engine(&project, 8);
+    let _guard = engine.open().unwrap();
+    let (review, _copy) = review_staged(&mut engine, &project);
+    assert!(
+        !orphan.exists(),
+        "the first tick's gc removed the orphan, read-only file and all"
+    );
+    assert!(
+        !orphan.parent().unwrap().exists(),
+        "and its slice directory, left empty"
+    );
+    assert!(files::dir(&project.ops()).join("evidence-gc.json").is_file());
+    // Once a day: another tick of the same day removes nothing.
+    let again = plant_bundle(&project, "G9-S9", &"8".repeat(40));
+    engine.tick().unwrap();
+    assert!(again.exists(), "a tick of the same day runs no gc");
+    let receipt = receipts(&project).remove(0);
+    let latest = project.ops().join("evidence").join(S1).join(&receipt.subject);
+    assert!(latest.join("alpha.check/manifest.json").is_file());
+    // An older bundle, a link to a directory outside, and an entry that is no bundle.
+    let older = plant_bundle(&project, S1, &"a".repeat(40));
+    let (kept, link) = plant_link_bundle(&project, S1, &"b".repeat(40));
+    let notes = project.ops().join("evidence").join(S1).join("notes.txt");
+    std::fs::write(&notes, "notes\n").unwrap();
+    // The review a stop cancelled resumes: nothing of its slice goes, whatever the age; the other slice's does.
+    engine.shutdown("test over").unwrap();
+    let later = Utc::now() + chrono::Duration::days(1000);
+    assert_eq!(
+        caster_engine::evidence::gc(&project.ops(), 90, later).unwrap(),
+        [format!("G9-S9/{}", "8".repeat(40))]
+    );
+    assert!(older.exists() && link.exists());
+    // Once the review can no longer run, all but the newest receipt's bundle goes, however old: a link itself.
+    let mut ended = files::read_step(&project.ops(), &review.step).unwrap();
+    assert_eq!(ended.state, StepState::Cancelled, "{ended:#?}");
+    ended.state = StepState::Failed;
+    ended.resumable = false;
+    store::write_step(&project.ops(), &ended).unwrap();
+    let removed = caster_engine::evidence::gc(&project.ops(), 90, later).unwrap();
+    assert_eq!(
+        removed,
+        [format!("{S1}/{}", "a".repeat(40)), format!("{S1}/{}", "b".repeat(40))]
+    );
+    assert!(!older.exists(), "the older bundle is removed, read-only file and all");
+    assert!(std::fs::symlink_metadata(&link).is_err(), "the link itself is removed");
+    untouched(&kept);
+    assert!(
+        latest.join("alpha.check/manifest.json").is_file(),
+        "the latest bundle stays"
+    );
+    assert!(notes.is_file(), "an entry that is no bundle stays");
+    read_only(&kept, false);
+}
+
+#[test]
+fn evidence_gc_drops_merged_after_keep_days() {
+    use caster_contracts::ledger::{Event, MergedEvent, Source};
+    let project = Project::new();
+    let ops = project.ops();
+    let bundle = plant_bundle(&project, S1, &"a".repeat(40));
+    let (kept, link) = plant_link_bundle(&project, S1, &"b".repeat(40));
+    let merged_at = Utc::now() - chrono::Duration::days(400);
+    let mut m = MergedEvent::default();
+    m.id = S1.into();
+    m.sha = "c".repeat(40);
+    caster_io::ledger::Ledger::open(&ops)
+        .unwrap()
+        .append_at(merged_at, Event::Merged(m), Source::engine())
+        .unwrap();
+    // A slice whose proof step is running: its worker writes the bundle before its receipt exists.
+    let running = plant_bundle(&project, S2, &"d".repeat(40));
+    let mut proof = StepRecord::default();
+    proof.step = "20260101-0001-proof-G1-S2".into();
+    proof.kind = StepKind::Proof;
+    proof.state = StepState::Running;
+    proof.slice = Some(S2.into());
+    store::write_step(&ops, &proof).unwrap();
+
+    // A merged slice keeps its bundles for `evidence_keep_days` after its merge.
+    let day = chrono::Duration::days(1);
+    let gc = |now| caster_engine::evidence::gc(&ops, 30, now).unwrap();
+    assert_eq!(gc(merged_at + chrono::Duration::days(30) - day), Vec::<String>::new());
+    assert!(bundle.exists() && link.exists() && running.exists());
+    // Then they go, the link itself and never what it points to, and the slice's directory with them; the running
+    // proof's bundle stays.
+    assert_eq!(
+        gc(merged_at + chrono::Duration::days(30) + day),
+        [format!("{S1}/{}", "a".repeat(40)), format!("{S1}/{}", "b".repeat(40))]
+    );
+    assert!(!ops.join("evidence").join(S1).exists(), "{}", bundle.display());
+    untouched(&kept);
+    assert!(running.join("alpha.check/manifest.json").is_file());
+    // Once the proof step ended with no receipt, its bundle is read by nothing and goes; but while a step record does
+    // not read, nothing goes.
+    proof.state = StepState::Failed;
+    store::write_step(&ops, &proof).unwrap();
+    let broken = files::steps_dir(&ops).join("20260101-0002-proof-G1-S3.json");
+    std::fs::write(&broken, "{ not json").unwrap();
+    let e = caster_engine::evidence::gc(&ops, 30, Utc::now()).unwrap_err();
+    assert!(e.message.contains("does not read now"), "{}", e.message);
+    assert!(running.exists());
+    std::fs::remove_file(&broken).unwrap();
+    assert_eq!(gc(Utc::now()), [format!("{S2}/{}", "d".repeat(40))]);
+    read_only(&kept, false);
+}
+
 // Machine leases (SP18.b, specialists §8): `@machine/display` in a slice's `touches` and `lease = "display"` on an
 // exam item serialize the work that takes the display.
 

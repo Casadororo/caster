@@ -75,6 +75,13 @@
           },
           "default": []
         },
+        "items": {
+          "description": "One verdict per rubric item of the review packet (docs/design/specialists.md §7.8): `review record` requires\nexactly one for each item of the packet recorded for the reviewed commit and none for any other, turns a\n`fail` into a finding of the item's severity ([`RUBRIC_SOURCE`]) and a `cant_tell` into an owner card. A\n`pass` is the reviewer's reading only: it passes no proof item. Empty when the packet has no rubric.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ItemVerdict"
+          }
+        },
         "also": {
           "description": "Notes outside the findings.",
           "type": "array",
@@ -196,7 +203,7 @@
           "default": null
         },
         "source": {
-          "description": "Who wrote the finding: empty for the reviewer's own, [`PROOF_SOURCE`] for one `review record` adds from the\nfailing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4). Only caster\nsets it: `review record` refuses a reviewer's finding that carries one, and a reviewer's schema leaves it out.",
+          "description": "Who wrote the finding: empty for the reviewer's own, [`PROOF_SOURCE`] for one `review record` adds from the\nfailing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4), [`RUBRIC_SOURCE`]\nfor one it adds from a reviewer's `fail` on a rubric item (§7.8). Only caster sets it: `review record` refuses\na reviewer's finding that carries one, and a reviewer's schema leaves it out.",
           "type": "string"
         }
       },
@@ -255,6 +262,38 @@
           "type": "string",
           "const": "no_change"
         }
+      ]
+    },
+    "ItemVerdict": {
+      "description": "A reviewer's verdict on one rubric item of its review packet (docs/design/specialists.md §7.8).",
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "The rubric item's `id`, as the packet names it.",
+          "type": "string",
+          "default": ""
+        },
+        "verdict": {
+          "$ref": "#/$defs/RubricVerdict",
+          "default": "cant_tell"
+        },
+        "note": {
+          "description": "Why, in one line: what falls short for a `fail`, what the evidence lacks for a `cant_tell`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "verdict"
+      ]
+    },
+    "RubricVerdict": {
+      "description": "What the evidence shows of a rubric question: yes (`pass`), no (`fail`), or nothing either way (`cant_tell`, the\nno-penalty exit: an owner card, never a finding).",
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail",
+        "cant_tell"
       ]
     },
     "ReviewFix": {

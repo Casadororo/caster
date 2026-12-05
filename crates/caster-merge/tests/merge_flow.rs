@@ -4902,7 +4902,12 @@ fn packet_lenses_join_specialist_head_and_entry() {
     // the slice is not reviewed with is refused.
     let lane = w.repo.lane_head(ID).unwrap().to_string();
     let file = w.review_file(ID, &lane, 1);
-    let text = std::fs::read_to_string(&file).unwrap();
+    // With a verdict on each rubric item of the packet (SP15.c).
+    let text = std::fs::read_to_string(&file).unwrap().replace(
+        "\"also\": []",
+        "\"items\": {\"alpha.edge\": \"pass\", \"alpha.tone\": \"pass\", \"alpha.grain\": \"pass\", \
+         \"beta.size\": \"pass\"}, \"also\": []",
+    );
     std::fs::write(
         &file,
         text.replace("\"name\": \"correctness\"", "\"name\": \"security\""),
@@ -5052,4 +5057,246 @@ fn packet_prompt_prints_evidence_and_affected_in_fixed_order() {
     assert_eq!(code(run(input.clone())), ErrorCode::TxnConflict);
     std::fs::remove_file(listing_path(&w.ops, STEP)).unwrap();
     assert_eq!(code(run(input)), ErrorCode::TxnConflict);
+}
+
+// Per-item rubric verdicts (SP15.c, docs/design/specialists.md §7.8): the review answers each rubric item of its packet
+// `pass`, `fail` or `cant_tell`; a `fail` is a finding of the item's severity, a `cant_tell` an owner card with no
+// penalty, and a `pass` passes no proof item.
+
+/// A reviewer's final message for `id` at its lane head, scored on alpha's lens, with one finding of its own and
+/// `items` as its rubric verdicts; its path.
+fn rubric_review(w: &World, id: &str, items: serde_json::Value) -> PathBuf {
+    let lane = w.repo.lane_head(id).unwrap().to_string();
+    let review = serde_json::json!({"id": id, "sha": lane, "reviewer": "sonnet",
+        "lenses": [{"name": "look", "score": 8}], "verdict": "merge_with_fixes",
+        "confirmed": "the guide page reads as the brief says",
+        "findings": [{"n": 1, "severity": "SHOULD", "lens": "look", "file": "docs/guide/a.md", "line": 1,
+            "summary": "the page has no title", "evidence": "line 1", "failure_scenario": "an untitled page",
+            "fix": "add a title", "decision": null}],
+        "items": items, "also": []});
+    let path = w.repo.scratch().join(format!("rubric-review-{id}.md"));
+    std::fs::write(&path, format!("```json\n{review}\n```\n")).unwrap();
+    path
+}
+
+/// The recorded review of `id`.
+fn recorded_review(w: &World, id: &str) -> caster_contracts::review::Review {
+    let key = id.to_ascii_lowercase();
+    serde_json::from_str(&std::fs::read_to_string(review_path(&w.ops, &key)).unwrap()).unwrap()
+}
+
+/// The `ask.added` lines of the ledger.
+fn asks_added(w: &World) -> Vec<(Source, caster_contracts::ledger::AskAdded)> {
+    w.ledger()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            Event::AskAdded(a) => Some((l.src, a)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A `fail` adds a finding of the item's severity (MUST, NICE, SHOULD as the rubric weighs it) with `source = "rubric"`,
+/// after the reviewer's own, in the rubric's order, with the question and the reviewer's note; a `pass` adds none.
+/// Decide runs on them as on any finding, and a reviewer cannot write one itself.
+#[test]
+fn rubric_fail_verdict_becomes_finding_of_item_severity() {
+    use caster_contracts::review::{RUBRIC_SOURCE, Severity};
+    const ID: &str = "DOC1-S1";
+    let w = rubric_world(&[(ID, &[("docs/guide/a.md", "guide\n")])]);
+    let p = w.packet(ID).unwrap();
+    assert!(
+        p.prompt
+            .contains("\"items\": [{\"item\", \"verdict\": \"pass|fail|cant_tell\", \"note\"}]")
+    );
+    let items = serde_json::json!([
+        {"item": "beta.size", "verdict": "FAIL", "note": "the page is 3x its budget"},
+        {"item": "alpha.edge", "verdict": "fail", "note": "the edge breaks at 1 px"},
+        {"item": "alpha.tone", "verdict": "fail"},
+        {"item": "alpha.grain", "verdict": "pass", "note": "even"},
+    ]);
+    let out = w.record(ID, &rubric_review(&w, ID, items)).unwrap();
+    assert_eq!((out.findings, out.undecided.clone()), (4, vec![1, 2, 3, 4]));
+    let r = recorded_review(&w, ID);
+    assert!(r.findings[0].source.is_empty(), "the reviewer's own comes first");
+    let added: Vec<(u32, Severity, &str, &str)> = r.findings[1..]
+        .iter()
+        .map(|f| (f.n, f.severity, f.source.as_str(), f.evidence.as_str()))
+        .collect();
+    assert_eq!(
+        added,
+        [
+            (2, Severity::Must, RUBRIC_SOURCE, "the edge breaks at 1 px"),
+            (3, Severity::Nice, RUBRIC_SOURCE, ""),
+            (4, Severity::Should, RUBRIC_SOURCE, "the page is 3x its budget"),
+        ]
+    );
+    let sha7 = &r.sha[..7];
+    assert_eq!(
+        r.findings[1].summary,
+        format!("rubric item alpha.edge fails at {sha7}: Is the edge visible at 1 px?")
+    );
+    assert!(
+        r.findings[1]
+            .failure_scenario
+            .contains("against the golden specialists/alpha/proof/golden/g.png"),
+        "{:?}",
+        r.findings[1]
+    );
+    assert_eq!(r.items.len(), 4, "the verdicts are recorded as given");
+    assert!(asks_added(&w).is_empty(), "a fail or a pass raises no card");
+    w.decide(ID, 2, DecisionValue::Fix)
+        .expect("a rubric finding is decided as any");
+
+    // A reviewer's finding that claims the rubric's source is refused.
+    let path = rubric_review(
+        &w,
+        ID,
+        serde_json::json!({"alpha.edge": "pass", "alpha.tone": "pass",
+        "alpha.grain": "pass", "beta.size": "pass"}),
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace(
+            "\"fix\":\"add a title\"",
+            "\"fix\":\"add a title\",\"source\":\"rubric\"",
+        ),
+    )
+    .unwrap();
+    let e = w.record(ID, &path).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ReviewInvalid);
+    assert!(e.message.contains("finding 1 carries a `source`"), "{}", e.message);
+}
+
+/// A `cant_tell` raises one owner card per item (`ask.added`), grouped under the item's specialist, naming the slice in
+/// `blocks` with no step waiting on it, and adds no finding: no penalty. Recording the same review again raises no
+/// second card.
+#[test]
+fn cant_tell_verdict_raises_owner_card() {
+    const ID: &str = "DOC1-S1";
+    let w = rubric_world(&[(ID, &[("docs/guide/a.md", "guide\n")])]);
+    w.packet(ID).unwrap();
+    let items = serde_json::json!([
+        {"item": "alpha.edge", "verdict": "pass"},
+        {"item": "alpha.tone", "verdict": "can't tell", "note": "no image shows the palette"},
+        {"item": "alpha.grain", "verdict": "pass"},
+        {"item": "beta.size", "verdict": "cant_tell"},
+    ]);
+    let path = rubric_review(&w, ID, items);
+    let out = w.record(ID, &path).unwrap();
+    assert_eq!(out.findings, 1, "a cant_tell is no finding");
+    let r = recorded_review(&w, ID);
+    let sha7 = r.sha[..7].to_string();
+    let asks = asks_added(&w);
+    let got: Vec<(&str, &str, &[String], Option<&str>)> = asks
+        .iter()
+        .map(|(_, a)| {
+            (
+                a.title.as_str(),
+                a.group.as_str(),
+                a.blocks.as_slice(),
+                a.step.as_deref(),
+            )
+        })
+        .collect();
+    let alpha = format!("{ID} at {sha7}: the review cannot tell rubric item alpha.tone");
+    let beta = format!("{ID} at {sha7}: the review cannot tell rubric item beta.size");
+    assert_eq!(
+        got,
+        [
+            (alpha.as_str(), "alpha", &[ID.to_string()][..], None),
+            (beta.as_str(), "beta", &[ID.to_string()][..], None),
+        ]
+    );
+    assert!(
+        asks.iter().all(|(src, _)| src.cli.as_deref() == Some("review.record")),
+        "{asks:?}"
+    );
+    let text = std::fs::read_to_string(w.ops.join("questions.md")).unwrap();
+    for want in [
+        "## alpha",
+        "## beta",
+        "\"alpha.tone\"",
+        "\"Does the tone stay calm?\"",
+        "The reviewer's note: no image shows the palette",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    let loc = caster_core::locale::resolve(&caster_contracts::config::ProjectConfig::default());
+    let open: Vec<String> = caster_formats::questions::parse(&text, &loc)
+        .into_iter()
+        .filter(|q| q.is_open())
+        .map(|q| q.title)
+        .collect();
+    assert_eq!(open.len(), 2, "{open:?}");
+    // The same review recorded again raises no second card.
+    w.record(ID, &path).unwrap();
+    assert_eq!(asks_added(&w).len(), 2);
+    assert_eq!(std::fs::read_to_string(w.ops.join("questions.md")).unwrap(), text);
+}
+
+/// The review answers every rubric item of its packet once, and nothing else: a missing verdict, one on an item the
+/// packet does not hold, two on one item, or one with no verdict is refused (`REVIEW_INVALID`). Answered all `pass`, it
+/// records, and the merge still refuses the slice without a receipt: a pass passes no proof item.
+#[test]
+fn review_record_refuses_missing_item_verdict() {
+    const ID: &str = "DOC1-S1";
+    let w = rubric_world(&[(ID, &[("docs/guide/a.md", "guide\n")])]);
+    w.packet(ID).unwrap();
+    let refused = |items: serde_json::Value, want: &str| {
+        let e = w.record(ID, &rubric_review(&w, ID, items)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ReviewInvalid, "{}", e.message);
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    };
+    refused(
+        serde_json::json!([{"item": "alpha.edge", "verdict": "pass"}]),
+        "no verdict for the rubric items \"alpha.tone\", \"alpha.grain\", \"beta.size\"",
+    );
+    refused(
+        serde_json::json!(null),
+        "no verdict for the rubric items \"alpha.edge\"",
+    );
+    let all = |extra: serde_json::Value| {
+        let mut v = serde_json::json!([
+            {"item": "alpha.edge", "verdict": "pass"}, {"item": "alpha.tone", "verdict": "pass"},
+            {"item": "alpha.grain", "verdict": "pass"}, {"item": "beta.size", "verdict": "pass"},
+        ]);
+        v.as_array_mut().unwrap().push(extra);
+        v
+    };
+    refused(
+        all(serde_json::json!({"item": "alpha.nope", "verdict": "fail"})),
+        "\"alpha.nope\" is no rubric item of the review packet",
+    );
+    refused(
+        all(serde_json::json!({"item": "alpha.edge", "verdict": "fail"})),
+        "rubric item alpha.edge has two verdicts",
+    );
+    refused(
+        serde_json::json!([{"item": "alpha.edge"}]),
+        "rubric item alpha.edge has no verdict",
+    );
+    refused(
+        serde_json::json!([{"item": "alpha.edge", "verdict": "maybe"}]),
+        "unknown variant `maybe`",
+    );
+    assert!(!w.kinds().contains(&"review.recorded"), "nothing was recorded");
+    // With no packet recorded for the commit, no rubric was asked: verdicts then are refused.
+    let packet = packet_path(&w.ops, "doc1-s1");
+    let kept = std::fs::read(&packet).unwrap();
+    std::fs::remove_file(&packet).unwrap();
+    refused(
+        serde_json::json!({"alpha.edge": "pass"}),
+        "no whole review packet recorded for",
+    );
+    std::fs::write(&packet, kept).unwrap();
+
+    let ok =
+        serde_json::json!({"alpha.edge": "pass", "alpha.tone": "pass", "alpha.grain": "pass", "beta.size": "pass"});
+    let out = w.record(ID, &rubric_review(&w, ID, ok)).unwrap();
+    assert_eq!(out.findings, 1);
+    w.decide_all(ID, 1);
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
 }

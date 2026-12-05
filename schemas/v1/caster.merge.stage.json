@@ -102,7 +102,7 @@
           "default": null
         },
         "source": {
-          "description": "Who wrote the finding: empty for the reviewer's own, [`PROOF_SOURCE`] for one `review record` adds from the\nfailing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4). Only caster\nsets it: `review record` refuses a reviewer's finding that carries one, and a reviewer's schema leaves it out.",
+          "description": "Who wrote the finding: empty for the reviewer's own, [`PROOF_SOURCE`] for one `review record` adds from the\nfailing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4), [`RUBRIC_SOURCE`]\nfor one it adds from a reviewer's `fail` on a rubric item (§7.8). Only caster sets it: `review record` refuses\na reviewer's finding that carries one, and a reviewer's schema leaves it out.",
           "type": "string"
         }
       },

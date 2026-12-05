@@ -24,6 +24,12 @@ pub struct Review {
     /// What the reviewer confirmed against the code.
     pub confirmed: String,
     pub findings: Vec<Finding>,
+    /// One verdict per rubric item of the review packet (docs/design/specialists.md §7.8): `review record` requires
+    /// exactly one for each item of the packet recorded for the reviewed commit and none for any other, turns a
+    /// `fail` into a finding of the item's severity ([`RUBRIC_SOURCE`]) and a `cant_tell` into an owner card. A
+    /// `pass` is the reviewer's reading only: it passes no proof item. Empty when the packet has no rubric.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ItemVerdict>,
     /// Notes outside the findings.
     pub also: Vec<String>,
     /// The fix of this review's FIX items (or of a conflict of its merge), when the engine's fix step made one in
@@ -110,6 +116,56 @@ pub enum Severity {
 /// The [`Finding::source`] of a finding the engine wrote from a proof receipt (docs/design/specialists.md §5.4).
 pub const PROOF_SOURCE: &str = "proof";
 
+/// The [`Finding::source`] of a finding `review record` wrote from a reviewer's `fail` on a rubric item
+/// (docs/design/specialists.md §7.8).
+pub const RUBRIC_SOURCE: &str = "rubric";
+
+/// A reviewer's verdict on one rubric item of its review packet (docs/design/specialists.md §7.8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ItemVerdict {
+    /// The rubric item's `id`, as the packet names it.
+    pub item: String,
+    pub verdict: RubricVerdict,
+    /// Why, in one line: what falls short for a `fail`, what the evidence lacks for a `cant_tell`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl ItemVerdict {
+    pub fn new(item: impl Into<String>, verdict: RubricVerdict, note: impl Into<String>) -> Self {
+        Self {
+            item: item.into(),
+            verdict,
+            note: note.into(),
+        }
+    }
+}
+
+/// What the evidence shows of a rubric question: yes (`pass`), no (`fail`), or nothing either way (`cant_tell`, the
+/// no-penalty exit: an owner card, never a finding).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RubricVerdict {
+    Pass,
+    Fail,
+    #[default]
+    CantTell,
+}
+
+impl RubricVerdict {
+    /// The word of the verdict in JSON and in a review's Markdown form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            _ => "cant_tell",
+        }
+    }
+}
+
 /// One finding. `decision` is null until the orchestrator decides it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -127,8 +183,9 @@ pub struct Finding {
     pub fix: String,
     pub decision: Option<Decision>,
     /// Who wrote the finding: empty for the reviewer's own, [`PROOF_SOURCE`] for one `review record` adds from the
-    /// failing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4). Only caster
-    /// sets it: `review record` refuses a reviewer's finding that carries one, and a reviewer's schema leaves it out.
+    /// failing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4), [`RUBRIC_SOURCE`]
+    /// for one it adds from a reviewer's `fail` on a rubric item (§7.8). Only caster sets it: `review record` refuses
+    /// a reviewer's finding that carries one, and a reviewer's schema leaves it out.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub source: String,
 }
