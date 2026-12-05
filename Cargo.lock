@@ -2948,8 +2948,12 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
+ "caster",
+ "caster-adopt",
  "caster-contracts",
+ "caster-io",
  "caster-op",
+ "caster-templates",
  "chrono",
  "clap",
  "globset",

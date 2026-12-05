@@ -3,6 +3,7 @@
 //! Run as `cargo run -p xtask --locked -- <command>`. Every check prints one line per finding and a summary,
 //! and exits 0 when clean, 1 on findings and 2 when it could not run.
 
+mod acceptance;
 mod app;
 mod budgets;
 mod capabilities;
@@ -73,6 +74,8 @@ enum Cmd {
     Screenshots(screenshots::ScreenshotsArgs),
     /// The desktop app: build it, generate its TypeScript (`gen --check` for drift), run it (docs/design/app.md §5.4).
     App(app::AppArgs),
+    /// The agent-run acceptance harness: plays the owner on a project it makes (docs/design/acceptance.md).
+    Acceptance(acceptance::AcceptanceArgs),
 }
 
 fn main() -> ExitCode {
@@ -96,5 +99,6 @@ fn main() -> ExitCode {
         Cmd::Install(args) => install::run(args),
         Cmd::Screenshots(args) => screenshots::run(args),
         Cmd::App(args) => app::run(args),
+        Cmd::Acceptance(args) => acceptance::run(args),
     }
 }

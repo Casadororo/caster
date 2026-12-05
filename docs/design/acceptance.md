@@ -98,8 +98,10 @@ A following change records the facts in `fixtures/claude-code-facts/` and `docs/
 | 5 Proof | armed exams, proof jobs, receipts, a failing item as a MUST finding and its fix, the reviewer's evidence copy, `proof show` withheld; the harness's own lanes carry a bad exam, a dropped item and an unproven class change, refused `EXAM_INVALID`, `RATCHET`, `PROOF_MISSING`; one `--loosen` | after SP10.b-d, SP11.b, SP12.b-c, SP13.a-b, SP13.d, SP14.a, SP15.a, SP15.d, SP16.a |
 | 6 Correction, certification | cut B | if cut B stays in 0.3 |
 
-Stages 0 to 4 run on what is pushed (MVP-1, SP10.a, SP11.a, SP12.a) plus SP18.a, once A1 to A4 and A6 land. Not
-probed: F-BASH, F-PNG, F-IMG, F-WIN, F-LOCK (no display, no heavy build); U1, F-ENTRY, F-DMI (the owner types them).
+`smoke` (A1) runs before them when asked (`--stages smoke`): it adopts a one-file project, answers one card from the
+table, starts the engine held and stops it, with no agent step, so it proves the harness at no quota under `--scripted`.
+Stages 0 to 4 run on what is pushed (MVP-1, SP10.a, SP11.a, SP12.a) plus SP18.a, once A1 to A4 and A6 land. Not probed:
+F-BASH, F-PNG, F-IMG, F-WIN, F-LOCK (no display, no heavy build); U1, F-ENTRY, F-DMI (the owner types them).
 
 The acceptance does not exercise SP13.c, SP14.b, SP14.c, SP15.b, SP15.c, SP15.e, SP16.b, SP17.a, SP17.b,
 SP18.b-SP18.f and SP19.a-SP19.f (20 of 38): fail-to-pass, hand-offs between fronts, rubrics and their verdicts, kill
@@ -112,8 +114,8 @@ stage that shows them. SP20.a stays, rescoped to what ships.
 
 | ID | Size | Change | Files |
 |---|---|---|---|
-| A1 | M, review | xtask: the harness: record, project, guards, owner context, canary, caps, watchdog, report, `stop`, `--resume`, `--scripted` | `xtask/Cargo.toml` (internal edges to `caster`, `caster-op`, `caster-adopt`, `caster-templates`: full gate), `xtask/src/acceptance/mod.rs` (new), `xtask/src/main.rs` |
-| A2 | M | xtask: stages 1 to 4: the seed project, drafts, the card table, the checks | `xtask/src/acceptance/scenario.rs`, `xtask/src/acceptance/seed/**` (new) |
+| A1 | M, review | xtask: the harness: record, project, guards, owner context, canary, caps, watchdog, report, `stop`, `--resume`, `--scripted`, and its own `smoke` stage | `xtask/Cargo.toml` (internal edges to `caster`, `caster-op`, `caster-adopt`, `caster-templates`, and `caster-io` for the ancestor walk, the detached watchdog and the ledger: full gate), `xtask/src/acceptance/` (new: `mod.rs`, `record.rs`, `owner.rs`, `report.rs`, `smoke.rs`), `xtask/src/capabilities.rs` (CAP001: xtask takes the caster lib), `xtask/src/main.rs`, `xtask/tests/acceptance.rs` |
+| A2 | M | xtask: stages 0 to 4: the seed project, drafts, the card table, the checks | `xtask/src/acceptance/scenario.rs`, `xtask/src/acceptance/seed/**` (new); `mod scenario;` and its stages in `built_stages` (`mod.rs`) |
 | A3 | S, review | engine: steps pass `--plugin-dir` from the user config's `[claude] plugin_dir` (machine scope: no lane sets it) | `crates/caster-contracts/src/config.rs`, `crates/caster-claude/src/headless.rs`, `crates/caster-engine/src/claude.rs`, `schemas/v1/`, `docs/design/engine.md` §4 |
 | A4 | M | xtask real: its project moves to the temp dir; a probe agent without the Skill tool names a skill holding a nonce in `skills:` by bare name, and a control agent names a missing one, each launched by one exact Agent call; V2 from the nonce in the subagent's own output (SubagentStop), V11 and F-AT from SubagentStart; one `--agent` session from `--plugin-dir`; records the facts | `xtask/src/real.rs`, `fixtures/claude-code-facts/` (new file), `docs/design/engine.md` §14 |
 | A5 | M | xtask: stage 5, after its items | `xtask/src/acceptance/scenario.rs` |

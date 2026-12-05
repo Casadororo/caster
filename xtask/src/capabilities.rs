@@ -317,10 +317,12 @@ pub fn tier_findings(ms: &[Member]) -> Vec<Finding> {
                 (Some((_, allowed)), _) => allowed.contains(&dep.as_str()),
                 (None, Some(t)) => match own {
                     3 => t < 3 && dep != "caster-testkit",
-                    // Tier 4 takes anything below it; the engine and desktop app also take the caster lib.
+                    // Tier 4 takes anything below it; the engine, the desktop app and xtask (its acceptance harness
+                    // plays the owner in-process, docs/design/acceptance.md §2; never shipped) also take the caster
+                    // lib.
                     4 => {
                         (t < 4 && dep != "caster-testkit")
-                            || (matches!(m.name.as_str(), "caster-engine" | "caster-app") && dep == "caster")
+                            || (matches!(m.name.as_str(), "caster-engine" | "caster-app" | "xtask") && dep == "caster")
                     }
                     _ => t < own,
                 },

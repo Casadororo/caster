@@ -11,7 +11,13 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The acceptance harness (docs/design/acceptance.md §2) plays the owner in-process: the caster lib and its ops.
+caster.workspace = true
+caster-adopt.workspace = true
 caster-contracts.workspace = true
+caster-io.workspace = true
+caster-op.workspace = true
+caster-templates.workspace = true
 chrono.workspace = true
 clap.workspace = true
 globset.workspace = true
@@ -26,7 +32,6 @@ walkdir.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
-caster-op.workspace = true
 insta.workspace = true
 jsonschema.workspace = true
 predicates.workspace = true
