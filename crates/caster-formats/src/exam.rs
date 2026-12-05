@@ -20,6 +20,14 @@ pub const SETTABLE: &[&str] = &["scene"];
 /// The most characters of an item's `label`.
 pub const LABEL_MAX: usize = 200;
 
+/// The largest exam a reader takes: 256 KiB, as a specialist's canon file.
+pub const EXAM_MAX_BYTES: u64 = 256 * 1024;
+
+/// The path of the specialist `id`'s exam: `specialists/<id>/proof/exam.toml`.
+pub fn exam_path(id: &str) -> String {
+    format!("specialists/{id}/proof/exam.toml")
+}
+
 /// A placeholder of an item's `args`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

@@ -149,6 +149,7 @@
         "BUDGET_HOLD",
         "RUN_ACTIVE",
         "REPORT_INVALID",
+        "EVIDENCE_TOO_LARGE",
         "PROVIDER_UNAVAILABLE",
         "PROVIDER_AUTH",
         "EXECUTOR_FAILED",

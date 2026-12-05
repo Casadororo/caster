@@ -31,7 +31,7 @@
 use crate::config::{PathScope, path_inside, paths_overlap, protected_paths};
 use crate::ids::IdGrammar;
 use caster_contracts::config::{ProjectConfig, SpecialistSection};
-use caster_contracts::proof::{Exam, ExamItem, ExamLease, ExamThreshold};
+use caster_contracts::proof::{Exam, ExamItem, ExamLease, ExamThreshold, ThresholdDirection};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The instrument extensions the runner starts, and how: `.py` with `python -I`, `.ps1` with PowerShell, `.sh` with
@@ -877,6 +877,78 @@ fn touches(globs: &[String], paths: &[String]) -> bool {
         };
         PathScope::new(&[glob]).map_or(true, |scope| paths.iter().any(|p| scope.holds(p)))
     })
+}
+
+// ───────────────────────────── the engine's judgement
+
+/// Whether a run's `value` meets its item's threshold (docs/design/specialists.md §7.3 step 7): the engine's
+/// judgement, never the instrument's. `from_file` is the bound `threshold_from` names, read at the integration head
+/// by the caller ([`threshold_value`]), `None` when the item has none. Returns the verdict and the comparison in words
+/// (`palette_de 3.5, at most 2`); `Err` why the value cannot be judged: no threshold, more than one metric, a band
+/// without both ends or with `threshold_from`, no direction, or a bound that is missing or not finite.
+pub fn meets(item: &ExamItem, value: f64, from_file: Option<f64>) -> Result<(bool, String), String> {
+    let mut metrics = item.threshold.iter();
+    let (Some((metric, t)), None) = (metrics.next(), metrics.next()) else {
+        return Err(if item.threshold.is_empty() {
+            "it has no threshold".into()
+        } else {
+            "its threshold names more than one metric".into()
+        });
+    };
+    if !value.is_finite() {
+        return Err(format!("{metric} is not a finite number"));
+    }
+    if t.min.is_some() || t.max.is_some() {
+        let (Some(min), Some(max)) = (t.min, t.max) else {
+            return Err(format!("the band of {metric} lacks an end"));
+        };
+        if item.threshold_from.is_some() || !min.is_finite() || !max.is_finite() || min > max {
+            return Err(format!("the band of {metric} does not read"));
+        }
+        return Ok((
+            (min..=max).contains(&value),
+            format!("{metric} {value}, within {min} to {max}"),
+        ));
+    }
+    let bound = match (&item.threshold_from, from_file) {
+        (Some(_), Some(b)) => b,
+        (Some(f), None) => return Err(format!("its threshold_from {}#{} gave no number", f.path, f.key)),
+        (None, _) => t
+            .value
+            .ok_or_else(|| format!("the threshold of {metric} has no value"))?,
+    };
+    if !bound.is_finite() {
+        return Err(format!("the threshold of {metric} is not a finite number"));
+    }
+    match t.direction {
+        Some(ThresholdDirection::LowerIsTighter) => Ok((value <= bound, format!("{metric} {value}, at most {bound}"))),
+        Some(ThresholdDirection::HigherIsTighter) => {
+            Ok((value >= bound, format!("{metric} {value}, at least {bound}")))
+        }
+        _ => Err(format!("the threshold of {metric} has no direction")),
+    }
+}
+
+/// The number at the dotted `key` of a hand-off file's `text` (`threshold_from`, docs/design/specialists.md §3.3): a
+/// `.toml` file read as TOML, a `.json` file as JSON, by `path`'s extension; an integer or a finite float. `Err` why
+/// not: another extension, a file that does not parse, a key that names nothing, or a value that is no number.
+pub fn threshold_value(path: &str, text: &str, key: &str) -> Result<f64, String> {
+    let lower = path.to_ascii_lowercase();
+    let root: serde_json::Value = if lower.ends_with(".toml") {
+        let v: toml::Value = toml::from_str(text).map_err(|_| format!("{path} does not parse as TOML"))?;
+        serde_json::to_value(v).map_err(|_| format!("{path} does not read as data"))?
+    } else if lower.ends_with(".json") {
+        serde_json::from_str(text).map_err(|_| format!("{path} does not parse as JSON"))?
+    } else {
+        return Err(format!("{path} is neither a .toml nor a .json file"));
+    };
+    let mut at = &root;
+    for part in key.split('.') {
+        at = at.get(part).ok_or_else(|| format!("{path} has no key {key}"))?;
+    }
+    at.as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| format!("{key} in {path} is not a finite number"))
 }
 
 #[cfg(test)]
@@ -1732,5 +1804,49 @@ args       = "--out {out}"
         // Refused lines alone still make a proof step: the brief asked for a check.
         let s = select(&cfg(), &exams(), &paths, "", &lines[2..3]);
         assert!(s.runs.is_empty() && !s.is_empty());
+    }
+
+    #[test]
+    fn engine_judges_values_by_direction_band_and_threshold_from() {
+        let with = |t: ExamThreshold, from: bool| {
+            let mut i = ExamItem::default();
+            i.threshold.insert("de".into(), t);
+            if from {
+                let mut f = caster_contracts::proof::ThresholdFrom::default();
+                f.path = "handoff/limits.toml".into();
+                f.key = "palette.de".into();
+                i.threshold_from = Some(f);
+            }
+            i
+        };
+        let mut lower = ExamThreshold::default();
+        lower.value = Some(2.0);
+        lower.direction = Some(ThresholdDirection::LowerIsTighter);
+        assert_eq!(
+            meets(&with(lower.clone(), false), 2.0, None),
+            Ok((true, "de 2, at most 2".into()))
+        );
+        assert_eq!(meets(&with(lower.clone(), false), 2.5, None).map(|r| r.0), Ok(false));
+        // `threshold_from` gives the bound; without its number the value cannot be judged.
+        assert_eq!(meets(&with(lower.clone(), true), 2.5, Some(3.0)).map(|r| r.0), Ok(true));
+        assert!(meets(&with(lower, true), 2.5, None).is_err());
+        let mut band = ExamThreshold::default();
+        band.min = Some(1.0);
+        band.max = Some(3.0);
+        assert_eq!(meets(&with(band.clone(), false), 3.0, None).map(|r| r.0), Ok(true));
+        assert_eq!(meets(&with(band, false), 0.5, None).map(|r| r.0), Ok(false));
+        assert!(meets(&ExamItem::default(), 1.0, None).is_err(), "no threshold");
+        let mut none = ExamThreshold::default();
+        none.value = Some(1.0);
+        assert!(meets(&with(none, false), 1.0, None).is_err(), "no direction");
+
+        assert_eq!(threshold_value("a.toml", "[palette]\nde = 3\n", "palette.de"), Ok(3.0));
+        assert_eq!(
+            threshold_value("a.json", r#"{"palette": {"de": 2.5}}"#, "palette.de"),
+            Ok(2.5)
+        );
+        assert!(threshold_value("a.json", r#"{"palette": {"de": "2"}}"#, "palette.de").is_err());
+        assert!(threshold_value("a.yaml", "de: 2", "de").is_err());
+        assert!(threshold_value("a.toml", "x = 1", "palette.de").is_err());
     }
 }

@@ -225,6 +225,11 @@ pub struct ReceiptItem {
     /// Its evidence directory under the ops dir, `/`-separated; empty when it left none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub evidence: String,
+    /// Why it did not pass, in one line, when the engine knows: the value against its threshold, how it crashed,
+    /// what kept it from running, or `EVIDENCE_TOO_LARGE: ...`. Words for the owner and the reviewer; `result` is
+    /// what counts.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// How a run ended (§7.1): only `pass` passes; a timeout, crash, missing result or unarmed item is a failure.
@@ -234,7 +239,8 @@ pub struct ReceiptItem {
 pub enum ItemResult {
     /// Its value met the integration head's threshold.
     Pass,
-    /// Its value missed the threshold.
+    /// Its value missed the threshold, or the engine failed it for its evidence (over `[proof] evidence_cap_mb`:
+    /// `EVIDENCE_TOO_LARGE`, in its note).
     Fail,
     /// Its process tree was killed at its timeout.
     Timeout,
@@ -317,4 +323,45 @@ pub struct FingerprintLine {
     /// The command as the config writes it.
     pub command: String,
     pub output: String,
+}
+
+/// `manifest.json` of one run's evidence, `@ops/evidence/<ID>/<subject>/<run>/` (docs/design/specialists.md §7.4):
+/// what the proof worker moved there after the run's process tree ended, each file hashed. Written by the engine's
+/// worker only; a reader checks the directory's listing against it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EvidenceManifest {
+    /// The slice.
+    pub id: String,
+    /// The proof step.
+    pub step: String,
+    /// The would-be merge commit the run measured, a full SHA.
+    pub subject: String,
+    /// The item, `<specialist>.<name>`.
+    pub item: String,
+    /// The run's settable values (`scene`).
+    pub args: BTreeMap<String, String>,
+    /// The instrument, a repository path, and the SHA-256 of the file that ran (restored from the integration head).
+    pub instrument: String,
+    pub instrument_sha256: String,
+    /// What ran: the program, then its arguments.
+    pub argv: Vec<String>,
+    /// Every file, `/`-separated under the directory, sorted.
+    pub files: Vec<EvidenceFile>,
+    /// The bytes of every file together.
+    pub bytes: u64,
+    /// The files were over `[proof] evidence_cap_mb` and were not kept: only this manifest lists them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub over_cap: bool,
+}
+
+/// One evidence file of a [`EvidenceManifest`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EvidenceFile {
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
 }

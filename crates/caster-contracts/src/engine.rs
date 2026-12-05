@@ -240,6 +240,24 @@ pub struct StepAgent {
     pub echo: Option<EchoCheck>,
 }
 
+/// What a proof step measures (specialists §7.3): full SHAs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StepProof {
+    /// The lane head measured.
+    pub lane_head: String,
+    /// The integration head the items were read at.
+    pub integration: String,
+    /// The would-be merge commit the items ran on, once made.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    /// The SHA-256 of the receipt the step recorded, its JSON as the ledger holds it: a `proof.ran` line naming the
+    /// step counts only with this digest, so a line appended under the step's name with other content does not.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub receipt: String,
+}
+
 /// The worker of a job step (specialists §7.3, engine §3.4): the `caster-engine job` process the engine started
 /// outside its tick, which runs the job's items in turn and writes one result file per item.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -354,6 +372,10 @@ pub struct StepRecord {
     /// A job step's worker (specialists §7.3, engine §3.4): absent for every step that runs no job.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job: Option<StepJob>,
+    /// A proof step's pair (specialists §7.3): what it measures. A receipt counts only with its step's done record
+    /// of the same slice and lane head.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof: Option<StepProof>,
     /// The owner questions (`Q<n>`) a waiting step waits on: the ones its final message named, all of them asked by
     /// this step (engine §7).
     pub questions: Vec<String>,

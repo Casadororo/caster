@@ -125,6 +125,10 @@ pub struct JobItem {
     pub env: JobEnv,
     /// At this many seconds the worker kills the item's process tree, and the item fails.
     pub timeout_secs: u64,
+    /// A proof job's run ([`crate::proof`]): the worker runs it in-process (a proof tree prepared, the instrument
+    /// run, its evidence kept), never `program`, which is then empty, as are `argv` and `cwd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<crate::proof::ProofRun>,
 }
 
 impl JobItem {
@@ -140,7 +144,7 @@ impl JobItem {
 }
 
 /// `job.json`: what the engine asked the worker to run.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobSpec {
     pub v: u32,
@@ -151,11 +155,15 @@ pub struct JobSpec {
     /// and runs nothing more, also when it is started again (setup commands).
     #[serde(default)]
     pub keep_going: bool,
+    /// A proof job's own part (specialists §7.3): what every run reads, as the engine decided it at the step's
+    /// start. Its items are all proof runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<crate::proof::ProofJob>,
 }
 
 /// `results/<n>.json`: one finished item, as its worker saw it. The engine judges it ([`ItemResult::ok`]); nothing
 /// in the file says pass.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemResult {
     /// The item's number, from 1: it must be the file's.
@@ -173,6 +181,10 @@ pub struct ItemResult {
     /// The last lines of its output, secrets redacted and control characters dropped.
     #[serde(default)]
     pub tail: String,
+    /// A proof run's end as the runner read it (specialists §7.3): its value, never a pass; the engine compares the
+    /// value with the threshold itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<crate::proof::ProofResult>,
 }
 
 impl ItemResult {
@@ -207,7 +219,7 @@ pub struct RunningItem {
 }
 
 /// What a job step is asked to run.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct JobTask {
     /// The step ID (`<date>-<seq>-<kind>-<slice>`), also the job directory's name.
     pub step: String,
@@ -216,6 +228,8 @@ pub struct JobTask {
     pub items: Vec<JobItem>,
     /// [`JobSpec::keep_going`].
     pub keep_going: bool,
+    /// [`JobSpec::proof`].
+    pub proof: Option<crate::proof::ProofJob>,
 }
 
 impl JobTask {
@@ -226,6 +240,7 @@ impl JobTask {
             step: self.step.clone(),
             items: self.items.clone(),
             keep_going: self.keep_going,
+            proof: self.proof.clone(),
         }
     }
 }
@@ -487,6 +502,9 @@ pub fn check(spec: &JobSpec) -> Result<(), CasterError> {
     if spec.items.is_empty() || spec.items.len() > MAX_ITEMS {
         return Err(usage(format!("a job has 1 to {MAX_ITEMS} items")));
     }
+    if let Some(job) = &spec.proof {
+        crate::proof::check_job(job).map_err(|why| usage(format!("job.json: {why}")))?;
+    }
     let mut names = BTreeSet::new();
     for (i, item) in spec.items.iter().enumerate() {
         let n = i + 1;
@@ -497,6 +515,21 @@ pub fn check(spec: &JobSpec) -> Result<(), CasterError> {
         }
         if !names.insert(name.to_string()) {
             return Err(bad("its name is another item's"));
+        }
+        if item.timeout_secs == 0 || item.timeout_secs > MAX_TIMEOUT_SECS {
+            return Err(bad(&format!("its timeout must be 1 to {MAX_TIMEOUT_SECS} seconds")));
+        }
+        match (&spec.proof, &item.run) {
+            (Some(_), Some(run)) => {
+                if !item.program.is_empty() || !item.argv.is_empty() || !item.cwd.is_empty() {
+                    return Err(bad("a proof run names no program, argument or directory"));
+                }
+                crate::proof::check_run(u32::try_from(i + 1).unwrap_or(u32::MAX), name, run)
+                    .map_err(|why| bad(&why))?;
+                continue;
+            }
+            (None, None) => {}
+            _ => return Err(bad("a proof job's items are proof runs, and only a proof job's")),
         }
         let program = Path::new(&item.program);
         let bare = !item.program.contains(['/', '\\']);
@@ -509,9 +542,6 @@ pub fn check(spec: &JobSpec) -> Result<(), CasterError> {
         let cwd = Path::new(&item.cwd);
         if !cwd.is_absolute() || !one_line(&item.cwd) || cwd.components().any(|c| c == Component::ParentDir) {
             return Err(bad("its working directory must be an absolute path with no `..`"));
-        }
-        if item.timeout_secs == 0 || item.timeout_secs > MAX_TIMEOUT_SECS {
-            return Err(bad(&format!("its timeout must be 1 to {MAX_TIMEOUT_SECS} seconds")));
         }
         let (named, set): (Vec<&String>, &BTreeMap<String, String>) = match &item.env {
             JobEnv::Clear { keep, set } => (keep.iter().collect(), set),
@@ -848,7 +878,10 @@ pub fn work(dir: &Path, env: &EnvFacts, now: DateTime<Utc>) -> Result<WorkReport
         let result = match write_new(&started, b"") {
             Ok(()) => {
                 report.ran.push(n);
-                run_item(dir, n, item, env)
+                match (&spec.proof, &item.run) {
+                    (Some(job), Some(run)) => crate::proof::work_run(dir, &spec, job, n, item, run, env),
+                    _ => run_item(dir, n, item, env),
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 report.interrupted.push(n);
@@ -896,6 +929,22 @@ fn own_process_group(cmd: &mut Command) {
     }
     #[cfg(not(unix))]
     let _ = cmd;
+}
+
+/// Names item `n`'s process in the job's `running.json` while it runs ([`RunningItem`]), so a kill of the worker,
+/// or the next worker, ends it too.
+pub(crate) fn note_running(dir: &Path, n: u32, pid: u32) {
+    let running = RunningItem {
+        n,
+        pid: Some(pid),
+        pid_started: process_started(pid),
+    };
+    let _ = caster_io::opsfs::write_json(&dir.join(files::JOB_RUNNING_FILE), &running);
+}
+
+/// Removes the job's `running.json`: no item process runs.
+pub(crate) fn clear_running(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(files::JOB_RUNNING_FILE));
 }
 
 /// Runs one item to its end or its timeout, its output on `logs/<n>.log`, and returns its result. While it runs,
@@ -1043,6 +1092,7 @@ mod tests {
             step: "20260101-0001-worktree-G1-S1".into(),
             items,
             keep_going: false,
+            proof: None,
         }
     }
 

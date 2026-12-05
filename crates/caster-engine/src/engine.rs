@@ -29,7 +29,8 @@ use crate::{mech, store};
 use caster_contracts::config::{ProjectConfig, RoleModel};
 use caster_contracts::economy::Verdict;
 use caster_contracts::engine::{
-    ConfirmedContract, EchoCheck, EngineState, EngineWord, PausedSpecialist, StepAgent, StepKind, StepRecord, StepState,
+    ConfirmedContract, EchoCheck, EngineState, EngineWord, PausedSpecialist, StepAgent, StepKind, StepProof,
+    StepRecord, StepState,
 };
 use caster_contracts::ledger::{EngineStarted, EngineStopped, Event, Role, StepEnded, StepStarted, StepWaiting};
 use caster_contracts::owner::Question;
@@ -226,6 +227,7 @@ fn step_for(kind: ActionKind) -> Option<(StepKind, bool)> {
         ActionKind::Review => Some((StepKind::Review, false)),
         ActionKind::Launch => Some((StepKind::Build, true)),
         ActionKind::Brief => Some((StepKind::Brief, false)),
+        ActionKind::Proof => Some((StepKind::Proof, false)),
         _ => None,
     }
 }
@@ -317,14 +319,14 @@ fn conflicted(error: Option<&str>) -> bool {
     error.is_some_and(|e| e.trim_start().starts_with(ErrorCode::MergeConflict.as_str()))
 }
 
-/// The slice's last merge step when its stage conflicted and no fix step is done since: the merge is a fix step's
-/// now (E3).
+/// The slice's last merge step when its stage conflicted, or its last proof step when its subject did (specialists
+/// §7.3), and no fix step is done since: the merge, or the proof, is a fix step's now (E3).
 fn last_conflict<'a>(steps: &'a [StepRecord], slice: &str) -> Option<&'a StepRecord> {
     let mut out = None;
     for s in steps.iter().filter(|s| s.slice.as_deref() == Some(slice)) {
         match (s.kind, s.state) {
-            (StepKind::Merge, StepState::Failed) if conflicted(s.error.as_deref()) => out = Some(s),
-            (StepKind::Merge, _) => out = None,
+            (StepKind::Merge | StepKind::Proof, StepState::Failed) if conflicted(s.error.as_deref()) => out = Some(s),
+            (StepKind::Merge | StepKind::Proof, _) => out = None,
             (StepKind::Fix, StepState::Done) => out = None,
             _ => {}
         }
@@ -506,7 +508,11 @@ fn builds_due<'a>(steps: &'a [StepRecord], view: &TickView) -> Vec<&'a StepRecor
     }
     let moved_on = |id: &str| {
         view.actions.iter().any(|a| {
-            a.id.as_deref() == Some(id) && matches!(a.kind, ActionKind::Review | ActionKind::Decide | ActionKind::Merge)
+            a.id.as_deref() == Some(id)
+                && matches!(
+                    a.kind,
+                    ActionKind::Proof | ActionKind::Review | ActionKind::Decide | ActionKind::Merge
+                )
         })
     };
     last.into_iter()
@@ -677,6 +683,14 @@ pub fn plan(
         .count();
     let max = usize::try_from(cfg.engine.max_agents.max(1)).unwrap_or(usize::MAX);
     let mut free = max.saturating_sub(running);
+    // Proof jobs take no `max_agents` slot (specialists §7.3). Every job shares the two proof trees
+    // (`.proof/display`, `.proof/headless`), which only one job at a time may reset and run in, so one proof job
+    // runs at a time: `[proof] max_jobs` above 1 waits for trees of each job's own.
+    let mut proofs = steps
+        .iter()
+        .filter(|s| s.kind == StepKind::Proof && s.state == StepState::Running)
+        .count();
+    let max_proofs = 1;
     let blocked = blocked_slices(view, steps);
     let mut held_back: Vec<String> = Vec::new();
     // The specialists that start nothing whose slices had a step to start (R-SPEC-05, specialists §9.2).
@@ -727,13 +741,19 @@ pub fn plan(
             held_back.push(slice.unwrap_or_default().to_string());
             continue;
         }
-        if kind == StepKind::Merge {
-            let merges = tries(steps, StepKind::Merge, false, slice, &a.why, run_started);
-            if merges.failed_in_row >= max_attempts {
-                left.push(left_note(StepKind::Merge.as_str(), slice, &merges));
+        if matches!(kind, StepKind::Merge | StepKind::Proof) {
+            let own = tries(steps, kind, false, slice, &a.why, run_started);
+            if own.failed_in_row >= max_attempts {
+                left.push(left_note(kind.as_str(), slice, &own));
                 continue;
             }
-            if needs_fix(view, steps, slice) {
+            // A proof whose subject conflicted takes the conflict path first: a fix step (specialists §7.3).
+            let fix = if kind == StepKind::Merge {
+                needs_fix(view, steps, slice)
+            } else {
+                slice.is_some_and(|id| last_conflict(steps, id).is_some())
+            };
+            if fix {
                 kind = StepKind::Fix;
             }
         }
@@ -769,6 +789,13 @@ pub fn plan(
                 closed = true;
                 break;
             }
+        } else if kind == StepKind::Proof {
+            // A job: it runs outside the tick and changes nothing the ranking reads until it ends.
+            if proofs >= max_proofs {
+                continue;
+            }
+            proofs += 1;
+            out.starts.push(start);
         } else {
             out.starts.push(start);
             closed = true;
@@ -1442,6 +1469,9 @@ impl Engine {
     /// A job step that ended, as the engine judged its results: done when every item passed, else failed. A
     /// launch's worktree step says how its `[lane] setup` went, as `lane setup` says it.
     fn job_ended(&mut self, rec: &mut StepRecord, end: JobEnd, now: DateTime<Utc>) {
+        if rec.kind == StepKind::Proof {
+            return self.proof_ended(rec, end, now);
+        }
         let total = rec.job.as_ref().map_or(0, |j| j.items);
         rec.state = if end.ok { StepState::Done } else { StepState::Failed };
         if rec.kind == StepKind::Worktree {
@@ -1950,6 +1980,7 @@ impl Engine {
                 ids.push(rec.step);
             }
             StepKind::Build if s.launch => ids.extend(self.launch(ctx, p, &s)),
+            StepKind::Proof => ids.push(self.proof_step(ctx, p, view, &s)),
             kind => {
                 // A plan and a brief run in the main checkout; a build, a review, a decide or a fix without its lane
                 // fails.
@@ -2018,6 +2049,7 @@ impl Engine {
             slice: rec.slice.clone(),
             items: setup_items(setup),
             keep_going: false,
+            proof: None,
         };
         rec.result = clip(&setup_line(worktree, total, true));
         match jobs::planned(&self.ops, &task) {
@@ -2038,6 +2070,98 @@ impl Engine {
                 self.fail(ctx, rec, why);
             }
         }
+    }
+
+    /// A proof step (specialists §7.3, [`crate::proof`]): recorded with the pair it measures, then its subject made
+    /// and its runs planned in the tick ([`crate::proof::start`]; a conflict fails it `MERGE_CONFLICT` with the
+    /// paths, and the slice's next proof is a fix step), its job recorded before its worker starts, so a recovery
+    /// finds the job's directory, then started; the runs go on outside the tick. Returns the step's ID.
+    fn proof_step(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView, s: &Start) -> String {
+        let slice = s.slice.clone().unwrap_or_default();
+        let mut rec = self.record_for(ctx, StepKind::Proof, s);
+        if let Some(due) = view.proof.due.get(&slice) {
+            let mut pair = StepProof::default();
+            pair.lane_head = due.lane_head.clone();
+            pair.integration = view.proof.integration.clone();
+            rec.proof = Some(pair);
+        }
+        self.begin(&rec, false);
+        let step = rec.step.clone();
+        let mut conflicts = Vec::new();
+        let started = match crate::proof::start(ctx, p, &view.proof, &self.ops, &step, &slice, &mut conflicts) {
+            Ok(started) => started,
+            Err(e) => {
+                rec.conflicts = conflicts;
+                self.fail(ctx, rec, format!("{}: {}", e.code.as_str(), e.message));
+                return step;
+            }
+        };
+        let runs = started.task.items.len().saturating_sub(1);
+        rec.result = clip(&format!(
+            "runs {runs} proof {} as a job on {}",
+            if runs == 1 { "item" } else { "items" },
+            started.proof.subject.get(..7).unwrap_or_default()
+        ));
+        rec.proof = Some(started.proof);
+        match jobs::planned(&self.ops, &started.task) {
+            Ok(job) => rec.job = Some(job),
+            Err(e) => {
+                let why = format!("the proof job cannot start: {}: {}", e.code.as_str(), e.message);
+                self.fail(ctx, rec, why);
+                return step;
+            }
+        }
+        self.persist(&rec);
+        match self.jobs.start(ctx, &started.task) {
+            Ok(job) => {
+                rec.job = Some(job);
+                self.persist(&rec);
+            }
+            Err(e) => {
+                let why = format!("the proof job did not start: {}: {}", e.code.as_str(), e.message);
+                self.fail(ctx, rec, why);
+            }
+        }
+        step
+    }
+
+    /// A proof step whose job ended (specialists §7.3): with a result for every run, the receipt
+    /// ([`crate::proof::receipt`]) is appended as one `proof.ran` line, then the step's record says done with the
+    /// line's digest (`StepProof::receipt`), which is what makes the line count. A line that cannot be appended
+    /// fails the step, so its attempts count; without a receipt the step fails and nothing is appended.
+    fn proof_ended(&mut self, rec: &mut StepRecord, end: JobEnd, now: DateTime<Utc>) {
+        let total = rec.job.as_ref().map_or(0, |j| j.items) as usize;
+        let spec = rec
+            .job
+            .as_ref()
+            .and_then(|j| jobs::load_spec(Path::new(&j.dir), &j.digest).ok());
+        let made = match spec {
+            Some(spec) if end.results.len() == total => crate::proof::receipt(rec, &spec, &end.results),
+            Some(_) => Err(end
+                .error
+                .unwrap_or_else(|| "the proof job ended without a result for every run".into())),
+            None => Err("the proof job's job.json cannot be read again".into()),
+        };
+        let made = made.and_then(|(receipt, lines)| {
+            let digest = caster_state::proof::receipt_digest(&receipt);
+            store::record(&self.ops, Event::ProofRan(receipt))
+                .map_err(|e| format!("the receipt cannot be recorded: {}: {}", e.code.as_str(), e.message))?;
+            Ok((digest, lines))
+        });
+        rec.ended_at = Some(now);
+        match made {
+            Ok((digest, lines)) => {
+                rec.proof.get_or_insert_with(StepProof::default).receipt = digest;
+                rec.state = StepState::Done;
+                rec.result = clip(&lines.join("\n"));
+                rec.error = None;
+            }
+            Err(why) => {
+                rec.state = StepState::Failed;
+                rec.error = Some(why);
+            }
+        }
+        self.end(rec);
     }
 
     /// Ends a step failed with `error`.
@@ -2168,8 +2292,13 @@ impl Engine {
             match last_conflict(&steps, &id) {
                 Some(merge) => {
                     rec.conflicts = merge.conflicts.clone();
+                    let what = if merge.kind == StepKind::Proof {
+                        "proof (on the merge of the lane into the integration head)"
+                    } else {
+                        "merge"
+                    };
                     format!(
-                        "The engine's last merge of {id} failed: {}",
+                        "The engine's last {what} of {id} failed: {}",
                         merge.error.as_deref().unwrap_or_default()
                     )
                 }

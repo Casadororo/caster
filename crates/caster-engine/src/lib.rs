@@ -15,6 +15,7 @@
 //! - [`intake`]: a plan step that takes in an owner request: its roster, prompt, schema, routing and outcome;
 //! - [`jobs`]: programs the engine runs outside its tick, through a [`Jobs`] implementation: [`ProcessJobs`] starts
 //!   `caster-engine job` workers; a launch's `[lane] setup` commands are the first job the tick starts;
+//! - [`proof`]: the proof step, a job: its runs, their evidence and its receipt (specialists §7.3);
 //! - [`mech`]: the mechanical steps;
 //! - [`sessions`]: the Claude sessions the engine reads, at most once a minute;
 //! - [`store`]: what the engine writes.
@@ -26,6 +27,7 @@ mod engine;
 pub mod intake;
 pub mod jobs;
 pub mod mech;
+pub mod proof;
 #[cfg(any(test, feature = "fake-agents"))]
 pub mod scripted;
 pub mod sessions;

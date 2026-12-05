@@ -18,6 +18,7 @@ mod next;
 mod ops;
 mod owner;
 pub mod paths;
+pub mod proof;
 mod recover;
 mod snapshot;
 pub mod studies;
@@ -223,6 +224,9 @@ pub struct TickView {
     pub paused_specialists: BTreeMap<String, String>,
     /// The specialists the owner holds one by one (R-SPEC-05), from the ledger.
     pub held_specialists: Vec<caster_contracts::state::HeldSpecialist>,
+    /// The proof (specialists §7.3): the integration head, its `[proof]` and exams, and each slice whose proof step
+    /// is due with what it runs, as `next` ranked it.
+    pub proof: proof::ProofView,
 }
 
 /// The engine's view of the project now; writes `snapshot.json` like `next`.
@@ -239,6 +243,7 @@ pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
         limit_stuck: false,
         paused_specialists: c.stopped,
         held_specialists: c.held,
+        proof: c.proof,
         verdict: c.budget.verdict,
         hold: c.snapshot.card.hold.clone(),
         titles: c

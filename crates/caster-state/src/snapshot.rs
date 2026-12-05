@@ -53,6 +53,8 @@ pub(crate) struct Computed {
     /// The specialists that start nothing, with their lines ([`crate::engine::stopped_specialists`]), the engine's
     /// pauses read from `state.json`.
     pub stopped: std::collections::BTreeMap<String, String>,
+    /// The proof's view: the integration head's exams and the slices whose proof is due (specialists §7.3).
+    pub proof: crate::proof::ProofView,
 }
 
 /// The grammar and conventions of a project.
@@ -86,10 +88,15 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
     let usage = economy::usages(ctx, quotas);
     let budget = economy::budget_of(ctx, &usage, &e.ledger, false);
     let questions = questions(p);
-    let waiting: Vec<caster_contracts::engine::StepRecord> = crate::engine::read_steps(&p.ops_dir)
-        .into_iter()
+    let steps = crate::engine::read_steps(&p.ops_dir);
+    let waiting: Vec<caster_contracts::engine::StepRecord> = steps
+        .iter()
         .filter(|s| s.state == caster_contracts::engine::StepState::WaitingOwner)
+        .cloned()
         .collect();
+    // The receipts that count, indexed once per evidence read, and the proofs due (specialists §7.3).
+    let receipts = crate::proof::Receipts::index(&e.ledger, &steps);
+    let proof = crate::proof::view(ctx, &e, &slices, &receipts);
     // The specialists that start nothing (R-SPEC-05): the config's, the owner's and the engine's, in one place. A
     // `state.json` that is there but cannot be read stops every declared specialist, as the engine's start does when
     // it cannot read the owner's holds; the engine writes the file again at its next tick.
@@ -118,6 +125,7 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         waiting: &waiting,
         verdict: budget.verdict,
         stopped: &stopped,
+        proof: &proof,
     });
     let released_at = e
         .ledger
@@ -183,6 +191,7 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         requests_open,
         held,
         stopped,
+        proof,
     })
 }
 

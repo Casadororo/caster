@@ -99,6 +99,10 @@
         "evidence": {
           "description": "Its evidence directory under the ops dir, `/`-separated; empty when it left none.",
           "type": "string"
+        },
+        "note": {
+          "description": "Why it did not pass, in one line, when the engine knows: the value against its threshold, how it crashed,\nwhat kept it from running, or `EVIDENCE_TOO_LARGE: ...`. Words for the owner and the reviewer; `result` is\nwhat counts.",
+          "type": "string"
         }
       },
       "required": [
@@ -116,7 +120,7 @@
           "const": "pass"
         },
         {
-          "description": "Its value missed the threshold.",
+          "description": "Its value missed the threshold, or the engine failed it for its evidence (over `[proof] evidence_cap_mb`:\n`EVIDENCE_TOO_LARGE`, in its note).",
           "type": "string",
           "const": "fail"
         },

@@ -1950,6 +1950,7 @@ fn job_task(step: &str, items: Vec<JobItem>) -> JobTask {
         slice: Some(S1.into()),
         items,
         keep_going: false,
+        proof: None,
     }
 }
 
@@ -2903,4 +2904,335 @@ fn lost_setup_job_gets_one_new_worker_then_fails() {
     assert!(builds_of(&project, S1).is_empty());
     assert!(calls.lock().unwrap().is_empty());
     engine.shutdown("test over").unwrap();
+}
+
+// The proof step (SP13.b, specialists §7.3): a built slice whose diff touches an exam item gets a proof job before its
+// review; the worker runs the item on the would-be merge commit, keeps its evidence, and the engine records the
+// receipt, judging the value itself. Instruments are `.sh` files (a test machine may lack Python).
+
+/// A project whose integration head holds `alpha`'s exam: one item `alpha.check`, affected by `src/**`, run by
+/// `tools/proof/check.sh` (`script`, given `{out}` as `$1`), passing at a `score` of at most 1; `[proof]` also gets
+/// `proof`. The slice `G1-S1` is briefed to add `src/greeting.txt`.
+fn proof_project(script: &str, proof: &str) -> Project {
+    let project = Project::new();
+    project.team("");
+    project.configure(&format!("\n[proof]\ninstrument_paths = [\"tools/proof/**\"]\n{proof}"));
+    let exam = "[items.\"alpha.check\"]\nkind = \"judge\"\ntier = \"metric\"\nlabel = \"the greeting scores\"\n\
+                instrument = \"tools/proof/check.sh\"\nuses = [\"tools/proof/check.sh\"]\nargs = \"{out}\"\n\
+                affected_by = [\"src/**\"]\n\n[items.\"alpha.check\".threshold.score]\nvalue = 1.0\n\
+                direction = \"lower_is_tighter\"\n";
+    for (rel, text) in [
+        ("specialists/alpha/proof/exam.toml", exam),
+        ("tools/proof/check.sh", script),
+    ] {
+        let path = project.root().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    project.git(&["add", "-A", "--", "specialists", "tools"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's exam\n\nCaster-Stage: owner",
+    ]);
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    project.push();
+    project
+}
+
+/// The slice's proof steps.
+fn proofs_of(project: &Project, id: &str) -> Vec<StepRecord> {
+    files::read_steps(&project.ops())
+        .into_iter()
+        .filter(|s| s.kind == StepKind::Proof && s.slice.as_deref() == Some(id))
+        .collect()
+}
+
+/// The receipts in the ledger.
+fn receipts(project: &Project) -> Vec<caster_contracts::proof::Receipt> {
+    caster_io::ledger::Ledger::open(&project.ops())
+        .unwrap()
+        .read(&caster_io::ledger::Filter::default())
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            caster_contracts::ledger::Event::ProofRan(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Runs the engine with the real worker until `G1-S1`'s proof step ends; returns its record and the receipt.
+fn proved(project: &Project) -> (StepRecord, caster_contracts::proof::Receipt) {
+    let bin = worker_bin(project.repo.scratch());
+    let mut engine = project.engine_with_jobs(
+        Box::new(ScriptedAgents::new(build_and_review(S1, "src/greeting.txt"))),
+        Box::new(ProcessJobs::new(&bin)),
+    );
+    let _guard = engine.open().unwrap();
+    ticks_while_jobs_run(&mut engine, project, "the proof step ends", 240, || {
+        proofs_of(project, S1)
+            .first()
+            .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
+    });
+    let rec = proofs_of(project, S1).remove(0);
+    let job = rec.job.clone().unwrap_or_default();
+    assert_eq!(
+        rec.state,
+        StepState::Done,
+        "{rec:#?}\n{}",
+        worker_log(project, &rec.step)
+    );
+    assert!(!job.dir.is_empty(), "{rec:#?}");
+    engine.shutdown("test over").unwrap();
+    let r = receipts(project);
+    assert_eq!(r.len(), 1, "{r:#?}");
+    assert_eq!(
+        rec.proof.as_ref().map(|p| p.receipt.clone()),
+        Some(caster_state::proof::receipt_digest(&r[0])),
+        "the step keeps the digest of the line it recorded"
+    );
+    (rec, r[0].clone())
+}
+
+#[test]
+fn proof_receipt_records_subject_and_fingerprint() {
+    let script = "printf 'artifact\\n' > \"$1/shot.txt\"\nprintf '{\"value\": 0.5}' > \"$1/result.json\"\n";
+    let project = proof_project(script, "fingerprint = [\"git --version\"]\n");
+    let (rec, r) = proved(&project);
+    // The pair, the subject the step made, and the step that backs the line.
+    let main = project.git(&["rev-parse", "main"]);
+    let lane = project.git(&["rev-parse", &mech::lane_branch(S1)]);
+    assert_eq!((r.id.as_str(), r.step.as_str()), (S1, rec.step.as_str()));
+    assert_eq!(
+        (r.integration.as_str(), r.lane_head.as_str()),
+        (main.as_str(), lane.as_str())
+    );
+    assert_eq!(
+        project.git(&["rev-parse", &format!("{}^1", r.subject)]),
+        main,
+        "the integration head first"
+    );
+    assert_eq!(project.git(&["rev-parse", &format!("{}^2", r.subject)]), lane);
+    let pair = rec.proof.clone().expect("the step records its pair");
+    assert_eq!(
+        (
+            pair.lane_head.as_str(),
+            pair.integration.as_str(),
+            pair.subject.as_str()
+        ),
+        (lane.as_str(), main.as_str(), r.subject.as_str())
+    );
+    // The fingerprint and the variation (no item takes `{seed}`).
+    assert!(!r.fingerprint.os.is_empty(), "{:?}", r.fingerprint);
+    assert_eq!(r.fingerprint.commands.len(), 1);
+    assert_eq!(r.fingerprint.commands[0].command, "git --version");
+    assert!(
+        r.fingerprint.commands[0].output.starts_with("git version"),
+        "{:?}",
+        r.fingerprint
+    );
+    assert_eq!(r.variation.seed, None);
+    // The run, judged by the engine, and its evidence moved under the ops dir with its manifest.
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Passed, "{r:#?}");
+    assert_eq!(r.items.len(), 1);
+    let item = &r.items[0];
+    assert_eq!((item.item.as_str(), item.value), ("alpha.check", Some(0.5)));
+    assert_eq!(item.result, caster_contracts::proof::ItemResult::Pass);
+    assert_eq!(item.evidence, format!("evidence/{S1}/{}/alpha.check", r.subject));
+    let dir = project.ops().join(&item.evidence);
+    assert_eq!(std::fs::read_to_string(dir.join("shot.txt")).unwrap(), "artifact\n");
+    let m: caster_contracts::proof::EvidenceManifest =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        (m.item.as_str(), m.subject.as_str()),
+        ("alpha.check", r.subject.as_str())
+    );
+    assert_eq!(m.instrument, "tools/proof/check.sh");
+    assert_eq!(m.instrument_sha256, caster_io::fsx::sha256_hex(script.as_bytes()));
+    let names: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(names, ["result.json", "shot.txt"]);
+    assert_eq!(m.files[1].sha256, caster_io::fsx::sha256_hex(b"artifact\n"));
+    assert!(
+        m.argv.iter().any(|a| a.ends_with("tools/proof/check.sh")),
+        "{:?}",
+        m.argv
+    );
+    // With the receipt, the review runs; no second proof of the same pair.
+    let actions = caster_state::next(&project.ctx(), 20).unwrap();
+    assert!(!actions.iter().any(|a| a.kind == ActionKind::Proof), "{actions:#?}");
+    assert_eq!(proofs_of(&project, S1).len(), 1);
+}
+
+#[test]
+fn instrument_pass_field_is_ignored() {
+    // The instrument says it passed; its value is over the threshold, and only the engine's comparison counts.
+    let script = "printf '{\"value\": 5, \"pass\": true}' > \"$1/result.json\"\n";
+    let project = proof_project(script, "");
+    let (rec, r) = proved(&project);
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Failed, "{r:#?}");
+    let item = &r.items[0];
+    assert_eq!(item.result, caster_contracts::proof::ItemResult::Fail);
+    assert_eq!(item.value, Some(5.0));
+    assert!(item.note.contains("score 5, at most 1"), "{}", item.note);
+    assert!(
+        rec.result.starts_with("failed: 0 of 1 proof runs passed"),
+        "{}",
+        rec.result
+    );
+    assert!(
+        rec.result.contains("alpha.check: fail: score 5, at most 1"),
+        "{}",
+        rec.result
+    );
+}
+
+#[test]
+fn evidence_over_cap_fails_item() {
+    // Two MiB of artifact against a one MB cap: the value passes, the item fails, and only the manifest is kept.
+    let script = "s=x\ni=0\nwhile [ $i -lt 21 ]; do s=\"$s$s\"; i=$((i+1)); done\nprintf '%s' \"$s\" > \"$1/big.bin\"\n\
+                  printf '{\"value\": 0.5}' > \"$1/result.json\"\n";
+    let project = proof_project(script, "evidence_cap_mb = 1\n");
+    let (_, r) = proved(&project);
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Failed, "{r:#?}");
+    let item = &r.items[0];
+    assert_eq!(
+        (item.result, item.value),
+        (caster_contracts::proof::ItemResult::Fail, Some(0.5))
+    );
+    assert!(item.note.starts_with("EVIDENCE_TOO_LARGE: "), "{}", item.note);
+    let dir = project.ops().join(&item.evidence);
+    let listing: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(listing, ["manifest.json"], "nothing over the cap is kept");
+    let m: caster_contracts::proof::EvidenceManifest =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+    assert!(m.over_cap);
+    let big = m.files.iter().find(|f| f.path == "big.bin").expect("listed");
+    assert_eq!(big.bytes, 2 * 1024 * 1024);
+}
+
+/// SP13.b: a proof runs as a job, so a long item never holds the loop. While the instrument holds, the ticks go on
+/// and a mechanical step (a push) runs; a stop leaves the worker running and the next start re-attaches it; the
+/// receipt is recorded on the tick that reads the job's end.
+#[test]
+fn long_proof_job_does_not_block_tick() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (marker, gate) = (scratch.path().join("started"), scratch.path().join("gate"));
+    let script = format!(
+        "printf started > {}\nwhile [ ! -f {} ]; do sleep 0.05; done\nprintf '{{\"value\": 0.5}}' > \"$1/result.json\"\n",
+        sh_quoted(&marker),
+        sh_quoted(&gate)
+    );
+    let project = proof_project(&script, "");
+    let ops = project.ops();
+    let bin = worker_bin(project.repo.scratch());
+    let mut engine = project.engine_with_jobs(
+        Box::new(ScriptedAgents::new(build_and_review(S1, "src/greeting.txt"))),
+        Box::new(ProcessJobs::new(&bin)),
+    );
+    let guard = engine.open().unwrap();
+    ticks_while_jobs_run(&mut engine, &project, "the proof step starts", 120, || {
+        !proofs_of(&project, S1).is_empty()
+    });
+    let step = proofs_of(&project, S1).remove(0);
+    assert_eq!(step.state, StepState::Running, "{step:#?}");
+    let job = step.job.clone().expect("the step records its job");
+    assert_eq!((job.items, job.done), (2, 0), "the fingerprint and the one item");
+    assert!(job.pid.is_some(), "{job:?}");
+    assert!(
+        appears(&marker, 120),
+        "the instrument runs: {}",
+        worker_log(&project, &step.step)
+    );
+
+    // The instrument holds: a push owed runs meanwhile, and the proof step stays running.
+    project.git(&["update-ref", "refs/remotes/origin/main", "main~1"]);
+    ticks_while_jobs_run(&mut engine, &project, "the push runs", 60, || {
+        files::read_steps(&ops)
+            .iter()
+            .any(|s| s.kind == StepKind::Push && s.state == StepState::Done)
+    });
+    assert_eq!(files::read_step(&ops, &step.step).unwrap().state, StepState::Running);
+    assert!(receipts(&project).is_empty());
+
+    // A stop leaves the worker running; the next start re-attaches it, without a restart.
+    engine.shutdown("test restart").unwrap();
+    drop(guard);
+    drop(engine);
+    let held = files::read_step(&ops, &step.step).unwrap();
+    assert_eq!(held.state, StepState::Running, "{held:#?}");
+    assert!(ProcessJobs::new(&bin).alive(held.job.as_ref().unwrap()));
+    let mut engine = project.engine_with_jobs(
+        Box::new(ScriptedAgents::new(build_and_review(S1, "src/greeting.txt"))),
+        Box::new(ProcessJobs::new(&bin)),
+    );
+    let _guard = engine.open().unwrap();
+    let attached = files::read_step(&ops, &step.step).unwrap();
+    assert_eq!((attached.state, attached.recoveries), (StepState::Running, 0));
+
+    // Released, the item ends; the tick that reads the job's end records the receipt.
+    std::fs::write(&gate, "").unwrap();
+    ticks_while_jobs_run(&mut engine, &project, "the receipt", 120, || {
+        !receipts(&project).is_empty()
+    });
+    let done = files::read_step(&ops, &step.step).unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    assert_eq!(
+        receipts(&project)[0].label,
+        caster_contracts::proof::ReceiptLabel::Passed
+    );
+    engine.shutdown("test over").unwrap();
+}
+
+/// The proof view's exam reader (`caster_state::proof::exams_at`, which cannot call caster-flow) and the brief
+/// lint's (`caster_flow::exam::exam_at`, SP10.c) take the same exams: a regular file that parses, executable or not,
+/// never a link, a directory, a file over the cap, one that does not parse, or one under a directory whose name is
+/// no specialist ID.
+#[test]
+fn proof_exam_readers_agree_on_every_exam_shape() {
+    let project = Project::new();
+    let exam = |id: &str| {
+        format!(
+            "[items.\"{id}.check\"]\nkind = \"judge\"\ntier = \"metric\"\nlabel = \"it scores\"\n\
+             instrument = \"tools/proof/check.sh\"\nargs = \"{{out}}\"\n"
+        )
+    };
+    let big = format!("{}# {}\n", exam("gamma"), "x".repeat(300 * 1024));
+    for (rel, text) in [
+        ("specialists/alpha/proof/exam.toml", exam("alpha")),
+        ("specialists/beta/proof/exam.toml", "items = [\n".to_string()),
+        ("specialists/gamma/proof/exam.toml", big),
+        ("specialists/delta/proof/exam.toml/inner.toml", exam("delta")),
+        ("specialists/Bad_Id/proof/exam.toml", exam("alpha")),
+        ("specialists/zeta/proof/exam.toml", exam("zeta")),
+    ] {
+        let path = project.root().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    project.git(&["add", "-A", "--", "specialists"]);
+    project.git(&["update-index", "--chmod=+x", "--", "specialists/zeta/proof/exam.toml"]);
+    let target = project.git(&["hash-object", "-w", "--", "specialists/alpha/proof/exam.toml"]);
+    project.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{target},specialists/eps/proof/exam.toml"),
+    ]);
+    project.git(&["commit", "-q", "-m", "Owner 2026-01-01: exams\n\nCaster-Stage: owner"]);
+    let head = project.git(&["rev-parse", "HEAD"]);
+    let ctx = project.ctx();
+    let git = caster_io::gitx::Git::open_with(project.root(), caster_state::paths::git_env(&ctx.env)).unwrap();
+    let state = caster_state::proof::exams_at(&git, &head).unwrap();
+    let flow: std::collections::BTreeMap<String, caster_contracts::proof::Exam> =
+        ["alpha", "beta", "gamma", "delta", "Bad_Id", "eps", "zeta"]
+            .into_iter()
+            .filter_map(|id| caster_flow::exam::exam_at(&ctx, project.root(), &head, id).map(|e| (id.to_string(), e)))
+            .collect();
+    assert_eq!(state.keys().collect::<Vec<_>>(), ["alpha", "zeta"]);
+    assert_eq!(state, flow);
 }

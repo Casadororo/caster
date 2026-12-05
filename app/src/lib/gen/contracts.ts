@@ -439,7 +439,7 @@ export type EngineWord = 'stopped' | 'running' | 'held' | 'waiting' | 'limited';
  *
  * `Debug` prints the serialised name too, so `CasterError`'s message reads `GATE_FAILED: ...`.
  */
-export type ErrorCode = 'USAGE' | 'CONTRACT_UNSUPPORTED' | 'CONFIG_MISSING' | 'CONFIG_INVALID' | 'CONFIG_SCOPE' | 'CONFIG_SCHEMA_NEWER' | 'POLICY_DENIED' | 'CAPABILITY_DENIED' | 'SECRET_DETECTED' | 'OWNER_ONLY' | 'OWNER_ANSWER_REQUIRED' | 'PROTECTED_PATH_TOUCHED' | 'CHARTER_SCOPE' | 'EXAM_INVALID' | 'RATCHET' | 'GIT_FAILED' | 'DIRTY_TREE' | 'MERGE_CONFLICT' | 'NOT_FAST_FORWARD' | 'PUSH_REMOTE' | 'NOT_PRIVATE' | 'GATE_FAILED' | 'GATE_MISSING' | 'GATE_RUNNING' | 'REGEN_DIRTY' | 'REVIEW_MISSING' | 'REVIEW_UNDECIDED' | 'REVIEW_INVALID' | 'REVIEW_STALE' | 'NOT_FOUND' | 'BRIEF_LINT' | 'BRIEF_UNCOMMITTED' | 'ACCEPTANCE_FAILED' | 'HOLD_ACTIVE' | 'BUDGET_HOLD' | 'RUN_ACTIVE' | 'REPORT_INVALID' | 'PROVIDER_UNAVAILABLE' | 'PROVIDER_AUTH' | 'EXECUTOR_FAILED' | 'IO' | 'TXN_FAILED' | 'TXN_CONFLICT' | 'LOCK_TIMEOUT' | 'INTERNAL' | 'VERSION_SKEW';
+export type ErrorCode = 'USAGE' | 'CONTRACT_UNSUPPORTED' | 'CONFIG_MISSING' | 'CONFIG_INVALID' | 'CONFIG_SCOPE' | 'CONFIG_SCHEMA_NEWER' | 'POLICY_DENIED' | 'CAPABILITY_DENIED' | 'SECRET_DETECTED' | 'OWNER_ONLY' | 'OWNER_ANSWER_REQUIRED' | 'PROTECTED_PATH_TOUCHED' | 'CHARTER_SCOPE' | 'EXAM_INVALID' | 'RATCHET' | 'GIT_FAILED' | 'DIRTY_TREE' | 'MERGE_CONFLICT' | 'NOT_FAST_FORWARD' | 'PUSH_REMOTE' | 'NOT_PRIVATE' | 'GATE_FAILED' | 'GATE_MISSING' | 'GATE_RUNNING' | 'REGEN_DIRTY' | 'REVIEW_MISSING' | 'REVIEW_UNDECIDED' | 'REVIEW_INVALID' | 'REVIEW_STALE' | 'NOT_FOUND' | 'BRIEF_LINT' | 'BRIEF_UNCOMMITTED' | 'ACCEPTANCE_FAILED' | 'HOLD_ACTIVE' | 'BUDGET_HOLD' | 'RUN_ACTIVE' | 'REPORT_INVALID' | 'EVIDENCE_TOO_LARGE' | 'PROVIDER_UNAVAILABLE' | 'PROVIDER_AUTH' | 'EXECUTOR_FAILED' | 'IO' | 'TXN_FAILED' | 'TXN_CONFLICT' | 'LOCK_TIMEOUT' | 'INTERNAL' | 'VERSION_SKEW';
 
 /** One piece of evidence behind a stage. */
 export interface EvidenceItem {
@@ -1368,6 +1368,21 @@ export interface StepJob {
 /** What a step does (engine §3). */
 export type StepKind = 'push' | 'merge' | 'worktree' | 'cleanup' | 'brief' | 'build' | 'review' | 'plan' | 'decide' | 'fix' | 'slices' | 'proof';
 
+/** What a proof step measures (specialists §7.3): full SHAs. */
+export interface StepProof {
+  /** The lane head measured. */
+  lane_head: string;
+  /** The integration head the items were read at. */
+  integration: string;
+  /** The would-be merge commit the items ran on, once made. */
+  subject?: string;
+  /**
+   * The SHA-256 of the receipt the step recorded, its JSON as the ledger holds it: a `proof.ran` line naming the
+   * step counts only with this digest, so a line appended under the step's name with other content does not.
+   */
+  receipt?: string;
+}
+
 /** `@ops/engine/steps/<step>.json`: one unit of the engine's work (engine §3). */
 export interface StepRecord {
   v: number;
@@ -1391,6 +1406,11 @@ export interface StepRecord {
   agent?: StepAgent | null;
   /** A job step's worker (specialists §7.3, engine §3.4): absent for every step that runs no job. */
   job?: StepJob | null;
+  /**
+   * A proof step's pair (specialists §7.3): what it measures. A receipt counts only with its step's done record
+   * of the same slice and lane head.
+   */
+  proof?: StepProof | null;
   /**
    * The owner questions (`Q<n>`) a waiting step waits on: the ones its final message named, all of them asked by
    * this step (engine §7).

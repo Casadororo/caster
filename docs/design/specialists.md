@@ -764,6 +764,42 @@ result. The worker is no registry op, so no agent can call it, and a run the eng
    reads with a default that never passes (`missing`, `failed`). The fingerprint is caster-flow's, now this contract
    type. `StepKind::Proof` (no role, not an agent) and `ActionKind::Proof` exist; nothing ranks or runs them yet.
 
+   As built (SP13.b, `crates/caster-state/src/proof.rs`, `crates/caster-engine/src/proof.rs`): `next` reads one
+   proof view per evidence read: the integration head (`refs/heads/<integration>`), the exams and config committed
+   there, and the receipts indexed once. A receipt counts only when its `step` names a done proof step record of the
+   same slice that measured the same lane head and integration head and holds the SHA-256 of that very line
+   (`StepRecord.proof.receipt`): lane code can append a ledger line (§7.9), even one naming a real step, but not
+   write the engine's step records through any op. A built or reviewed slice whose lane head has no receipt for the
+   exact pair and whose selection is not empty ranks `proof` before review and merge, which wait for it; a new lane
+   head or integration head makes it due again (`PROOF_STALE` at the merge is SP14.a's). Exams git cannot list, or a
+   selection it cannot read, make the slice due with the reason, so its proof step fails with it and the merge
+   still waits; nothing at the merge refuses a slice for want of a receipt until SP14.a. The diff's paths come from
+   `Git::slice_paths` (`<integration>...<lane>`, both sides of a rename), the merge's own reading; the brief's
+   `proof:` lines from `caster_formats::brief::proof_line` (SP10.c) on the brief committed at the integration head,
+   a line that does not read so kept whole, so it is refused and recorded `missing`. The exams are read by
+   `caster_flow::exam::exam_at`'s rules (a regular file, at most 256 KiB, under a specialist ID); caster-state
+   cannot call caster-flow, so it applies them itself, and a caster-engine test holds the two readers to one answer.
+   The engine runs the step as a job that takes no `max_agents` slot; like a merge it is no agent step, so the agent
+   holds and a paused specialist do not hold it back, and it does not close the tick's plan. Every job shares the
+   two proof trees, so one proof job runs at a time: `[proof] max_jobs` above 1 waits for trees of each job's own.
+   In the tick it makes the subject (a conflict fails the step `MERGE_CONFLICT` with the paths, and the slice's next
+   proof is a fix step, as a conflicted merge's is), draws the seed when an item takes `{seed}`
+   (`caster_adopt::try_nonce`, the first 8 hex characters), reads each `threshold_from` bound at the integration
+   head, and writes every run into `job.json`: the fingerprint first, then each item in an order that puts a judge
+   after its source (`check_run` refuses a source that is not an earlier run). A run recorded without running is
+   never dropped: a refused brief line or a class item the exam does not define (`missing`), an item that is not
+   armed (`not_armed`), a bound that does not read, a judge whose source has no run or whose sources loop back to it
+   (`missing`). The worker runs each item in-process: the tree prepared again with that item's harness alone, a
+   judge's `{from}` a private copy of the source run with the same scene, else the source's first-scene run, the
+   instrument's pid in `running.json` so a later worker or a cancel kills its tree, the tree killed after 30 minutes
+   (no exam field gives a timeout). A runner error (a tree that cannot be prepared, an instrument that cannot start)
+   is that run's `missing` with its reason, never the job's failure. With a result for every run and a recorded
+   fingerprint, the tick judges each value against the integration head's threshold itself
+   (`caster_core::proof::meets`), appends one `proof.ran`, then records the step done with the line's digest (a line
+   that cannot be appended fails the step): `passed` when every run passed and some run was selected by a class's
+   paths or an item's `affected_by`, `claimed` when every run passed and none was, `failed` otherwise; the step's
+   result lists each run that did not pass with why (`ReceiptItem.note`). Fail-to-pass (step 8) is SP13.c's.
+
 `lane setup` moves onto the same runner (it runs inside the tick today, `crates/caster-engine/src/mech.rs:443-481`),
 so a lane's first long import or build never freezes the loop.
 
@@ -793,6 +829,15 @@ leaves a job's worker running. A process that left its tree is still missed (no 
   so no rule changes.
 - **The app** shows evidence by hash beside goldens and plays audio with meters; the owner's gitignored references are
   shown from the owner's disk, never carried by an agent or packet.
+
+As built (SP13.b, `crates/caster-engine/src/proof.rs`): a run's evidence is `@ops/evidence/<ID>/<subject>/<run>/`,
+`<run>` the item and `@<key>=<value>` per value (`run-<n>` when that is no plain file name), always a fresh directory.
+After the instrument's tree is dead and before the next item runs, the worker hashes every file of the run's `{out}`
+(`fsx::sha256_hex`), moves it there and writes `manifest.json` (`caster_contracts::proof::EvidenceManifest`: the
+slice, step, subject, item, args, instrument and its hash, argv, files with their hashes and sizes, total bytes). A
+run over `[proof] evidence_cap_mb` keeps only the manifest (`over_cap`) and fails with `EVIDENCE_TOO_LARGE` (flow,
+exit 5) in its receipt line's `note`. Retention (`evidence gc`) and the reviewer's copy are not built yet, and job
+directories stay under `@ops/engine/jobs/`.
 
 ### 7.5 The merge gate
 

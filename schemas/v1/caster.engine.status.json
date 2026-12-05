@@ -330,6 +330,17 @@
             }
           ]
         },
+        "proof": {
+          "description": "A proof step's pair (specialists §7.3): what it measures. A receipt counts only with its step's done record\nof the same slice and lane head.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepProof"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "questions": {
           "description": "The owner questions (`Q<n>`) a waiting step waits on: the ones its final message named, all of them asked by\nthis step (engine §7).",
           "type": "array",
@@ -674,6 +685,34 @@
         "digest",
         "items",
         "done"
+      ]
+    },
+    "StepProof": {
+      "description": "What a proof step measures (specialists §7.3): full SHAs.",
+      "type": "object",
+      "properties": {
+        "lane_head": {
+          "description": "The lane head measured.",
+          "type": "string",
+          "default": ""
+        },
+        "integration": {
+          "description": "The integration head the items were read at.",
+          "type": "string",
+          "default": ""
+        },
+        "subject": {
+          "description": "The would-be merge commit the items ran on, once made.",
+          "type": "string"
+        },
+        "receipt": {
+          "description": "The SHA-256 of the receipt the step recorded, its JSON as the ledger holds it: a `proof.ran` line naming the\nstep counts only with this digest, so a line appended under the step's name with other content does not.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "lane_head",
+        "integration"
       ]
     },
     "StepCost": {

@@ -122,6 +122,8 @@ pub struct TreeFile {
     pub mode: String,
     /// The object name.
     pub oid: String,
+    /// The blob's size in bytes where the listing gives it ([`Git::children`]); `None` for a tree or a gitlink.
+    pub size: Option<u64>,
     /// The path from the top of the tree, `/`-separated.
     pub path: String,
 }
@@ -475,6 +477,14 @@ impl Git {
             "--",
         ])?;
         Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
+    }
+
+    /// Every path a slice's work touches: the diff from the merge base of `integration` and `lane` to `lane`
+    /// ([`Git::changed_paths`] of `integration...lane`), a rename as both its old and its new path. The one reading
+    /// of a slice's diff: the merge's protection and charter checks and the proof step's item selection
+    /// (`caster_core::proof::select`) both take it, so the two never see different paths.
+    pub fn slice_paths(&self, integration: &str, lane: &str) -> Result<Vec<String>, CasterError> {
+        self.changed_paths(&format!("{integration}...{lane}"))
     }
 
     /// The staged paths: `git diff --cached --name-only -z --no-renames`.
@@ -1036,26 +1046,53 @@ impl Git {
         Ok(())
     }
 
+    /// The entries directly under the directory `dir` of `rev`'s tree (`git --literal-pathspecs ls-tree -l -z
+    /// --full-tree <rev> -- <dir>/`), each path from the top, `/`-separated, each blob with its size; none when
+    /// `rev` has no such directory. A subdirectory's mode is `040000`.
+    pub fn children(&self, rev: &str, dir: &str) -> Result<Vec<TreeFile>, CasterError> {
+        arg_ok("revision", rev)?;
+        let spec = format!("{}/", dir.trim_end_matches('/'));
+        let out = self.text(&[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-l",
+            "-z",
+            "--full-tree",
+            rev,
+            "--",
+            &spec,
+        ])?;
+        Ok(tree_entries(&out))
+    }
+
     /// Every entry of `rev`'s tree, recursively (`git ls-tree -r -z --full-tree`): files, symbolic links and
     /// gitlinks, never a submodule's content.
     pub fn tree_files(&self, rev: &str) -> Result<Vec<TreeFile>, CasterError> {
         arg_ok("revision", rev)?;
         let out = self.text(&["ls-tree", "-r", "-z", "--full-tree", rev])?;
-        Ok(out
-            .split('\0')
-            .filter_map(|e| e.split_once('\t'))
-            .filter_map(|(info, path)| {
-                let mut info = info.split(' ');
-                let (mode, _kind, oid) = (info.next()?, info.next()?, info.next()?);
-                Some(TreeFile {
-                    mode: mode.to_string(),
-                    oid: oid.to_string(),
-                    path: path.to_string(),
-                })
-            })
-            .collect())
+        Ok(tree_entries(&out))
     }
+}
 
+/// The entries of `git ls-tree -z` output: `<mode> <type> <oid>\t<path>`, NUL-terminated, with `-l` a padded
+/// `<size>` (`-` for a tree or a gitlink) after the object name.
+fn tree_entries(out: &str) -> Vec<TreeFile> {
+    out.split('\0')
+        .filter_map(|e| e.split_once('\t'))
+        .filter_map(|(info, path)| {
+            let mut info = info.split_whitespace();
+            let (mode, _kind, oid) = (info.next()?, info.next()?, info.next()?);
+            Some(TreeFile {
+                mode: mode.to_string(),
+                oid: oid.to_string(),
+                size: info.next().and_then(|n| n.parse().ok()),
+                path: path.to_string(),
+            })
+        })
+        .collect()
+}
+
+impl Git {
     /// `git --literal-pathspecs --attr-source=<rev> checkout --ignore-skip-worktree-bits <rev> -- <paths>`: each
     /// path (from the top level, `/`-separated, read literally, never as a pattern) becomes `rev`'s in the index
     /// and the work tree, through the filters and line-ending rules `rev`'s own `.gitattributes` gives (not the work

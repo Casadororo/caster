@@ -180,7 +180,7 @@ fn hints(repo: &Repo, id: &SliceId, r: Option<&Review>) -> Result<Vec<String>, C
 
 /// The paths a lane's work changes against the integration head `base`: from their merge base to `head`.
 fn changed(repo: &Repo, base: &str, head: &str) -> Result<Vec<String>, CasterError> {
-    repo.git.changed_paths(&format!("{base}...{head}"))
+    repo.git.slice_paths(base, head)
 }
 
 /// The paths of `paths` that `CHARTER_SCOPE` refuses for slice `id` under `cfg`, the integration head's config

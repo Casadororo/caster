@@ -1,6 +1,7 @@
 //! `next`: the deterministic ranking of architecture §13, each action with a ready `do` payload (§6.4).
 //!
-//! The order: push owed, merges ready, findings to decide, reviews to run (re-reviews of stale reviews too), cut
+//! The order: push owed, merges ready, findings to decide, proofs to run (specialists §7.3: the review and the merge
+//! of a slice whose proof is due wait for its receipt), reviews to run (re-reviews of stale reviews too), cut
 //! lanes to resume or relaunch, stalled lanes, launches (none during a hold, at `max_parallel`, when `touches`
 //! overlap a running lane, or past a specialist's own `max_parallel`), briefs to write, and owner questions, which are
 //! shown and never acted on: first the ones an engine step waits on (engine §7), each naming the step. A launch or a
@@ -30,6 +31,8 @@ pub(crate) struct Inputs<'a> {
     pub verdict: Verdict,
     /// The specialists that start nothing, by ID ([`crate::engine::stopped_specialists`], R-SPEC-05).
     pub stopped: &'a BTreeMap<String, String>,
+    /// The slices whose proof step is due (specialists §7.3): no review or merge of theirs ranks before it.
+    pub proof: &'a crate::proof::ProofView,
 }
 
 /// One action before ranking.
@@ -85,8 +88,9 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         ));
     }
 
-    // 2. Merges ready: reviewed, review not stale, every finding decided.
-    for s in i.slices.iter().filter(|s| merge_ready(s)) {
+    // 2. Merges ready: reviewed, review not stale, every finding decided, no proof due.
+    let proof_due = |s: &SliceState| i.proof.due.contains_key(&s.id.raw);
+    for s in i.slices.iter().filter(|s| merge_ready(s) && !proof_due(s)) {
         let f = s.facts.findings;
         out.push(action(
             ActionKind::Merge,
@@ -113,8 +117,17 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         ));
     }
 
-    // 4. Reviews to run, re-reviews of stale reviews included.
-    for s in i.slices.iter().filter(|s| review_due(s)) {
+    // 4. Proofs to run (specialists §7.3): a built slice whose lane head has no receipt for the integration head,
+    //    and whose selection runs something. Only the engine runs one (its worker is no op), so the action names no
+    //    command. Its review and its merge wait for the receipt, whatever its label.
+    for s in i.slices.iter().filter(|s| proof_due(s)) {
+        if let Some(why) = i.proof.why(&s.id.raw) {
+            out.push(action(ActionKind::Proof, Some(&s.id.raw), why, ActionDo::default()));
+        }
+    }
+
+    // 5. Reviews to run, re-reviews of stale reviews included.
+    for s in i.slices.iter().filter(|s| review_due(s) && !proof_due(s)) {
         let head = sha7(s.facts.lane_head.as_deref().unwrap_or(""));
         let why = if s.row.flags.contains(&Flag::StaleReview) {
             format!(
@@ -132,12 +145,12 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         ));
     }
 
-    // 5. Cut lanes to resume or relaunch.
+    // 6. Cut lanes to resume or relaunch.
     for s in i.slices.iter().filter(|s| s.row.flags.contains(&Flag::Cut)) {
         out.push(recover::lane_action(e, s));
     }
 
-    // 6. Stalled lanes.
+    // 7. Stalled lanes.
     for s in i.slices.iter() {
         if s.row.flags.contains(&Flag::Stalled) && !s.row.flags.contains(&Flag::Cut) {
             let idle = s
@@ -155,10 +168,10 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
             ));
         }
     }
-    // 7. Launches.
+    // 8. Launches.
     out.extend(launches(i));
 
-    // 8. Briefs to write.
+    // 9. Briefs to write.
     let hold = caster_core::owner::hold_state(&e.ledger);
     let blocks = |role: &str| hold.active && cfg.owner.hold_blocks.iter().any(|b| b.trim() == role);
     if !blocks("brief-writer") {
@@ -180,8 +193,8 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         }
     }
 
-    // 9. Owner questions and gates waiting: shown, never acted on. The questions an engine step waits on come first,
-    //    each naming the step (engine §7).
+    // 10. Owner questions and gates waiting: shown, never acted on. The questions an engine step waits on come first,
+    //     each naming the step (engine §7).
     let waits_on = |q: &Question| {
         let tag = format!("Q{}", q.n);
         i.waiting.iter().find(|s| s.questions.iter().any(|x| x.trim() == tag))
@@ -590,6 +603,7 @@ mod tests {
                 waiting: &[],
                 verdict,
                 stopped: &stopped,
+                proof: &crate::proof::ProofView::default(),
             })
         }
     }

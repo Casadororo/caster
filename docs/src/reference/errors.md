@@ -43,6 +43,7 @@ Every error carries one code. The exit code follows from it.
 | `BUDGET_HOLD` | flow | 5 | no |
 | `RUN_ACTIVE` | flow | 5 | no |
 | `REPORT_INVALID` | flow | 10 | no |
+| `EVIDENCE_TOO_LARGE` | flow | 5 | no |
 | `PROVIDER_UNAVAILABLE` | provider | 7 | yes |
 | `PROVIDER_AUTH` | provider | 7 | no |
 | `EXECUTOR_FAILED` | provider | 7 | no |

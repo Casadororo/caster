@@ -75,6 +75,7 @@ pub enum ErrorCode {
     BudgetHold,
     RunActive,
     ReportInvalid,
+    EvidenceTooLarge,
     // provider
     ProviderUnavailable,
     ProviderAuth,
@@ -130,6 +131,7 @@ impl ErrorCode {
         Self::BudgetHold,
         Self::RunActive,
         Self::ReportInvalid,
+        Self::EvidenceTooLarge,
         Self::ProviderUnavailable,
         Self::ProviderAuth,
         Self::ExecutorFailed,
@@ -181,6 +183,7 @@ impl ErrorCode {
             Self::BudgetHold => "BUDGET_HOLD",
             Self::RunActive => "RUN_ACTIVE",
             Self::ReportInvalid => "REPORT_INVALID",
+            Self::EvidenceTooLarge => "EVIDENCE_TOO_LARGE",
             Self::ProviderUnavailable => "PROVIDER_UNAVAILABLE",
             Self::ProviderAuth => "PROVIDER_AUTH",
             Self::ExecutorFailed => "EXECUTOR_FAILED",
@@ -212,7 +215,7 @@ impl ErrorCode {
             GateFailed | GateMissing | GateRunning | RegenDirty => Category::Gate,
             ReviewMissing | ReviewUndecided | ReviewInvalid | ReviewStale => Category::Review,
             NotFound | BriefLint | BriefUncommitted | AcceptanceFailed | HoldActive | BudgetHold | RunActive
-            | ReportInvalid => Category::Flow,
+            | ReportInvalid | EvidenceTooLarge => Category::Flow,
             ProviderUnavailable | ProviderAuth | ExecutorFailed => Category::Provider,
             Io | TxnFailed | TxnConflict | LockTimeout => Category::Io,
             Internal | VersionSkew => Category::Internal,
@@ -229,7 +232,7 @@ impl ErrorCode {
             NotFound | ConfigMissing => 4,
             ConfigSchemaNewer | DirtyTree | MergeConflict | NotFastForward | GateFailed | GateMissing | GateRunning
             | RegenDirty | ReviewMissing | ReviewUndecided | ReviewStale | BriefUncommitted | AcceptanceFailed
-            | HoldActive | BudgetHold | RunActive | TxnConflict | LockTimeout | VersionSkew => 5,
+            | HoldActive | BudgetHold | RunActive | EvidenceTooLarge | TxnConflict | LockTimeout | VersionSkew => 5,
             OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope | ExamInvalid | Ratchet => 6,
             ProviderUnavailable | ProviderAuth | ExecutorFailed => 7,
             ConfigInvalid | ConfigScope | ReviewInvalid | BriefLint | ReportInvalid => 10,

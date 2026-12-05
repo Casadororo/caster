@@ -108,6 +108,19 @@ pub fn run(program: &str, args: &[&str], o: &RunOpts) -> Result<Output, CasterEr
 /// running when the child ends on its own, survives: that needs a Job Object, which safe Rust does not offer.
 /// Errors as [`run`]'s, and `IO` when `log` cannot be written.
 pub fn run_tree(program: &Path, args: &[String], o: &RunOpts, log: &Path) -> Result<Output, CasterError> {
+    run_tree_noting(program, args, o, log, &mut |_| {})
+}
+
+/// [`run_tree`], telling `started` the child's pid once it runs, before it is waited for: a caller that may itself
+/// be killed records it, so whoever finds the caller gone can kill the tree (the engine's proof worker writes it
+/// where a restarted worker and the engine look).
+pub fn run_tree_noting(
+    program: &Path,
+    args: &[String],
+    o: &RunOpts,
+    log: &Path,
+    started: &mut dyn FnMut(u32),
+) -> Result<Output, CasterError> {
     let what = program.to_string_lossy();
     if o.stdin.is_some() {
         return Err(CasterError::new(
@@ -142,6 +155,7 @@ pub fn run_tree(program: &Path, args: &[String], o: &RunOpts, log: &Path) -> Res
     drop(cmd);
     let mut child = spawned.map_err(|e| spawn_error(&what, &e))?;
     let pid = child.id();
+    started(pid);
     let waited = wait_tree(&mut child, o.timeout);
     // A member of the group still running ends now. While one is left the group's ID stays taken; when none is,
     // the ID is free again only after the reap just done, and a new group would have to take it in between.

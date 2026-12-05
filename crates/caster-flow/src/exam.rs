@@ -14,13 +14,7 @@ use caster_formats::exam;
 use caster_op::Ctx;
 use std::path::Path;
 
-/// The largest exam read: 256 KiB, as a specialist's canon file.
-pub const EXAM_MAX_BYTES: u64 = 256 * 1024;
-
-/// The path of the specialist `id`'s exam: `specialists/<id>/proof/exam.toml`.
-pub fn exam_path(id: &str) -> String {
-    format!("specialists/{id}/proof/exam.toml")
-}
+pub use caster_formats::exam::{EXAM_MAX_BYTES, exam_path};
 
 /// The exam of the specialist `id` at `commit`, read with git in `root` (a checkout of the repository): the blob of
 /// a regular file (mode `100644` or `100755`) at exactly [`exam_path`], of at most [`EXAM_MAX_BYTES`], that parses.

@@ -679,6 +679,19 @@ impl ProofTrees {
         harness: &Harness<'_>,
         call: &ItemCall<'_>,
     ) -> Result<ItemRun, CasterError> {
+        self.run_item_noting(prepared, harness, call, &mut |_| {})
+    }
+
+    /// [`ProofTrees::run_item`], telling `started` the instrument's pid once it runs
+    /// (`caster_io::proc::run_tree_noting`), so a caller that may be killed meanwhile records it for whoever kills
+    /// the tree after it. Nothing is told when nothing runs.
+    pub fn run_item_noting(
+        &self,
+        prepared: &Prepared,
+        harness: &Harness<'_>,
+        call: &ItemCall<'_>,
+        started: &mut dyn FnMut(u32),
+    ) -> Result<ItemRun, CasterError> {
         let item = self.prepared_item(prepared, harness, call.name)?;
         if let Some(why) = not_armed(item) {
             return Ok(ItemRun {
@@ -705,7 +718,7 @@ impl ProofTrees {
             },
             stdin: None,
         };
-        let o = proc::run_tree(&inv.program, &inv.args, &opts, &inv.log)?;
+        let o = proc::run_tree_noting(&inv.program, &inv.args, &opts, &inv.log, started)?;
         let end = match o {
             o if o.timed_out => ItemEnd::TimedOut,
             o if o.code != Some(0) => ItemEnd::Crashed(match o.code {

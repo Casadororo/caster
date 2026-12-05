@@ -316,3 +316,139 @@ fn flag_gate_missing() {
     w.gate_pass(&head);
     assert!(!w.flags(ID).contains(&Flag::GateMissing));
 }
+
+// The proof (SP13.b, specialists §7.3): `next` ranks a proof for a built slice whose lane head has no receipt for the
+// integration head and whose selection runs something, before its review.
+
+/// An exam at the integration head whose one item `alpha.check` is affected by `affected_by`.
+fn exam(affected_by: &str) -> String {
+    format!(
+        "[items.\"alpha.check\"]\nkind = \"judge\"\ntier = \"static\"\ninstrument = \"tools/proof/check.sh\"\n\
+         args = \"{{out}}\"\naffected_by = [\"{affected_by}\"]\n\n[items.\"alpha.check\".threshold.score]\n\
+         value = 1.0\ndirection = \"lower_is_tighter\"\n"
+    )
+}
+
+/// Commits `alpha`'s exam on the integration branch, the main checkout's branch.
+fn with_exam(w: &World, affected_by: &str) {
+    w.repo.write("specialists/alpha/proof/exam.toml", &exam(affected_by));
+    w.repo.git(&["add", "--", "specialists"]);
+    w.repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's exam\n\nCaster-Stage: owner",
+    ]);
+}
+
+/// The kinds `next` ranks for the slice.
+fn ranked(w: &World) -> Vec<caster_contracts::state::ActionKind> {
+    caster_state::next(&w.ctx(), 50)
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.id.as_deref() == Some(ID))
+        .map(|a| a.kind)
+        .collect()
+}
+
+#[test]
+fn proof_is_ranked_before_review() {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::proof::Receipt;
+    use caster_contracts::state::ActionKind;
+    let w = built();
+    with_exam(&w, "src/**");
+    let actions = caster_state::next(&w.ctx(), 50).unwrap();
+    let proof = actions
+        .iter()
+        .find(|a| a.id.as_deref() == Some(ID))
+        .expect("an action for the slice");
+    assert_eq!(proof.kind, ActionKind::Proof, "{actions:#?}");
+    assert!(proof.why.contains("1 proof run, no receipt"), "{}", proof.why);
+    assert!(
+        proof.do_.cmd.is_none() && proof.do_.tool.is_none(),
+        "only the engine runs a proof"
+    );
+    assert_eq!(ranked(&w), [ActionKind::Proof], "no review before the receipt");
+
+    // A receipt the engine wrote for the pair, backed by its done proof step: the review is due.
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    let due = view.proof.due.get(ID).expect("the proof is due").clone();
+    let mut pair = StepProof::default();
+    pair.lane_head = due.lane_head.clone();
+    pair.integration = view.proof.integration.clone();
+    let mut rec = StepRecord::default();
+    rec.step = "20260101-0001-proof-G1-S1".into();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some(ID.into());
+    rec.state = StepState::Done;
+    let mut receipt = Receipt::default();
+    receipt.id = ID.into();
+    receipt.step = rec.step.clone();
+    receipt.lane_head = pair.lane_head.clone();
+    receipt.integration = pair.integration.clone();
+    pair.receipt = caster_state::proof::receipt_digest(&receipt);
+    rec.proof = Some(pair.clone());
+    // A line with no step record behind it counts for nothing.
+    w.event(1, caster_contracts::ledger::Event::ProofRan(receipt.clone()));
+    assert_eq!(
+        ranked(&w),
+        [ActionKind::Proof],
+        "an unbacked receipt counts for nothing"
+    );
+    let path = caster_state::engine::step_path(&w.ops, &rec.step);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // A line appended under the step's name with other content than the step recorded counts for nothing.
+    let mut forged = receipt.clone();
+    forged.label = caster_contracts::proof::ReceiptLabel::Passed;
+    let mut other = rec.clone();
+    other.proof.as_mut().unwrap().receipt = caster_state::proof::receipt_digest(&forged);
+    std::fs::write(&path, serde_json::to_string(&other).unwrap()).unwrap();
+    assert_eq!(ranked(&w), [ActionKind::Proof], "a line the step did not record");
+    std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
+    w.event(2, caster_contracts::ledger::Event::ProofRan(forged.clone()));
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert!(view.proof.due.is_empty(), "{:#?}", view.proof);
+    assert_eq!(
+        caster_state::proof::Receipts::index(
+            &caster_io::ledger::Ledger::open(&w.ops)
+                .unwrap()
+                .read(&caster_io::ledger::Filter::default())
+                .unwrap(),
+            &[rec.clone()]
+        )
+        .for_pair(ID, &pair.lane_head, &pair.integration)
+        .map(|r| r.label),
+        Some(receipt.label),
+        "the newer forged line does not displace the recorded one"
+    );
+    assert_eq!(
+        ranked(&w),
+        [ActionKind::Review],
+        "a failed receipt still lets the review run"
+    );
+
+    // A new lane commit moves the lane head: the proof is due again, before the review.
+    let w = World {
+        repo: w.repo.lane(ID, &[("src/g1-s1.txt", "two lines\nnow\n")]),
+        ops: w.ops,
+    };
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    w.gate_pass(&head);
+    assert_eq!(ranked(&w), [ActionKind::Proof]);
+}
+
+#[test]
+fn slice_without_items_needs_no_proof() {
+    use caster_contracts::state::ActionKind;
+    // No exam at all: 0.2's flow, a review straight away.
+    let w = built();
+    assert_eq!(ranked(&w), [ActionKind::Review]);
+    assert!(caster_state::tick_view(&w.ctx()).unwrap().proof.due.is_empty());
+    // An exam whose item the diff does not touch selects nothing: no proof step, no receipt needed.
+    with_exam(&w, "docs/**");
+    assert_eq!(ranked(&w), [ActionKind::Review]);
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert!(view.proof.due.is_empty(), "{:#?}", view.proof);
+    assert_eq!(view.proof.exams.len(), 1, "the exam is read at the integration head");
+}

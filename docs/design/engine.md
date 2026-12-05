@@ -224,6 +224,13 @@ The engine runs no shell command that a model wrote. Everything a model decides 
 - **Stop.** `engine stop` leaves a running job's worker running (a setup command cut half way could not run again), and the next start re-attaches it.
 - **The binary** runs `ProcessJobs::current()`, its own `job` command. `Engine::new` runs no job (`NoJobs`) until `Engine::with_jobs`.
 
+*As built in SP13.b* (docs/design/specialists.md §7.3, §7.4). The proof step is the second job.
+
+- **Ranked by `next`.** `ActionKind::Proof` maps to `StepKind::Proof`. A proof step takes no agent slot, and one runs at a time, since every job shares the two proof trees (`[proof] max_jobs` above 1 waits for trees of each job's own); a proof start does not close the plan. A proof whose subject conflicted makes the slice's next proof a fix step, as a conflicted merge does (`last_conflict`), and failures in a row of the same action leave the slice to the owner as for a merge.
+- **Recorded with its pair.** The record carries `proof {lane_head, integration, subject}` before anything runs, and `proof.receipt`, the SHA-256 of the receipt line, once it ends; a receipt counts only with that done record and that digest (`caster_state::proof::Receipts`).
+- **Items are proof runs.** A proof job's items carry `run` instead of a program (`jobs::check` refuses the mix), and `job.json` carries `proof` (`proof::ProofJob`: the slice, paths, pair, subject, the `[proof]` section, the item definitions, the seed, the thresholds read, every planned run). The worker runs each item in-process with `caster_flow::proof` and records the instrument's pid in `running.json` while it runs, so `Jobs::cancel` and a restarted worker kill it as they kill a setup command. `keep_going` is set: one run that fails does not stop the others.
+- **Judged in the tick.** When the job ends with a result for every run and the fingerprint, `proof_ended` builds the receipt (`proof::receipt`), appends `proof.ran`, then records the step done with the line's digest; a line that cannot be appended fails the step, so its attempts count. Otherwise the step fails and nothing is appended.
+
 ## 4. Starting Claude
 
 ### 4.1 The command
