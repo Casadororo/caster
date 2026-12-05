@@ -22,6 +22,7 @@ use crate::ids::IdGrammar;
 use crate::locale;
 use caster_contracts::config::{ConfigFinding, FindingLevel, ProjectConfig, SpecialistSection};
 use caster_contracts::ledger::Role;
+use caster_contracts::{CasterError, ErrorCode};
 use regex::Regex;
 
 const MAX_ALTERNATIVES: usize = 64;
@@ -116,6 +117,114 @@ pub fn paths_overlap(a: &str, b: &str) -> bool {
 /// cannot be expanded says no. Intake's routing (specialists §4) reads a slice's touched paths with it.
 pub fn path_inside(globs: &[String], p: &str) -> bool {
     inside_any(globs, p, false)
+}
+
+/// Each specialist's hand-off files, `[specialists.<id>] produces` (docs/design/specialists.md §5.2, §7.5), matched
+/// as [`super::CharterScope`] matches a path ([`super::PathScope`]: `*` stays in one directory, `**` crosses them, a
+/// leading `./` is dropped, case is ignored, and each path is read as Windows reads it), so no spelling of a
+/// hand-off file passes for another file. A `\` in a `produces` glob is a `/`, as `CFG035` reads it.
+#[derive(Debug, Clone, Default)]
+pub struct Handoffs {
+    /// Each specialist with hand-off files: its ID, its globs (`/`-separated) and their matcher.
+    by: Vec<(String, Vec<String>, super::PathScope)>,
+}
+
+impl Handoffs {
+    /// The hand-off files of `cfg`. `CONFIG_INVALID` when a `produces` glob does not compile (`CFG009` refuses the
+    /// config already); an empty entry names nothing.
+    pub fn of(cfg: &ProjectConfig) -> Result<Self, CasterError> {
+        let mut by = Vec::new();
+        for (id, s) in &cfg.specialists {
+            let globs: Vec<String> = s
+                .produces
+                .iter()
+                .map(|p| p.path.trim().replace('\\', "/"))
+                .filter(|p| !p.is_empty())
+                .collect();
+            if globs.is_empty() {
+                continue;
+            }
+            let scope = super::PathScope::new(&globs).map_err(|g| {
+                CasterError::new(
+                    ErrorCode::ConfigInvalid,
+                    format!("specialists.{id}.produces: {g:?} is not a valid glob"),
+                )
+            })?;
+            by.push((id.clone(), globs, scope));
+        }
+        Ok(Self { by })
+    }
+
+    /// The specialists whose `produces` lists `path` (`/` or `\` separated), in ID order. A path that names no
+    /// hand-off file as written but has a component that may be an 8.3 short name (`GUIDE~1`, `GEMS~1.TOM`: a `~`
+    /// and a digit), which Windows resolves to the long name it stands for, counts for every specialist one of whose
+    /// globs it could then name: each such component, and each component with a glob character, read as any name
+    /// in its directory (`CFG030`'s glob algebra, case ignored).
+    pub fn producers(&self, path: &str) -> Vec<&str> {
+        let direct: Vec<&str> = self
+            .by
+            .iter()
+            .filter(|(_, _, scope)| scope.holds(path))
+            .map(|(id, _, _)| id.as_str())
+            .collect();
+        if !direct.is_empty() {
+            return direct;
+        }
+        let read = super::windows_reading(&path.replace('\\', "/"));
+        let short = |c: &str| c.as_bytes().windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit());
+        if !read.split('/').any(short) {
+            return Vec::new();
+        }
+        let alias = read
+            .split('/')
+            .map(|c| {
+                if short(c) || c.contains(['*', '?', '[', ']', '{', '}']) {
+                    "*"
+                } else {
+                    c
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        self.by
+            .iter()
+            .filter(|(_, globs, _)| globs.iter().any(|g| glob_overlap_paths(g, &alias)))
+            .map(|(id, _, _)| id.as_str())
+            .collect()
+    }
+}
+
+/// The paths of `paths` that slice `slice` may not change under `cfg`, the config at the integration head
+/// (`FOREIGN_HANDOFF`, docs/design/specialists.md §5.2, §7.5), each `/`-separated and once, in order, with the
+/// specialist that produces it: a file another specialist's `produces` lists ([`Handoffs`]), from a slice off that
+/// specialist's tracks. A slice is on a specialist's tracks when [`specialist_of`] gives it that specialist (its
+/// `slices` globs, its charter track): a consumer never edits the spec it reads its targets from. A file two
+/// specialists list is changed by a slice of either (a producer is no consumer), and by no other: a slice of another
+/// specialist, the Head's, one of no specialist or one outside the `[ids]` grammar. Empty for a project with no
+/// hand-off files.
+pub fn foreign_handoffs(
+    cfg: &ProjectConfig,
+    slice: &str,
+    paths: &[String],
+) -> Result<Vec<(String, String)>, CasterError> {
+    let handoffs = Handoffs::of(cfg)?;
+    if handoffs.by.is_empty() {
+        return Ok(Vec::new());
+    }
+    let own = specialist_of(cfg, slice);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for p in paths {
+        let norm = p.replace('\\', "/");
+        if out.iter().any(|(n, _)| *n == norm) {
+            continue;
+        }
+        let producers = handoffs.producers(&norm);
+        if producers.is_empty() || own.is_some_and(|o| producers.contains(&o)) {
+            continue;
+        }
+        out.push((norm, producers[0].to_string()));
+    }
+    Ok(out)
 }
 
 /// The globs of one specialist that compile.

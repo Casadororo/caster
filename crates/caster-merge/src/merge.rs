@@ -15,7 +15,9 @@
 //! The charter scope comes first (docs/design/specialists.md §7.5, R-SPEC-01): a change to a specialist's canon or
 //! exam, or to an instrument, is refused with `CHARTER_SCOPE` unless the slice is that specialist's charter `S` slice
 //! an owner act opened, and then only for what its charter step may change ([`crate::lane::charter_refused`]). The
-//! owner's Allow never lifts it; it lifts only `PROTECTED_PATH_TOUCHED`, which a charter slice still needs.
+//! owner's Allow never lifts it; it lifts only `PROTECTED_PATH_TOUCHED`, which a charter slice still needs. Right
+//! after it, a file another specialist's `produces` lists, changed from a slice off that specialist's tracks, is
+//! refused with `FOREIGN_HANDOFF` (docs/design/specialists.md §5.2), which no Allow lifts either.
 //!
 //! Between the two, a changed exam must parse and lint clean against the integration head's config, or the slice
 //! is refused with `EXAM_INVALID` (R-PROOF-02, [`crate::proof`]), which no Allow lifts either: the owner is never
@@ -50,7 +52,7 @@ use caster_contracts::ledger::{Event, MergeRefused, MergedEvent};
 use caster_contracts::owner::StatusEntry;
 use caster_contracts::review::Review;
 use caster_contracts::{CasterError, ErrorCode};
-use caster_core::config::{CharterScope, protected_paths};
+use caster_core::config::{CharterScope, foreign_handoffs, protected_paths};
 use caster_core::conventions::{CommitKind, PRIMARY_EXECUTOR};
 use caster_core::owner::{allowed_protected, charter_opened};
 use caster_formats::{brief, review, secrets, status};
@@ -327,21 +329,21 @@ fn exam_paths(bad: &[BadExam]) -> Vec<String> {
 }
 
 /// Refuses what a merge commit would carry that the stage's checks refuse: a path outside the slice's charter scope
-/// (`CHARTER_SCOPE`), then an exam that cannot be used (`EXAM_INVALID`, read from the worktree, and an exam at `head`
-/// that cannot be used guarding what the commit carries), then a protected path the owner has not allowed for this
-/// slice at `source`, the staged lane head; the lane's commits, a conflict
-/// resolution and the output of `merge.regen` alike, since the last two come after the stage's check. `rewritten`
-/// are the paths `merge finish` writes whole from HEAD's content (the STATUS file and the rendered review),
-/// whatever the worktree held.
+/// (`CHARTER_SCOPE`), then another specialist's hand-off file (`FOREIGN_HANDOFF`), then an exam that cannot be used
+/// (`EXAM_INVALID`, read from the worktree, and an exam at `head` that cannot be used guarding what the commit
+/// carries), then a protected path the owner has not allowed for this slice at `source`, the staged lane head; the
+/// lane's commits, a conflict resolution and the output of `merge.regen` alike, since the last two come after the
+/// stage's check. `rewritten` are the paths `merge finish` writes whole from HEAD's content (the STATUS file and the
+/// rendered review), whatever the worktree held.
 ///
 /// Then a changed exam that weakens the integration head's (`RATCHET`, read from the worktree against `head`, the
 /// integration HEAD the merge was staged on), unless the loosenings of the Allow bound to `source` lift it; then the
 /// proof of the pair (`source`, `head`) again (`PROOF_MISSING`, `PROOF_STALE`), as the stage judged it.
 ///
-/// An `EXAM_INVALID`, `RATCHET`, `PROOF_MISSING` or `PROOF_STALE` refusal, and a protected refusal naming a
-/// specialist's directory or an instrument path, are recorded at `source` (unless `record` is false, under `--plan`):
-/// the latter so the owner can bind an Allow to it even when the stage had nothing to refuse. The other protected
-/// refusals stay unrecorded, as in 0.2.
+/// A `FOREIGN_HANDOFF`, `EXAM_INVALID`, `RATCHET`, `PROOF_MISSING` or `PROOF_STALE` refusal, and a protected
+/// refusal naming a specialist's directory or an instrument path, are recorded at `source` (unless `record` is false,
+/// under `--plan`): the latter so the owner can bind an Allow to it even when the stage had nothing to refuse. The
+/// other protected refusals stay unrecorded, as in 0.2.
 fn refuse_pending_protected(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -365,6 +367,7 @@ fn refuse_pending_protected(
     if !charter.is_empty() {
         return Err(charter_refusal(id, &charter));
     }
+    refuse_handoff(repo, cfg, "merge.finish", id, source, &pending, record)?;
     // The exams by the names git gives them (a `\` in a name is no separator where git runs); the rewritten paths
     // are never an exam.
     let bad = invalid_exams(repo, cfg, &named, Carried::Worktree)?;
@@ -404,6 +407,30 @@ fn refuse_pending_protected(
         return Err(record_refusal(repo, "merge.finish", id, &protected, source, refusal));
     }
     Err(refusal)
+}
+
+/// The `FOREIGN_HANDOFF` refusal of slice `id` at its lane head `lane`, whose work is `paths`, under `cfg`, the
+/// config at the integration head ([`foreign_handoffs`]), recorded as `merge.refused` (the hand-off files, the lane
+/// head) by op `op` unless `record` is false (under `--plan`); none when it changes no other specialist's hand-off.
+fn refuse_handoff(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    op: &str,
+    id: &str,
+    lane: &str,
+    paths: &[String],
+    record: bool,
+) -> Result<(), CasterError> {
+    let found = foreign_handoffs(cfg, id, paths)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let refusal = crate::proof::handoff_refusal(id, &found);
+    if !record {
+        return Err(refusal);
+    }
+    let paths = crate::proof::handoff_paths(&found);
+    Err(record_refusal(repo, op, id, &paths, lane, refusal))
 }
 
 /// The `EXAM_INVALID` refusal of slice `id` at its lane head `lane`, whose work is `paths`, for the exams at the
@@ -572,6 +599,13 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                         one_line(&charter.join(", "), 200)
                     ));
                 }
+                let foreign = foreign_handoffs(&trusted, &id.raw, &paths)?;
+                if !foreign.is_empty() {
+                    row.blockers.push(format!(
+                        "changes a file another specialist produces, off its tracks (FOREIGN_HANDOFF): {}",
+                        one_line(&crate::proof::handoff_summary(&foreign), 300)
+                    ));
+                }
                 let bad = invalid_exams(&repo, &trusted, &paths, Carried::Commit(&src.head))?;
                 if !bad.is_empty() {
                     row.blockers.push(format!(
@@ -656,11 +690,11 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
 }
 
 /// `merge stage <ID>`: refuses on a dirty integration worktree, while another slice is staged, without a review,
-/// on a stale review, on paths outside the slice's charter scope, on a changed exam that cannot be used, on work an
-/// exam at the integration head that cannot be used guards, on protected paths the owner has not allowed, on a
-/// changed exam that weakens the integration head's, and without a passing proof receipt that stands for the lane
-/// head (`PROOF_MISSING`, `PROOF_STALE`); then picks the lane's commits with `cherry-pick -n`, runs `merge.regen`
-/// twice and returns the FIX list.
+/// on a stale review, on paths outside the slice's charter scope, on another specialist's hand-off file changed off
+/// its tracks, on a changed exam that cannot be used, on work an exam at the integration head that cannot be used
+/// guards, on protected paths the owner has not allowed, on a changed exam that weakens the integration head's, and
+/// without a passing proof receipt that stands for the lane head (`PROOF_MISSING`, `PROOF_STALE`); then picks the
+/// lane's commits with `cherry-pick -n`, runs `merge.regen` twice and returns the FIX list.
 ///
 /// A review the engine's fix step fixed (E3, [`Review::covered`]) covers the lane up to the fix: the reviewed
 /// commit is an ancestor of it (checked when the fix was recorded), and the commits after it are the fix step's.
@@ -752,6 +786,16 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
             refusal,
         ));
     }
+    // A hand-off file another specialist produces, right after (§5.2): no Allow lifts it either.
+    refuse_handoff(
+        &repo,
+        &trusted,
+        "merge.stage",
+        &id.raw,
+        &src.head,
+        &paths,
+        !ctx.plan_only(),
+    )?;
     // A changed exam, at the lane head, against the integration head's config (R-PROOF-02): before the
     // protected-path check, so the owner is never asked for an Allow on an exam that cannot merge.
     let bad = invalid_exams(&repo, &trusted, &paths, Carried::Commit(&src.head))?;

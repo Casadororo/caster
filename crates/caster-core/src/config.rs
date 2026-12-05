@@ -46,7 +46,8 @@ mod specialists;
 
 pub use names::{DisplayNames, fold_name, substitute_display_names};
 pub use specialists::{
-    is_charter_slice, is_control_slice, is_specialist_id, path_inside, paths_overlap, specialist_of,
+    Handoffs, foreign_handoffs, is_charter_slice, is_control_slice, is_specialist_id, path_inside, paths_overlap,
+    specialist_of,
 };
 
 use crate::conventions::Conventions;

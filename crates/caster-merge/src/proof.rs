@@ -17,6 +17,11 @@
 //! shows the file the lint read. An exam the slice deletes is not linted: what its removal weakens is the
 //! ratchet's.
 //!
+//! **Hand-offs, `FOREIGN_HANDOFF`** (§5.2, §7.5): a file another specialist's `produces` lists, changed from a slice
+//! off that specialist's tracks, is refused right after `CHARTER_SCOPE` (`caster_core::config::foreign_handoffs`, the
+//! paths read as the charter scope reads them), at stage, plan and finish; no Allow lifts it. A consumer reads its
+//! targets from such a file at the integration head (`threshold_from`), so it never edits one.
+//!
 //! **The integration head's own exams** (§7.5, SP14.c): an owner's commit can leave an exam there that cannot be
 //! used, one that is no exam to the readers ([`exams_read_at`]: not a regular file, too large, not parsing) or that
 //! lints with findings against `caster.toml` there (an owner change of `caster.toml`, as an `owns` that now covers an
@@ -248,6 +253,47 @@ pub(crate) fn refusal(id: &str, bad: &[BadExam]) -> CasterError {
              branch's head: {}. No allow-protected act lifts this: fix the exam in {id}, or the owner changes \
              caster.toml on the integration branch first",
             summary(bad)
+        ),
+    )
+}
+
+// ───────────────────────────── the hand-offs (FOREIGN_HANDOFF)
+
+/// Each hand-off file of `found` (`caster_core::config::foreign_handoffs`) with its producer, `<path> (produced by
+/// <id>)`, apart by `, `.
+pub(crate) fn handoff_summary(found: &[(String, String)]) -> String {
+    found
+        .iter()
+        .map(|(path, by)| format!("{} (produced by {by})", shown(path)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The paths of `found`, as a `merge.refused` line names them.
+pub(crate) fn handoff_paths(found: &[(String, String)]) -> Vec<String> {
+    found.iter().map(|(p, _)| p.clone()).collect()
+}
+
+/// The `FOREIGN_HANDOFF` refusal of slice `id` for `found` (docs/design/specialists.md §5.2, §7.5). No Allow lifts
+/// it, so it names no `allow-protected` command: a consumer never edits the spec it reads its targets from; the change
+/// belongs in a slice of the producer's track, which the owner's request to the producer starts.
+pub(crate) fn handoff_refusal(id: &str, found: &[(String, String)]) -> CasterError {
+    let mut producers: Vec<&str> = found.iter().map(|(_, by)| by.as_str()).collect();
+    producers.sort_unstable();
+    producers.dedup();
+    CasterError::new(
+        ErrorCode::ForeignHandoff,
+        format!(
+            "{id} changes a file another specialist produces for its consumers, from outside that specialist's \
+             tracks: {}; no allow-protected act lifts this. Drop these changes from {id} and name what it needs \
+             there under Open: in its report; the change belongs in a slice of the producer's track, which the \
+             owner's request starts ({})",
+            one_line(&handoff_summary(found), 300),
+            producers
+                .iter()
+                .map(|p| format!("caster request {p} \"<what to change>\""))
+                .collect::<Vec<_>>()
+                .join("; ")
         ),
     )
 }

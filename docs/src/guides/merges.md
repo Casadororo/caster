@@ -19,12 +19,13 @@ The plan shows readiness, blockers, commits and protected paths. Stage:
 2. refuses `REVIEW_STALE` when the lane moved past the reviewed or recorded fixed commit;
 3. refuses `REVIEW_UNDECIDED` while a finding lacks a decision;
 4. refuses `CHARTER_SCOPE` when the lane changed a specialist's canon or exam, or an instrument, outside a charter slice the owner opened for it (no allowance lifts this);
-5. refuses `EXAM_INVALID` when the lane changed a specialist's exam into one that does not parse or lint clean, or when an exam at the integration branch's head that cannot be used guards the lane's work (no allowance lifts this);
-6. refuses `PROTECTED_PATH_TOUCHED` when the lane changed a protected path without the owner's allowance;
-7. refuses `RATCHET` when the lane's change weakens an exam, its rubric, known-bads, mutant specs or goldens, unless the owner's allowance for that commit names each loosening (only exam and rubric changes loosen), and when it changes them without a passing kill table for its lane head on the integration branch's head;
-8. refuses `PROOF_MISSING` or `PROOF_STALE` when the exam items the work touches have no passing proof receipt for the lane head (no allowance lifts either);
-9. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
-10. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
+5. refuses `FOREIGN_HANDOFF` when the lane changed a file another specialist's `produces` lists, from outside that specialist's tracks (no allowance lifts this);
+6. refuses `EXAM_INVALID` when the lane changed a specialist's exam into one that does not parse or lint clean, or when an exam at the integration branch's head that cannot be used guards the lane's work (no allowance lifts this);
+7. refuses `PROTECTED_PATH_TOUCHED` when the lane changed a protected path without the owner's allowance;
+8. refuses `RATCHET` when the lane's change weakens an exam, its rubric, known-bads, mutant specs or goldens, unless the owner's allowance for that commit names each loosening (only exam and rubric changes loosen), and when it changes them without a passing kill table for its lane head on the integration branch's head;
+9. refuses `PROOF_MISSING` or `PROOF_STALE` when the exam items the work touches have no passing proof receipt for the lane head (no allowance lifts either);
+10. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
+11. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
 
 The engine never stages over an existing merge. It aborts only a stage it made itself after a conflict or failed finish.
 
@@ -47,6 +48,10 @@ caster charter open <specialist> "<goal>"
 ```
 
 Stage refuses `CHARTER_SCOPE` for any other slice that changes them: an ordinary slice, a trial `T<n>` or control `C<n>`, another specialist's charter slice, and a charter-shaped ID without the `charter.opened` record and the owner act it names. Within its own charter slice a specialist changes its canon (but `notes.md`, which the engine writes) and its exam, and only the Head's charter slices change the instruments (but caster's own process paths an instrument glob covers). The check reads the config at the integration branch's head, runs before the protected-path check, and no `allow-protected` act lifts it; the charter slice then still needs the owner's allowance for those protected paths (R-SPEC-01). Finish checks it again on everything the merge commit would carry.
+
+### Hand-offs
+
+A specialist's `produces` lists the files it writes for other specialists: a spec, a data table, a cue sheet. A consumer reads its targets from them at the integration branch's head (an exam item's `threshold_from`), so it never edits one: stage refuses `FOREIGN_HANDOFF` for a slice that changes a file another specialist's `produces` lists when the slice is off that specialist's tracks (its `slices` globs and its charter track), whoever else it is: another specialist's slice, the Head's, or a slice of no specialist. A new file the glob covers counts, and a path is read as the charter scope reads it (case ignored, a trailing dot or space, a stream suffix or a `\` for a `/` read as Windows reads them, and a part that may be an 8.3 short name such as `GUIDE~1` read as any name in its directory). A slice of one of the file's producers changes it. The refusal names each file and its producer; the lane drops the change and names what it needs under `Open:` in its report, and the change belongs in a slice of the producer's track, which the owner's request to the producer starts (`caster request <specialist> "<text>"`). The check reads the config at the integration branch's head and runs right after the charter scope; no `allow-protected` act lifts it, `merge plan` shows it as a blocker, and finish checks it again on everything the merge commit would carry. It is a mechanical refusal with no rule of its own, like a merge conflict.
 
 ### Exam lint
 
@@ -125,7 +130,7 @@ caster merge finish T1 --summary "config file parsed"
 
 Finish:
 
-1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE`, `EXAM_INVALID`, `PROTECTED_PATH_TOUCHED` and `RATCHET` again on everything the commit would carry, and `PROOF_MISSING` and `PROOF_STALE` again for the staged lane head;
+1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE`, `FOREIGN_HANDOFF`, `EXAM_INVALID`, `PROTECTED_PATH_TOUCHED` and `RATCHET` again on everything the commit would carry, and `PROOF_MISSING` and `PROOF_STALE` again for the staged lane head;
 2. re-runs the committed brief's acceptance lines after BR009 and the merge policy check (R-ACC-01);
 3. runs the gate with `verify` from integration HEAD before the merge (R-GATE-01);
 4. appends STATUS, renders the review and commits through the pre-commit hook with merge trailers;

@@ -1772,6 +1772,85 @@ fn specialist_of_a_slice_is_its_charters_or_its_slices_globs() {
     assert!(team().specialists["alpha"].paused);
 }
 
+/// FOREIGN_HANDOFF (docs/design/specialists.md §5.2, §7.5): a file another specialist's `produces` lists, changed
+/// from a slice off its tracks, read in every spelling the charter scope reads.
+#[test]
+fn foreign_handoffs_read_paths_as_the_charter_scope() {
+    let c = team();
+    let paths = |ps: &[&str]| ps.iter().map(|p| (*p).to_string()).collect::<Vec<String>>();
+    let file = "docs/guide/spec.toml";
+    // The producer's own tracks, its charter slice included, change its hand-off.
+    for slice in ["DOC1-S2", "DOC0-S1"] {
+        assert_eq!(foreign_handoffs(&c, slice, &paths(&[file])).unwrap(), vec![], "{slice}");
+    }
+    // Every other slice: the consumer's (the Head here), one of no specialist, one outside the grammar.
+    for slice in ["CORE1-S1", "G1-S1", "doc1-s2"] {
+        assert_eq!(
+            foreign_handoffs(&c, slice, &paths(&[file])).unwrap(),
+            vec![(file.to_string(), "alpha".to_string())],
+            "{slice}"
+        );
+    }
+    // Each spelling Windows or a case-insensitive file system reads as the hand-off, once, `/`-separated; files
+    // beside it or below it are not it.
+    for p in [
+        "DOCS/Guide/SPEC.TOML",
+        "docs\\guide\\spec.toml",
+        "docs/guide/spec.toml.",
+        "docs/guide/spec.toml ",
+        "docs/guide/spec.toml::$DATA",
+        "docs/guide./spec.toml",
+    ] {
+        let found = foreign_handoffs(&c, "CORE1-S1", &paths(&[p, p])).unwrap();
+        assert_eq!(found.len(), 1, "{p:?}: {found:?}");
+        assert_eq!(found[0].1, "alpha");
+    }
+    let beside = paths(&["docs/guide/spec.md", "docs/guide/sub/spec.toml", "docs/spec.toml"]);
+    assert_eq!(foreign_handoffs(&c, "CORE1-S1", &beside).unwrap(), vec![]);
+    // A component that may be an 8.3 short name stands for any name in its directory: refused wherever the path
+    // could then name a hand-off file, and only there; the producer's own slice still changes it.
+    for p in [
+        "DOCS~1/GUIDE~1/SPEC~1.TOM",
+        "docs/GUIDE~1/spec.toml",
+        "docs/guide/SPEC~12.TOM",
+    ] {
+        let found = foreign_handoffs(&c, "CORE1-S1", &paths(&[p])).unwrap();
+        assert_eq!(found, vec![(p.to_string(), "alpha".to_string())], "{p:?}");
+        assert_eq!(foreign_handoffs(&c, "DOC1-S2", &paths(&[p])).unwrap(), vec![], "{p:?}");
+    }
+    let short_beside = paths(&["docs/guide/sub/SPEC~1.TOM", "assets/IMG~1.PNG", "DOCS~1/x.toml"]);
+    assert_eq!(foreign_handoffs(&c, "CORE1-S1", &short_beside).unwrap(), vec![]);
+    // A slice two specialists claim is nobody's, so it is off the producer's tracks.
+    let mut claimed = team();
+    spec(&mut claimed, "head").slices.push("DOC1-*".into());
+    assert_eq!(
+        foreign_handoffs(&claimed, "DOC1-S2", &paths(&[file])).unwrap(),
+        vec![(file.to_string(), "alpha".to_string())]
+    );
+    // A `\` in a `produces` glob is a separator, as CFG035 reads it.
+    let mut slashed = team();
+    spec(&mut slashed, "alpha").produces[0].path = "docs\\guide\\*.toml".into();
+    assert_eq!(
+        foreign_handoffs(&slashed, "CORE1-S1", &paths(&[file])).unwrap(),
+        vec![(file.to_string(), "alpha".to_string())]
+    );
+    // A file two specialists produce: a slice of either changes it, any other slice does not.
+    let mut both = team();
+    spec(&mut both, "head").produces = both.specialists["alpha"].produces.clone();
+    assert_eq!(foreign_handoffs(&both, "CORE1-S1", &paths(&[file])).unwrap(), vec![]);
+    assert_eq!(foreign_handoffs(&both, "DOC1-S1", &paths(&[file])).unwrap(), vec![]);
+    assert_eq!(
+        foreign_handoffs(&both, "G1-S1", &paths(&[file])).unwrap(),
+        vec![(file.to_string(), "alpha".to_string())]
+    );
+    // No hand-off files: nothing to refuse; a glob that does not compile fails closed.
+    assert_eq!(foreign_handoffs(&valid(), "G1-S1", &paths(&[file])).unwrap(), vec![]);
+    let mut broken = team();
+    spec(&mut broken, "alpha").produces[0].path = "docs/[guide".into();
+    let e = foreign_handoffs(&broken, "DOC1-S1", &paths(&["src/x.rs"])).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ConfigInvalid, "{}", e.message);
+}
+
 #[test]
 fn control_slice_is_a_charter_track_c_step_of_the_grammar() {
     let c = team();

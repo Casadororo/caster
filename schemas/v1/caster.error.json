@@ -69,6 +69,7 @@
         "OWNER_ANSWER_REQUIRED",
         "PROTECTED_PATH_TOUCHED",
         "CHARTER_SCOPE",
+        "FOREIGN_HANDOFF",
         "EXAM_INVALID",
         "RATCHET",
         "GIT_FAILED",

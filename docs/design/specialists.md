@@ -953,6 +953,18 @@ record and the owner `charter` act it names (`caster_core::owner::charter_opened
 `PROTECTED_PATH_TOUCHED`, is recorded as `merge.refused`, is a `merge plan` blocker and runs again at `merge finish`
 on everything the commit would carry; an Allow never lifts it.
 
+As built (SP14.b, `caster_core::config::foreign_handoffs`, `crates/caster-merge/src/merge.rs` `refuse_handoff`):
+`FOREIGN_HANDOFF` (owner, exit 6) refuses a change to a file a specialist's `produces` lists (`Handoffs`, its globs
+matched as `CharterScope` reads a path: case ignored, Windows' reading; a part with `~` and a digit, a possible 8.3
+short name, read as any name in its directory) from a slice `specialist_of` does not give to that specialist
+(another specialist's, the Head's, none, an ID outside the grammar); a file two specialists list is changed by a
+slice of either. It runs right after `CHARTER_SCOPE` at stage, plan and finish (on everything the commit
+would carry), is recorded as `merge.refused` with the hand-off files at the judged lane head, and no Allow lifts it;
+the refusal names each file's producer and says the change goes under `Open:` and to the producer by the owner's
+request. No §9.6 row: a mechanical refusal. The engine reads a `threshold_from` bound at the step's start from the
+integration head's blob (`caster_core::proof::threshold_value`: a `.toml` or `.json` file, a dotted key, a finite
+number); a missing file or key or a value that is no number records the run `missing` without running it.
+
 As built (SP10.b, `crates/caster-merge/src/proof.rs`): `EXAM_INVALID` (owner, exit 6) also refuses a slice whose
 diff changes a `specialists/<id>/proof/exam.toml` that does not parse or lint clean (§3.3, EX001-EX014) against the
 integration head's config, read at the lane head at stage and plan and in the integration worktree at finish. It

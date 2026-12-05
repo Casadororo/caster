@@ -47,6 +47,7 @@ pub enum ErrorCode {
     OwnerAnswerRequired,
     ProtectedPathTouched,
     CharterScope,
+    ForeignHandoff,
     ExamInvalid,
     Ratchet,
     // git
@@ -109,6 +110,7 @@ impl ErrorCode {
         Self::OwnerAnswerRequired,
         Self::ProtectedPathTouched,
         Self::CharterScope,
+        Self::ForeignHandoff,
         Self::ExamInvalid,
         Self::Ratchet,
         Self::GitFailed,
@@ -163,6 +165,7 @@ impl ErrorCode {
             Self::OwnerAnswerRequired => "OWNER_ANSWER_REQUIRED",
             Self::ProtectedPathTouched => "PROTECTED_PATH_TOUCHED",
             Self::CharterScope => "CHARTER_SCOPE",
+            Self::ForeignHandoff => "FOREIGN_HANDOFF",
             Self::ExamInvalid => "EXAM_INVALID",
             Self::Ratchet => "RATCHET",
             Self::GitFailed => "GIT_FAILED",
@@ -214,9 +217,8 @@ impl ErrorCode {
             Usage | ContractUnsupported => Category::Usage,
             ConfigMissing | ConfigInvalid | ConfigScope | ConfigSchemaNewer => Category::Config,
             PolicyDenied | CapabilityDenied | SecretDetected => Category::Policy,
-            OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope | ExamInvalid | Ratchet => {
-                Category::Owner
-            }
+            OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope | ForeignHandoff | ExamInvalid
+            | Ratchet => Category::Owner,
             GitFailed | DirtyTree | MergeConflict | NotFastForward | PushRemote | NotPrivate => Category::Git,
             GateFailed | GateMissing | GateRunning | RegenDirty | ProofMissing | ProofStale => Category::Gate,
             ReviewMissing | ReviewUndecided | ReviewInvalid | ReviewStale => Category::Review,
@@ -240,7 +242,8 @@ impl ErrorCode {
             | RegenDirty | ProofMissing | ProofStale | ReviewMissing | ReviewUndecided | ReviewStale
             | BriefUncommitted | AcceptanceFailed | HoldActive | BudgetHold | RunActive | EvidenceTooLarge
             | TxnConflict | LockTimeout | VersionSkew => 5,
-            OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope | ExamInvalid | Ratchet => 6,
+            OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope | ForeignHandoff | ExamInvalid
+            | Ratchet => 6,
             ProviderUnavailable | ProviderAuth | ExecutorFailed => 7,
             ConfigInvalid | ConfigScope | ReviewInvalid | BriefLint | ReportInvalid => 10,
             GitFailed | Io | TxnFailed | Internal => 1,

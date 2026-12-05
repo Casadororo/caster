@@ -3130,11 +3130,13 @@ fn receipts(project: &Project) -> Vec<caster_contracts::proof::Receipt> {
 
 /// Runs the engine with the real worker until `G1-S1`'s proof step ends; returns its record and the receipt.
 fn proved(project: &Project) -> (StepRecord, caster_contracts::proof::Receipt) {
+    proved_by(project, build_and_review(S1, "src/greeting.txt"))
+}
+
+/// [`proved`], the agents playing `script`.
+fn proved_by(project: &Project, script: Script) -> (StepRecord, caster_contracts::proof::Receipt) {
     let bin = worker_bin(project.repo.scratch());
-    let mut engine = project.engine_with_jobs(
-        Box::new(ScriptedAgents::new(build_and_review(S1, "src/greeting.txt"))),
-        Box::new(ProcessJobs::new(&bin)),
-    );
+    let mut engine = project.engine_with_jobs(Box::new(ScriptedAgents::new(script)), Box::new(ProcessJobs::new(&bin)));
     let _guard = engine.open().unwrap();
     ticks_while_jobs_run(&mut engine, project, "the proof step ends", 240, || {
         proofs_of(project, S1)
@@ -3278,6 +3280,102 @@ fn evidence_over_cap_fails_item() {
     assert!(m.over_cap);
     let big = m.files.iter().find(|f| f.path == "big.bin").expect("listed");
     assert_eq!(big.bytes, 2 * 1024 * 1024);
+}
+
+// `threshold_from` (SP14.b, specialists §3.3, §5.2): a consumer's bound comes from a hand-off file read at the
+// integration head when the step starts, never from the proof tree, where the slice's own commits could move it.
+
+/// The file the Head hands to `alpha` (`produces`) in [`threshold_from_project`]'s project.
+const LIMITS: &str = "shared/limits.toml";
+
+/// [`proof_project`] where `alpha.check`'s `score` bound is the number at `alpha.max` of [`LIMITS`] (`threshold_from`),
+/// committed on the integration branch as `limits`.
+fn threshold_from_project(script: &str, limits: &str) -> Project {
+    let project = Project::new();
+    project.team("");
+    project.configure(&format!(
+        "\n[proof]\ninstrument_paths = [\"tools/proof/**\"]\n\n[[specialists.head.produces]]\npath = \"{LIMITS}\"\n\
+         to = [\"alpha\"]\n"
+    ));
+    let exam = format!(
+        "[items.\"alpha.check\"]\nkind = \"judge\"\ntier = \"metric\"\nlabel = \"the greeting scores\"\n\
+         instrument = \"tools/proof/check.sh\"\nuses = [\"tools/proof/check.sh\"]\nargs = \"{{out}}\"\n\
+         affected_by = [\"src/**\"]\nthreshold_from = {{ path = \"{LIMITS}\", key = \"alpha.max\" }}\n\n\
+         [items.\"alpha.check\".threshold.score]\ndirection = \"lower_is_tighter\"\n"
+    );
+    for (rel, text) in [
+        ("specialists/alpha/proof/exam.toml", exam.as_str()),
+        ("tools/proof/check.sh", script),
+        (LIMITS, limits),
+    ] {
+        let path = project.root().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    project.git(&["add", "-A", "--", "specialists", "tools", "shared"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's exam and its limits\n\nCaster-Stage: owner",
+    ]);
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    project.push();
+    project
+}
+
+/// `G1-S1`'s build and review, the build also raising the bound in its own copy of [`LIMITS`].
+fn limit_raising_build() -> Script {
+    let mut script = build_and_review(S1, "src/greeting.txt");
+    script.steps[0]
+        .files
+        .insert(LIMITS.to_string(), "[alpha]\nmax = 10\n".to_string());
+    script
+}
+
+#[test]
+fn threshold_from_reads_the_integration_head_value() {
+    // A score of 5: over the integration head's bound of 2, under the 10 the lane's tree says.
+    let script = "printf '{\"value\": 5}' > \"$1/result.json\"\n";
+    let project = threshold_from_project(script, "[alpha]\nmax = 2\n");
+    let (_, r) = proved_by(&project, limit_raising_build());
+    let lane = project.git(&["rev-parse", &mech::lane_branch(S1)]);
+    assert_eq!(
+        project.git(&["show", &format!("{lane}:{LIMITS}")]),
+        "[alpha]\nmax = 10",
+        "the lane raised its own bound"
+    );
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Failed, "{r:#?}");
+    let item = &r.items[0];
+    assert_eq!(
+        (item.result, item.value),
+        (caster_contracts::proof::ItemResult::Fail, Some(5.0))
+    );
+    assert!(item.note.contains("score 5, at most 2"), "{}", item.note);
+}
+
+#[test]
+fn threshold_from_missing_key_fails_item() {
+    // The integration head's file has no `alpha.max`; the lane's copy has one, which is never read. The run is
+    // recorded missing instead of run: no value could be judged.
+    let marker = "printf 'ran\\n' > \"$1/ran.txt\"\nprintf '{\"value\": 0.5}' > \"$1/result.json\"\n";
+    let project = threshold_from_project(marker, "[alpha]\nother = 2\n");
+    let (rec, r) = proved_by(&project, limit_raising_build());
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Failed, "{r:#?}");
+    let item = &r.items[0];
+    assert_eq!(
+        (item.item.as_str(), item.result, item.value),
+        ("alpha.check", caster_contracts::proof::ItemResult::Missing, None)
+    );
+    assert!(
+        item.note.contains(&format!(
+            "its threshold_from does not read: {LIMITS} has no key alpha.max"
+        )),
+        "{}",
+        item.note
+    );
+    assert!(item.evidence.is_empty(), "the instrument never ran: {item:#?}");
+    assert!(rec.result.contains("alpha.check: missing"), "{}", rec.result);
 }
 
 /// SP13.b: a proof runs as a job, so a long item never holds the loop. While the instrument holds, the ticks go on

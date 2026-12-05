@@ -1709,6 +1709,141 @@ fn forged_charter_record_without_hire_act_refused() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// FOREIGN_HANDOFF (docs/design/specialists.md §5.2, §7.5): a file another specialist's `produces` lists merges only
+// from that specialist's tracks, checked right after CHARTER_SCOPE at stage, plan and finish, whatever the owner's
+// Allow says; a consumer reads its targets from it at the integration head and never edits it.
+
+/// The hand-off file `alpha` produces for `beta` in [`handoff_world`]'s project.
+const HANDOFF: &str = "docs/guide/spec/gems.toml";
+
+/// [`charter_config`]'s project where `alpha` (the `DOC` tracks) produces `docs/guide/spec/*.toml` for `beta` (the
+/// `ART` tracks), with [`HANDOFF`] merged on the integration branch, pushed, then one lane per `(slice, files)`, each
+/// with its committed brief.
+fn handoff_world(lanes: &[(&str, &[(&str, &str)])]) -> World {
+    let cfg = format!(
+        "{}\n[[specialists.alpha.produces]]\npath = \"docs/guide/spec/*.toml\"\nto = [\"beta\"]\n",
+        charter_config()
+    );
+    let mut repo = caster_testkit::FixtureRepo::new("main").config(&cfg);
+    for (id, _) in lanes {
+        repo = repo.brief(id);
+    }
+    repo = repo
+        .lane("DOC1-S1", &[(HANDOFF, "[chain]\ndps = 10\n")])
+        .merge("DOC1-S1")
+        .push();
+    for (id, files) in lanes {
+        repo = repo.lane(id, files);
+    }
+    World::new(repo)
+}
+
+#[test]
+fn consumer_change_to_producer_spec_refused() {
+    const ID: &str = "ART1-S1";
+    const NEW: &str = "docs/guide/spec/arcs.toml";
+    let w = handoff_world(&[
+        (ID, &[(HANDOFF, "[chain]\ndps = 99\n"), ("assets/arc.txt", "the arc\n")]),
+        ("CORE1-S1", &[(HANDOFF, "[chain]\ndps = 11\n")]),
+        ("G1-S2", &[(NEW, "[arc]\nlength = 3\n")]),
+        ("ART1-S2", &[("assets/impact.txt", "the impact\n")]),
+    ]);
+    for id in [ID, "CORE1-S1", "G1-S2", "ART1-S2"] {
+        reviewed(&w, id);
+        // The owner's Allow covers every protected path of the slice; it never lifts FOREIGN_HANDOFF.
+        w.allow_protected(id, &[]);
+    }
+    // The consumer's slice: refused, naming the hand-off and its producer and nothing else, recorded at its lane head.
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!((e.code, e.code.exit_code()), (ErrorCode::ForeignHandoff, 6));
+    assert!(
+        e.message.contains(&format!("{HANDOFF} (produced by alpha)")),
+        "{}",
+        e.message
+    );
+    assert!(!e.message.contains("assets/arc.txt"), "{}", e.message);
+    assert!(
+        e.message.contains("under Open:") && e.message.contains("caster request alpha"),
+        "{}",
+        e.message
+    );
+    assert!(e.remediation.is_none(), "no Allow command for a refusal no Allow lifts");
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert_eq!(w.dirty(), "", "nothing was picked");
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    assert_eq!(
+        refusals_of(&w, ID),
+        vec![(
+            "merge.stage".to_string(),
+            "FOREIGN_HANDOFF".to_string(),
+            vec![HANDOFF.to_string()],
+            lane.clone()
+        )]
+    );
+    // `merge plan` and a stage under `--plan` name it and record nothing.
+    let plan = w.plan(&[ID]).unwrap();
+    assert!(
+        plan.rows[0]
+            .blockers
+            .iter()
+            .any(|b| b.contains("FOREIGN_HANDOFF") && b.contains(HANDOFF)),
+        "{:?}",
+        plan.rows[0].blockers
+    );
+    assert_eq!(code(stage_plan_only(&w, ID)), ErrorCode::ForeignHandoff);
+    assert_eq!(refusals_of(&w, ID).len(), 1);
+
+    // The Head's slice and a slice of no specialist are off alpha's tracks too; a new file the glob covers counts.
+    for (id, path) in [("CORE1-S1", HANDOFF), ("G1-S2", NEW)] {
+        let e = w.stage(id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ForeignHandoff, "{id}: {}", e.message);
+        assert!(e.message.contains(path), "{id}: {}", e.message);
+    }
+
+    // A consumer's slice that leaves the hand-off alone stages; a change to it that only the integration worktree
+    // holds (a conflict resolution, `merge.regen`'s output) is refused at finish, recorded at the staged lane head.
+    w.stage("ART1-S2").expect("a consumer's own work stages");
+    w.repo.write(HANDOFF, "[chain]\ndps = 99\n");
+    let integration = w.repo.head();
+    let e = w.finish("ART1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::ForeignHandoff, "{}", e.message);
+    assert_eq!(w.repo.head(), integration, "nothing committed");
+    assert_eq!(
+        refusals_of(&w, "ART1-S2").pop(),
+        Some((
+            "merge.finish".to_string(),
+            "FOREIGN_HANDOFF".to_string(),
+            vec![HANDOFF.to_string()],
+            w.repo.lane_head("ART1-S2").unwrap().to_string()
+        ))
+    );
+    w.repo.git(&["checkout", "--", HANDOFF]);
+    w.finish("ART1-S2").expect("without the hand-off, the finish passes");
+}
+
+#[test]
+fn producer_track_changes_its_own_handoff() {
+    const ID: &str = "DOC1-S2";
+    let w = handoff_world(&[(
+        ID,
+        &[
+            (HANDOFF, "[chain]\ndps = 12\n"),
+            ("docs/guide/spec/arcs.toml", "[arc]\nlength = 3\n"),
+        ],
+    )]);
+    reviewed(&w, ID);
+    let plan = w.plan(&[ID]).unwrap();
+    assert!(plan.rows[0].ready, "{:?}", plan.rows[0].blockers);
+    w.stage(ID).expect("the producer's own track changes its hand-off");
+    let done = w.finish(ID).expect("the finish passes");
+    let files = w.repo.git(&["show", "--name-only", "--format=", &done.sha]);
+    for f in [HANDOFF, "docs/guide/spec/arcs.toml"] {
+        assert!(files.lines().any(|l| l == f), "{files}");
+    }
+    assert!(refusals_of(&w, ID).is_empty(), "nothing refused");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // fix_scope and the charter exemption (docs/design/specialists.md §9.3, R-SPEC-02, SP5.c): the fix of a charter `S`
 // slice an owner act opened may change what its charter step may write, as the hooks let its fixer write it, and
 // nothing else; never_fixable and the lane's own changes still hold, and the merge's hard checks still decide.
