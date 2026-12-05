@@ -165,6 +165,9 @@ pub struct Record {
     /// The project's only remote, a bare repository in the record dir.
     pub origin: String,
     pub scripted: bool,
+    /// Caster's economy does not hold the run's steps on the account's usage window (`[quota] claude = false` in
+    /// its user config): a scripted run, or a real one asked with `--no-quota-hold`.
+    pub quota_off: bool,
     /// The stages the run was made with: the default of a `--resume` without `--stages`.
     pub stages: Vec<String>,
     /// The first invocation made the project's dir; it did not exist before.

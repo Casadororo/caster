@@ -290,6 +290,12 @@ pub struct RunArgs {
     /// The worktree whose `build/` holds the record; defaults to this workspace.
     #[arg(long, value_name = "DIR")]
     pub root: Option<PathBuf>,
+    /// A real run beside other sessions of the same account: caster's economy does not hold the run's steps on the
+    /// account's usage window, which those sessions fill (`[quota] claude = false` in the run's user config, as a
+    /// scripted run has). Recorded in the run; with --resume it applies to the run from then on. A usage-limit cut
+    /// still stops the run.
+    #[arg(long, conflicts_with = "scripted")]
+    pub no_quota_hold: bool,
 }
 
 #[derive(Debug, Clone, clap::Args)]
@@ -591,6 +597,12 @@ fn run_cmd(args: &RunArgs) -> ExitCode {
         return fail("acceptance", &e);
     }
     let dir = record::record_dir(&root, &stamp);
+    if args.no_quota_hold
+        && args.resume.is_some()
+        && let Err(e) = quota_off_run(&dir)
+    {
+        return fail("acceptance", &e);
+    }
     let copy = record::bin(&dir, "xtask");
     let me = std::env::current_exe().ok();
     if me.as_deref().is_some_and(|m| caster_op::same_path(m, &copy)) {
@@ -929,6 +941,36 @@ fn restore(moved: &[Moved]) -> Result<()> {
     }
 }
 
+/// Sets `[quota] claude = false` in a run's user config table.
+fn set_quota_off(config: &mut toml::Table) {
+    let quota = config
+        .entry("quota")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    if let toml::Value::Table(t) = quota {
+        t.insert("claude".into(), toml::Value::Boolean(false));
+    } else {
+        let mut t = toml::Table::new();
+        t.insert("claude".into(), toml::Value::Boolean(false));
+        *quota = toml::Value::Table(t);
+    }
+}
+
+/// `--no-quota-hold` on a resumed run: its user config gets `[quota] claude = false` and its record says so. It runs
+/// in the invoking build, before the run's copy takes over, so a copy that predates the flag still runs under it.
+pub fn quota_off_run(dir: &Path) -> Result<()> {
+    let path = dir.join("config.toml");
+    let text = std::fs::read_to_string(&path).with_context(|| format!("no run config at {}", path.display()))?;
+    let mut config: toml::Table = toml::from_str(&text).with_context(|| format!("{} is not TOML", path.display()))?;
+    set_quota_off(&mut config);
+    std::fs::write(&path, toml::to_string(&config)?).with_context(|| format!("cannot write {}", path.display()))?;
+    let mut rec = Record::load(dir)?;
+    if !rec.quota_off {
+        rec.quota_off = true;
+        rec.save(dir)?;
+    }
+    Ok(())
+}
+
 /// Runs the copied xtask with `--resume <stamp>` and this invocation's caps, and exits with its code.
 fn exec_copy(root: &Path, dir: &Path, stamp: &str, args: &RunArgs) -> ExitCode {
     let copy = record::bin(dir, "xtask");
@@ -999,7 +1041,16 @@ fn create_run(root: &Path, args: &RunArgs, env: &BTreeMap<String, String>) -> Re
             Err(e) => return Err(e).with_context(|| format!("cannot create {}", dir.display())),
         }
     };
-    let made = fill_run(root, &dir, &stamp, stages, script.as_deref(), &bins, env);
+    let made = fill_run(root, &dir, &stamp, stages, script.as_deref(), &bins, env).and_then(|()| {
+        if args.no_quota_hold {
+            quota_off_run(&dir)?;
+            record::progress(
+                &dir,
+                &format!("run {stamp}: the economy does not hold its steps (--no-quota-hold)"),
+            );
+        }
+        Ok(())
+    });
     if made.is_err() {
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1053,6 +1104,7 @@ fn fill_run(
         nonce: nonce(&format!("{}|{stamp}", dir.display()), 16),
         root: record::fwd(root),
         scripted: script.is_some(),
+        quota_off: script.is_some(),
         stages,
         entrypoint: owner::get_var(env, "CLAUDE_CODE_ENTRYPOINT")
             .unwrap_or_default()
@@ -1096,12 +1148,10 @@ fn fill_run(
     config.insert("schema".into(), toml::Value::Integer(1));
     config.insert("ops".into(), toml::Value::Table(ops));
     config.insert("claude".into(), toml::Value::Table(claude));
-    if script.is_some() {
+    if rec.quota_off {
         // A scripted run spends no quota: the account's real window, which other sessions burn, must not hold its
-        // engine (the economy's `hold` verdict starts no step).
-        let mut quota = toml::Table::new();
-        quota.insert("claude".into(), toml::Value::Boolean(false));
-        config.insert("quota".into(), toml::Value::Table(quota));
+        // engine (the economy's `hold` verdict starts no step). A real run gets the same from --no-quota-hold.
+        set_quota_off(&mut config);
     }
     std::fs::write(dir.join("config.toml"), toml::to_string(&config)?)?;
     // The plugin, materialised against the copied caster.

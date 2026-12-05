@@ -449,3 +449,36 @@ fn acceptance_rebin_swap_moves_back_what_it_moved_on_a_failure() {
     assert_eq!(std::fs::read_to_string(run.join("b")).unwrap(), "old b");
     assert!(!run.join("c").exists(), "a target that had no old one is removed");
 }
+
+/// A9: `--no-quota-hold` on a resumed run sets `[quota] claude = false` in its user config, keeps the rest of it, and
+/// records `quota_off`; a second call changes nothing more.
+#[test]
+fn acceptance_no_quota_hold_turns_the_economy_off_for_the_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(
+        dir.join("config.toml"),
+        "schema = 1
+
+[ops]
+root = \"x/ops\"
+
+[quota]
+claude = true
+",
+    )
+    .unwrap();
+    let rec = Record {
+        stamp: "20260101T000000Z".into(),
+        ..Record::default()
+    };
+    rec.save(dir).unwrap();
+    super::quota_off_run(dir).unwrap();
+    let config: toml::Table = toml::from_str(&std::fs::read_to_string(dir.join("config.toml")).unwrap()).unwrap();
+    assert_eq!(config["quota"]["claude"].as_bool(), Some(false), "{config:?}");
+    assert_eq!(config["ops"]["root"].as_str(), Some("x/ops"), "the rest stays");
+    let back = Record::load(dir).unwrap();
+    assert!(back.quota_off);
+    super::quota_off_run(dir).unwrap();
+    assert_eq!(Record::load(dir).unwrap(), back);
+}

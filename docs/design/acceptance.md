@@ -87,6 +87,7 @@ output; `--loosen` only where the scenario asks. An unknown card stops the run a
   when the harness's heartbeat stops for 5 minutes, holds the project and stops the engine. A dead agent session
   leaves no engine running.
 - **Quota**: a usage-limit cut (`state.json`'s limit, a `cut` line) stops the run at once; `--resume` continues.
+- **The economy beside other sessions** (A9): caster holds an engine's steps when the account's usage window is projected full, and other sessions of the same account (the lanes that build caster) fill it, so a real run started beside them can sit held for hours. `run --no-quota-hold` writes `[quota] claude = false` into the run's user config, as a scripted run has, and records `quota_off` in `run.toml` and the report; with `--resume` it applies from then on. The economy's own behaviour is then not what the run shows, and a usage-limit cut still stops it.
 - **Probes** (stage 0): one Agent call each, `--max-turns 8`, 180 s. Nothing is pushed; no credential file is read.
 
 ## 4. The report

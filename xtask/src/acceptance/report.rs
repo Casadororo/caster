@@ -30,6 +30,8 @@ struct RunPart {
     commit: String,
     dirty: bool,
     scripted: bool,
+    /// Caster's economy did not hold the run's steps on the account's usage window (`--no-quota-hold`, or scripted).
+    quota_off: bool,
     /// The stop reason of the latest invocation: `done`, `failed`, `deadline`, `budget`, `usage-limit` or
     /// `needs-human`.
     stop: String,
@@ -201,6 +203,7 @@ pub fn render(rec: &Record, owner: Option<&Owner>) -> Result<String> {
         commit: rec.commit.clone(),
         dirty: rec.dirty,
         scripted: rec.scripted,
+        quota_off: rec.quota_off,
         stop: last.and_then(|i| i.stop).map_or("running", |s| s.as_str()).to_string(),
         why: last.map(|i| i.why.clone()).unwrap_or_default(),
         invocations: u32::try_from(rec.invocation.len()).unwrap_or(u32::MAX),
