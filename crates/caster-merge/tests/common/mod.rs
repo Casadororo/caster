@@ -137,6 +137,27 @@ impl World {
         self.owner_act(act);
     }
 
+    /// An `allow_protected` act bound to commit `sha` with `loosen` entries (`<item>.<field>=<value>`), as
+    /// `allow-protected --sha --loosen` records it, with no check that a refusal names the commit.
+    pub fn allow_loosen_at(&self, id: &str, sha: &str, paths: &[&str], loosen: &[&str]) {
+        let mut act = OwnerAct::default();
+        act.act = ActKind::AllowProtected;
+        act.id = Some(id.to_string());
+        act.sha = Some(sha.to_string());
+        act.paths = paths.iter().map(|p| (*p).to_string()).collect();
+        act.loosen = loosen.iter().map(|l| (*l).to_string()).collect();
+        act.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+        self.owner_act(act);
+    }
+
+    /// Appends a `proof.ran` receipt to the ledger, as the engine records one.
+    pub fn proof_ran(&self, receipt: caster_contracts::proof::Receipt) {
+        Ledger::open(&self.ops)
+            .unwrap()
+            .append_at(fakes::epoch(), Event::ProofRan(receipt), Source::engine())
+            .unwrap();
+    }
+
     /// The commit the latest `merge.refused` of `id` records, empty when there is none.
     pub fn refused_sha(&self, id: &str) -> String {
         self.ledger()

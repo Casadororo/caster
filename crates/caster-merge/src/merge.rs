@@ -26,9 +26,14 @@
 //! commit refused (specialists §9.3): each refusal records the lane head it judged, and only an act naming the
 //! commit of the slice's latest protected refusal, while the lane is still at it, lifts them
 //! ([`allowed_protected`]). Every other protected path keeps 0.2's Allow.
+//!
+//! Last, a changed exam must not weaken the integration head's (`RATCHET`, R-PROOF-01, [`crate::ratchet`]): only
+//! the loosenings of the Allow that lifted this commit's protected refusal lift a weakening, each naming the item,
+//! the field and the value. Stage and plan compare the exam at the lane head, finish the one the commit carries.
 
 use crate::lane::{Lanes, charter_refused, protected_touched};
 use crate::proof::{BadExam, Carried, invalid_exams};
+use crate::ratchet::{self, Ratchet};
 use crate::repo::{Repo, child_env, usage, verify_command};
 use crate::review::{decision_counts, fix_list, load_for, score};
 use caster_contracts::config::ProjectConfig;
@@ -322,13 +327,17 @@ fn exam_paths(bad: &[BadExam]) -> Vec<String> {
 /// are the paths `merge finish` writes whole from HEAD's content (the STATUS file and the rendered review),
 /// whatever the worktree held.
 ///
-/// An `EXAM_INVALID` refusal, and a protected refusal naming a specialist's directory or an instrument path, are
-/// recorded at `source` (unless `record` is false, under `--plan`): the latter so the owner can bind an Allow to it
-/// even when the stage had nothing to refuse. The other protected refusals stay unrecorded, as in 0.2.
+/// Then a changed exam that weakens the integration head's (`RATCHET`, read from the worktree against `head`, the
+/// integration HEAD the merge was staged on), unless the loosenings of the Allow bound to `source` lift it.
+///
+/// An `EXAM_INVALID` or `RATCHET` refusal, and a protected refusal naming a specialist's directory or an instrument
+/// path, are recorded at `source` (unless `record` is false, under `--plan`): the latter so the owner can bind an
+/// Allow to it even when the stage had nothing to refuse. The other protected refusals stay unrecorded, as in 0.2.
 fn refuse_pending_protected(
     repo: &Repo,
     cfg: &ProjectConfig,
     id: &str,
+    head: &str,
     source: &str,
     rewritten: &[&str],
     record: bool,
@@ -367,7 +376,8 @@ fn refuse_pending_protected(
     let scope = CharterScope::of(cfg)?;
     let protected = protected_of(cfg, &scope, &pending)?;
     let Some(refusal) = unallowed(repo, &scope, id, &protected, source)? else {
-        return Ok(());
+        let r = ratchet::weakenings(repo, cfg, id, &named, Carried::Worktree, head, source)?;
+        return refuse_ratchet(repo, "merge.finish", id, source, &r, record);
     };
     let bound = protected.iter().any(|p| scope.holds(p));
     if !record {
@@ -377,6 +387,26 @@ fn refuse_pending_protected(
         return Err(record_refusal(repo, "merge.finish", id, &protected, source, refusal));
     }
     Err(refusal)
+}
+
+/// The `RATCHET` refusal of what `r` found for slice `id` at the judged commit `sha`, recorded as `merge.refused` by
+/// op `op` unless `record` is false (under `--plan`); none when nothing weakens.
+fn refuse_ratchet(repo: &Repo, op: &str, id: &str, sha: &str, r: &Ratchet, record: bool) -> Result<(), CasterError> {
+    if r.weak.is_empty() {
+        return Ok(());
+    }
+    let refusal = ratchet::refusal(id, sha, r);
+    if !record {
+        return Err(refusal);
+    }
+    Err(record_refusal(
+        repo,
+        op,
+        id,
+        &ratchet::exam_paths(&r.weak),
+        sha,
+        refusal,
+    ))
 }
 
 /// A refusal `--plan` returns without recording it. One bound to the commit says so: `allow-protected --sha` binds
@@ -494,6 +524,21 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                     row.blockers.push(format!(
                         "changes protected paths without an allow-protected act{at}: {}",
                         one_line(&row.protected.join(", "), 200)
+                    ));
+                }
+                let weak = ratchet::weakenings(
+                    &repo,
+                    &trusted,
+                    &id.raw,
+                    &paths,
+                    Carried::Commit(&src.head),
+                    &head,
+                    &src.head,
+                )?;
+                if !weak.weak.is_empty() {
+                    row.blockers.push(format!(
+                        "weakens an exam (RATCHET): {}",
+                        one_line(&ratchet::summary(&weak.weak), 400)
                     ));
                 }
                 if let MergeTreeOutcome::Conflicts { paths, .. } = repo.git.merge_tree("", &head, &src.head)? {
@@ -650,6 +695,18 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
             refusal,
         ));
     }
+    // A changed exam never weakens the integration head's (R-PROOF-01): after the protected-path check, since only
+    // the loosenings of the Allow that lifted it, bound to this commit, lift a weakening.
+    let weak = ratchet::weakenings(
+        &repo,
+        &trusted,
+        &id.raw,
+        &paths,
+        Carried::Commit(&src.head),
+        &head,
+        &src.head,
+    )?;
+    refuse_ratchet(&repo, "merge.stage", &id.raw, &src.head, &weak, !ctx.plan_only())?;
 
     let lock = MergeLock {
         id: id.raw.clone(),
@@ -988,12 +1045,21 @@ pub fn finish(ctx: &Ctx, input: MergeFinishInput) -> Result<MergeResult, CasterE
     } else {
         None
     };
-    // The protected paths again, on everything the commit would carry (a resolution or regen comes after stage).
+    // The protected paths and the ratchet again, on everything the commit would carry (a resolution or regen comes
+    // after stage).
     let mut rewritten = vec![status_rel.as_str()];
     if let Some((rel, _)) = &rendered {
         rewritten.push(rel.as_str());
     }
-    refuse_pending_protected(&repo, &trusted, &id.raw, &lock.source, &rewritten, !ctx.plan_only())?;
+    refuse_pending_protected(
+        &repo,
+        &trusted,
+        &id.raw,
+        &head,
+        &lock.source,
+        &rewritten,
+        !ctx.plan_only(),
+    )?;
     let kind = CommitKind::Merge {
         id: id.clone(),
         executor: Some(executor.clone()),

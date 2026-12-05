@@ -846,6 +846,25 @@ Acceptance is unchanged (R-ACC-01).
   characters, with no imperative and no "pass" or "answer";
 - a `caster.toml` class with no exam class is refused once the specialist has an exam.
 
+As built (SP16.a, `crates/caster-merge/src/ratchet.rs`, `RATCHET`, owner, exit 6): the first two bullets and the
+noise floor. Both exams are read where `EXAM_INVALID` reads them (the lane head at stage and plan, the integration
+worktree at finish, against the integration head), parsed, and compared on values: defaults applied (`affected_by`
+empty reads as the specialist's `owns` and the Head's), `uses`, `scenes` and `affected_by` as sets (globs case
+ignored, a trailing `/` as `/**`, no containment, so a rewrite into a wider glob is refused), `inputs` in order,
+`args` by words. An item `[nightly]` lists counts as `lease = "quiet"`. A field the integration head's item leaves
+empty may be filled while that item is not armed (no threshold, no arguments, or `{scene}` and no scenes), its lease
+never. A threshold's value or band moving the wrong way, or a value set where `threshold_from` gave one, is a change
+of `threshold`; its metric removed or renamed, its direction changed, a value or band end dropped are never loosened.
+`[regression] budget_min` only grows, and 0 (none given) stays 0. A field caster does not know, compared on its
+serialized value, counts as changed. A loosening `<item>.<field>=<value>` lifts the per-item changes of that field
+when `<value>` is the lane's new value as the field reads (`none` for empty, `<min>..<max>` for a band,
+`<path>#<key>` for `threshold_from`, `,` between entries), and counts only on the acts bound to the slice's latest
+`PROTECTED_PATH_TOUCHED` refusal at the judged commit (`caster_core::owner::bound_loosen`); removals, class and
+`[regression]` shrinks are never loosened. A noise floor new to its item's metric must cite the engine's `proof.ran`
+(`src.engine`) of one lane head of that slice whose runs of the citing item with the same arguments differ; the proof
+step repeats no run yet, so every such citation is refused until one does. The check runs after
+`PROTECTED_PATH_TOUCHED`, is a `merge plan` blocker, runs again at `merge finish`, and is recorded as `merge.refused`.
+
 **The kill table, in a proof job.** Every judge item of the candidate exam runs against every golden (must pass) and
 every locked known-bad and mutant (must fail on its item). Mutant parameters are drawn per run from OS randomness and
 recorded, so an instrument cannot memorize mutant outputs. Judge items read files, so this takes seconds and no lease.
@@ -1049,7 +1068,7 @@ failing artifact (the DPS table, the trace), never a commit.
   spelled. Finish records a refusal naming such a path, at the staged head, so a path `merge.regen` or a conflict
   resolution writes can still be allowed. `allow-protected --sha` resolves 8 to 64 hex digits against the slice's
   open protected refusal only (`owner::refused_commit`), needs `--path` and records the full sha; `--loosen` is shape-checked
-  (`owner::loosen_well_formed`), needs `--sha` and is recorded only.
+  (`owner::loosen_well_formed`), needs `--sha`, and the ratchet reads it (SP16.a, §7.6).
   As built (SP6.b): the typed prompt `allow-protected <ID> <sha8> --path <glob>... [--loosen <item>.<field>=<value>]...`
   (the terminal's `--sha <hex>` reads too) passes the terminal's checks (`owner::allow_shape`) and resolves its digits
   with `owner::refused_commit` under the ops lock, recording the full sha or nothing with the reason; it takes 0.2's

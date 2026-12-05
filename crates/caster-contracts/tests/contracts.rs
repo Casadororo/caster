@@ -1405,6 +1405,7 @@ fn error_codes_map_to_their_exit_codes() {
         ("PROTECTED_PATH_TOUCHED", "owner", 6),
         ("CHARTER_SCOPE", "owner", 6),
         ("EXAM_INVALID", "owner", 6),
+        ("RATCHET", "owner", 6),
         ("GIT_FAILED", "git", 1),
         ("DIRTY_TREE", "git", 5),
         ("MERGE_CONFLICT", "git", 5),

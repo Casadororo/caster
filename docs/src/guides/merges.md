@@ -21,8 +21,9 @@ The plan shows readiness, blockers, commits and protected paths. Stage:
 4. refuses `CHARTER_SCOPE` when the lane changed a specialist's canon or exam, or an instrument, outside a charter slice the owner opened for it (no allowance lifts this);
 5. refuses `EXAM_INVALID` when the lane changed a specialist's exam into one that does not parse or lint clean (no allowance lifts this);
 6. refuses `PROTECTED_PATH_TOUCHED` when the lane changed a protected path without the owner's allowance;
-7. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
-8. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
+7. refuses `RATCHET` when the lane's exam change weakens the exam, unless the owner's allowance for that commit names each loosening;
+8. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
+9. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
 
 The engine never stages over an existing merge. It aborts only a stage it made itself after a conflict or failed finish.
 
@@ -58,9 +59,29 @@ For a specialist's directory and the instrument paths the allowance is bound to 
 caster allow-protected T0-S1 --sha 3f2a91c0 --path "specialists/<id>/canon/**"
 ```
 
-Only an act naming the commit of the slice's latest protected refusal, and naming the paths, lifts a specialist's canon or exam or an instrument, and only while the lane is still at that commit: a lane that moves after the refusal (a fix included) is refused again at its new head, and an act without paths, without `--sha`, or naming another commit covers none of them. `allow-protected` refuses a `--sha` that does not begin the commit of the slice's open protected refusal, a blank one, and one without `--path`. When `merge.regen` or a conflict resolution writes one of these paths at finish, finish records the refusal at the staged commit so the owner can allow it. Every other protected path keeps the allowance above: an act without `--sha` covers it, and an act without paths covers all of them. `--loosen <item>.<field>=<value>` (repeatable, with `--sha`) records an exam change the owner accepts as a loosening; nothing reads it yet.
+Only an act naming the commit of the slice's latest protected refusal, and naming the paths, lifts a specialist's canon or exam or an instrument, and only while the lane is still at that commit: a lane that moves after the refusal (a fix included) is refused again at its new head, and an act without paths, without `--sha`, or naming another commit covers none of them. `allow-protected` refuses a `--sha` that does not begin the commit of the slice's open protected refusal, a blank one, and one without `--path`. When `merge.regen` or a conflict resolution writes one of these paths at finish, finish records the refusal at the staged commit so the owner can allow it. Every other protected path keeps the allowance above: an act without `--sha` covers it, and an act without paths covers all of them. `--loosen <item>.<field>=<value>` (repeatable, with `--sha`) records an exam change the owner accepts as a loosening, which the ratchet reads (below).
 
 In your own Claude Code session, type the same act with the sha8 right after the ID: `allow-protected T0-S1 3f2a91c0 --path specialists/<id>/canon/**` (each `--path` and `--loosen` value one word, no quotes). It is checked as the terminal checks it and records the full commit, or nothing, with the reason in the reply. Digits that begin two refused commits are refused on both surfaces; give more of them. The short `allow-protected T0-S1` still records and covers the other protected paths; its reply says when the refusal also names paths it cannot cover.
+
+### Ratchet
+
+An exam change never weakens the exam (R-PROOF-01). After the protected-path check, stage compares the exam the lane carries with the one at the integration branch's head, both parsed, with defaults applied and lists compared as sets, never as text, and refuses `RATCHET` naming each weakening:
+
+- an item removed or renamed;
+- an item's `kind`, `tier`, `instrument`, `uses`, `inputs`, `args`, `from`, `threshold_from` or lease changed (an item `[nightly]` lists is `quiet`, so moving one to the night is a lease change);
+- `scenes` or `affected_by` losing an entry (`affected_by` read with its default, the specialist's `owns` and the Head's; globs compared exactly, case ignored, so two globs rewritten as one wider glob are refused too);
+- a threshold's metric removed or renamed, its direction changed, its value moved against its direction or dropped, a band widened;
+- a class removed, or its `required` or `fail_to_pass` losing an item; `[regression]` losing an item or a value of `args`, or its `budget_min` moving other than up (a budget given where none was is a change too);
+- a field of the exam this caster does not know, changed;
+- a new noise floor citing no `proof.ran` receipt the engine wrote, or one whose measured variation is zero: two runs of the citing item with the same arguments must give different values. The proof step does not repeat a run yet, so until it does every new noise-floor citation is refused.
+
+An item the integration head leaves empty (no threshold, no arguments, or `{scene}` and no scenes) passes nothing, so a preparation slice may fill its empty fields (but not its lease); it may not change one that is already set. Only the owner loosens, for the refused commit, naming each change and the value the exam now holds:
+
+```sh
+caster allow-protected T0-S1 --sha 3f2a91c0 --path specialists/<id>/proof/exam.toml --loosen <id>.capture.threshold=0.08
+```
+
+A value is written as the exam field reads: a number, or `<min>..<max>` for a band (`threshold`); words joined by one space (`args`); entries joined by `,` (`uses`, `scenes`, `affected_by` in any order, `inputs` in order); `<path>#<key>` (`threshold_from`); `none` for an empty field. The refusal prints the exact command when a loosening can lift every weakening. A loosening counts only on the allowance bound to the commit judged, so one given for an older commit lifts nothing after the lane moves. A removal, a class or `[regression]` shrink, a threshold's metric or direction, a field caster does not know and a noise floor are never loosened: the slice drops that change, or the owner commits it on the integration branch. Stage compares the exam at the lane head, so a stage can refuse a lane whose exam forked before the integration branch's own exam changed (merge the integration branch into the lane); finish compares again what the merge commit carries.
 
 ## Fix steps
 
@@ -81,7 +102,7 @@ caster merge finish T1 --summary "config file parsed"
 
 Finish:
 
-1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE`, `EXAM_INVALID` and `PROTECTED_PATH_TOUCHED` again on everything the commit would carry;
+1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE`, `EXAM_INVALID`, `PROTECTED_PATH_TOUCHED` and `RATCHET` again on everything the commit would carry;
 2. re-runs the committed brief's acceptance lines after BR009 and the merge policy check (R-ACC-01);
 3. runs the gate with `verify` from integration HEAD before the merge (R-GATE-01);
 4. appends STATUS, renders the review and commits through the pre-commit hook with merge trailers;

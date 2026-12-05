@@ -1032,7 +1032,7 @@
       ]
     },
     "MergeRefused": {
-      "description": "`merge.refused`: `merge stage` refused a slice, recorded before the error returns, so the owner sees the\nrequest (for `PROTECTED_PATH_TOUCHED`, a protected request in `owner state`). `merge finish` records one too when\nit refuses a specialist's directory or an instrument path, so the owner can bind an Allow to it, and when it\nrefuses a changed exam (`EXAM_INVALID`).",
+      "description": "`merge.refused`: `merge stage` refused a slice, recorded before the error returns, so the owner sees the\nrequest (for `PROTECTED_PATH_TOUCHED`, a protected request in `owner state`). `merge finish` records one too when\nit refuses a specialist's directory or an instrument path, so the owner can bind an Allow to it, and when it\nrefuses a changed exam (`EXAM_INVALID`, `RATCHET`).",
       "type": "object",
       "properties": {
         "id": {
@@ -1045,7 +1045,7 @@
           "default": ""
         },
         "paths": {
-          "description": "The paths the refusal names: the protected paths the slice changes, or for `EXAM_INVALID` its exams that\ncannot be used.",
+          "description": "The paths the refusal names: the protected paths the slice changes, for `EXAM_INVALID` its exams that cannot\nbe used, and for `RATCHET` its exams that weaken.",
           "type": "array",
           "items": {
             "type": "string"

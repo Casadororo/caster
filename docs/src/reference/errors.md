@@ -20,6 +20,7 @@ Every error carries one code. The exit code follows from it.
 | `PROTECTED_PATH_TOUCHED` | owner | 6 | no |
 | `CHARTER_SCOPE` | owner | 6 | no |
 | `EXAM_INVALID` | owner | 6 | no |
+| `RATCHET` | owner | 6 | no |
 | `GIT_FAILED` | git | 1 | no |
 | `DIRTY_TREE` | git | 5 | no |
 | `MERGE_CONFLICT` | git | 5 | no |

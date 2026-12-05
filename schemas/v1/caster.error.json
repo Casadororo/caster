@@ -70,6 +70,7 @@
         "PROTECTED_PATH_TOUCHED",
         "CHARTER_SCOPE",
         "EXAM_INVALID",
+        "RATCHET",
         "GIT_FAILED",
         "DIRTY_TREE",
         "MERGE_CONFLICT",

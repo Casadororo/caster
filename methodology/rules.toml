@@ -585,6 +585,25 @@ tests = [
 ]
 
 [[rule]]
+id = "R-PROOF-01"
+tags = ["specialists", "protected"]
+text = "An exam change never weakens the exam; loosening needs an Allow naming the item, the field and the value."
+why = "A ratchet that a slice could loosen would let a specialist lower the bar its own work is judged by. Merge compares a changed exam with the integration head's, field by field, and refuses any weakening the owner's Allow for that commit does not name exactly."
+strength = "hard"
+applies_to = ["lane", "fixer", "planner", "orchestrator", "subagent"]
+audience = "claude"
+enforced_by = ["cli:merge.stage"]
+tests = [
+  "ratchet_refuses_required_shrink",
+  "ratchet_refuses_threshold_move_against_direction",
+  "ratchet_refuses_band_widening",
+  "ratchet_refuses_removed_item",
+  "ratchet_accepts_loosen_named_by_allow",
+  "ratchet_ignores_loosen_of_an_older_allow",
+  "noise_floor_citing_zero_variation_refused",
+]
+
+[[rule]]
 id = "R-PROOF-02"
 tags = ["specialists", "protected"]
 text = "Every file an item runs or reads is protected and outside the measured specialist's owned paths, or is a hand-off read at the integration head."

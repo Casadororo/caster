@@ -48,7 +48,7 @@ pub(crate) enum Carried<'a> {
 }
 
 /// What a merge would carry at an exam's path.
-enum Entry {
+pub(crate) enum Entry {
     /// Nothing: the slice deletes it.
     Absent,
     /// A link, a directory or a submodule.
@@ -115,7 +115,7 @@ pub(crate) fn invalid_exams(
 /// exam's place a file with a `~` and the extension `.tom`, as an 8.3 short name of `exam.toml` (`EXAM~1.TOM`) does.
 /// `<id>` is the configured specialist it names, in the config's spelling, or the directory as written when none
 /// (another specialist's directory is `CHARTER_SCOPE`'s, checked first).
-fn exam_path(cfg: &ProjectConfig, scope: &CharterScope, path: &str) -> Option<(String, String)> {
+pub(crate) fn exam_path(cfg: &ProjectConfig, scope: &CharterScope, path: &str) -> Option<(String, String)> {
     let read = scope.reading(path)?;
     let parts: Vec<&str> = read.split('/').collect();
     let [top, dir, proof, file] = parts.as_slice() else {
@@ -136,7 +136,7 @@ fn exam_path(cfg: &ProjectConfig, scope: &CharterScope, path: &str) -> Option<(S
 
 /// The entry at `path` in commit `rev`: a regular file's blob (mode `100644` or `100755`), anything else in its
 /// place, or nothing.
-fn at_commit(repo: &Repo, rev: &str, path: &str) -> Result<Entry, CasterError> {
+pub(crate) fn at_commit(repo: &Repo, rev: &str, path: &str) -> Result<Entry, CasterError> {
     let listed = repo.git_text(&["--literal-pathspecs", "ls-tree", "-z", "--full-tree", rev, "--", path])?;
     let Some(meta) = listed
         .split('\0')
@@ -157,7 +157,7 @@ fn at_commit(repo: &Repo, rev: &str, path: &str) -> Result<Entry, CasterError> {
 /// The entry at `path` that `merge finish` would commit: the integration worktree's file (what `git add` stages),
 /// not a regular file when the worktree holds something else there or the index keeps a link or a submodule
 /// (which `git add` keeps where links are checked out as plain files).
-fn in_worktree(repo: &Repo, path: &str) -> Result<Entry, CasterError> {
+pub(crate) fn in_worktree(repo: &Repo, path: &str) -> Result<Entry, CasterError> {
     let full = repo.dir.join(path);
     let io =
         |e: std::io::Error| CasterError::new(ErrorCode::Io, format!("cannot read {}: {}", full.display(), e.kind()));
@@ -183,7 +183,7 @@ fn in_worktree(repo: &Repo, path: &str) -> Result<Entry, CasterError> {
 }
 
 /// One problem as a refusal prints it: one line, invisible characters shown as `?`.
-fn shown(problem: &str) -> String {
+pub(crate) fn shown(problem: &str) -> String {
     let visible: String = problem
         .chars()
         .map(|c| if caster_formats::invisible(c) { '?' } else { c })

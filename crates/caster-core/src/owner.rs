@@ -147,6 +147,33 @@ pub fn allowed_protected(events: &[LedgerLine], id: &str, paths: &[String], scop
     covered(&at_refusal, &bound, true)
 }
 
+/// The loosenings (`<item>.<field>=<value>`, docs/design/specialists.md §6.5, R-PROOF-01) of the Allow that lifts
+/// slice `id`'s protected refusal of the commit `sha`, the lane head the merge judges: those of the slice's
+/// `allow_protected` acts with a provenance whose `sha` is that of the slice's latest `PROTECTED_PATH_TOUCHED`
+/// refusal, when that refusal's commit is `sha`, the acts [`allowed_protected`] binds. An act bound to an older
+/// refusal, to another commit or to none gives none, so a loosening never outlives the commit the owner saw refused
+/// and never lifts a later weakening. Trimmed, in ledger order, and only those [`loosen_well_formed`] accepts; the
+/// merge's ratchet reads them.
+pub fn bound_loosen(events: &[LedgerLine], id: &str, sha: &str) -> Vec<String> {
+    let (id, sha) = (id.trim(), sha.trim());
+    if id.is_empty() {
+        return Vec::new();
+    }
+    let Some(refused) = latest_refusal(events, id)
+        .map(|(_, r)| r.sha.trim())
+        .filter(|r| same_sha(r, sha))
+    else {
+        return Vec::new();
+    };
+    acts(events)
+        .filter(|(_, a)| a.act == ActKind::AllowProtected && a.id.as_deref().map(str::trim) == Some(id))
+        .filter(|(_, a)| a.sha.as_deref().is_some_and(|s| same_sha(s.trim(), refused)))
+        .flat_map(|(_, a)| a.loosen.iter())
+        .map(|l| l.trim().to_string())
+        .filter(|l| loosen_well_formed(l))
+        .collect()
+}
+
 /// Whether the paths of `acts` (globs, `*` inside one directory, `**` across them) cover every one of `paths`. With
 /// `exact`, an act's path equal to a path also covers it, so a file name holding a glob character (`[`, `{`), which
 /// the refusal prints as it is, is allowed by that name; 0.2's ordinary paths keep globs alone.

@@ -2302,3 +2302,486 @@ fn exam_spelled_as_another_file_or_not_a_file_refused() {
     assert!(read_lock(&w.ops).unwrap().is_none());
     assert_eq!(w.dirty(), "");
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// RATCHET (docs/design/specialists.md §7.6, R-PROOF-01): a changed exam never weakens the integration head's.
+// Compared after PROTECTED_PATH_TOUCHED, on the parsed and normalized exams; only the loosenings of the Allow that
+// lifted this commit's protected refusal lift a weakening, each naming the item, the field and the new value.
+
+/// The exam of `alpha` at the integration head in the ratchet tests: two armed judges, one with a value threshold
+/// and one with a band, both required by a class.
+const RATCHET_EXAM: &str = "[items.\"alpha.style\"]\nkind = \"judge\"\ntier = \"metric\"\n\
+     instrument = \"bench/judges/style.py\"\nargs = \"--strict\"\n\
+     threshold = { de_max = { value = 4.0, direction = \"lower_is_tighter\" } }\n\n\
+     [items.\"alpha.tone\"]\nkind = \"judge\"\ntier = \"metric\"\ninstrument = \"bench/judges/tone.py\"\n\
+     args = \"--band\"\nthreshold = { contrast = { min = 0.2, max = 0.8 } }\n\n\
+     [classes.guide]\nrequired = [\"alpha.style\", \"alpha.tone\"]\nfail_to_pass = [\"alpha.tone\"]\n";
+
+/// A pushed repository of [`charter_config`] whose integration head holds `exam` as alpha's exam (an owner's commit),
+/// with one charter lane per `(slice, exam)` writing its exam, each opened by the owner and reviewed.
+fn ratchet_world(exam: &str, lanes: &[(&str, &str)]) -> World {
+    let mut repo = caster_testkit::FixtureRepo::new("main").config(&charter_config());
+    for (id, _) in lanes {
+        repo = repo.brief(id);
+    }
+    repo.write(ALPHA_EXAM_PATH, exam);
+    repo.git(&["add", "--", ALPHA_EXAM_PATH]);
+    let mut repo = repo
+        .commit("Owner 2026-01-01: the exam of alpha", &[("Caster-Stage", "owner")])
+        .push();
+    for (id, lane_exam) in lanes {
+        repo = repo.lane(id, &[(ALPHA_EXAM_PATH, lane_exam)]);
+    }
+    let w = World::new(repo);
+    for (id, _) in lanes {
+        w.open_charter(id, "alpha");
+        reviewed(&w, id);
+    }
+    w
+}
+
+/// Stages `id` once to record its protected refusal at the lane head, and has the owner allow alpha's directory
+/// for that commit, with no loosening; the lane head.
+fn allowed_at_head(w: &World, id: &str) -> String {
+    let head = w.repo.lane_head(id).unwrap().to_string();
+    assert_eq!(code(w.stage(id)), ErrorCode::ProtectedPathTouched, "{id}");
+    w.allow_protected_at(id, &head, &["specialists/alpha/**"]);
+    head
+}
+
+/// A class's `required` never shrinks, whatever the Allow says, and no loosening lifts it: the refusal comes after
+/// the protected-path check, names the item, is recorded at the lane head and shown by `merge plan`; `--plan`
+/// records nothing. A class that only grows stages.
+#[test]
+fn ratchet_refuses_required_shrink() {
+    const SHRINK: &str = "DOC0-S1";
+    const GROW: &str = "DOC0-S2";
+    let shrunk = RATCHET_EXAM.replace(
+        "required = [\"alpha.style\", \"alpha.tone\"]",
+        "required = [\"alpha.tone\"]",
+    );
+    let grown = format!(
+        "{RATCHET_EXAM}\n[classes.extra]\nrequired = [\"alpha.style\"]\n\n[items.\"alpha.more\"]\nkind = \"judge\"\n\
+         tier = \"static\"\ninstrument = \"bench/judges/more.py\"\n"
+    )
+    .replace(
+        "required = [\"alpha.style\", \"alpha.tone\"]",
+        "required = [\"alpha.style\", \"alpha.tone\", \"alpha.more\"]",
+    );
+    let w = ratchet_world(RATCHET_EXAM, &[(SHRINK, shrunk.as_str()), (GROW, grown.as_str())]);
+    let head = allowed_at_head(&w, SHRINK);
+    // A loosening cannot name a class: it lifts nothing, and the refusal says so.
+    w.allow_loosen_at(SHRINK, &head, &["specialists/alpha/**"], &["guide.required=alpha.tone"]);
+    let before = refusals_of(&w, SHRINK);
+
+    assert_eq!(code(stage_plan_only(&w, SHRINK)), ErrorCode::Ratchet);
+    assert_eq!(refusals_of(&w, SHRINK), before, "nothing recorded under --plan");
+
+    let e = w.stage(SHRINK).unwrap_err();
+    assert_eq!((e.code, e.code.exit_code()), (ErrorCode::Ratchet, 6));
+    for want in [
+        ALPHA_EXAM_PATH,
+        "class guide: required drops alpha.style",
+        "R-PROOF-01",
+        "never loosened",
+        "guide.required=alpha.tone",
+    ] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+    assert!(e.remediation.is_none(), "no loosening lifts a class shrink");
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert_eq!(w.dirty(), "", "nothing was picked");
+    assert_eq!(
+        refusals_of(&w, SHRINK)[before.len()..],
+        [(
+            "merge.stage".to_string(),
+            "RATCHET".to_string(),
+            vec![ALPHA_EXAM_PATH.to_string()],
+            head.clone()
+        )]
+    );
+    // The RATCHET line is no protected refusal: the Allow stays bound to the commit.
+    assert_eq!(code(w.stage(SHRINK)), ErrorCode::Ratchet);
+    let plan = w.plan(&[SHRINK]).unwrap();
+    assert!(
+        plan.rows[0]
+            .blockers
+            .iter()
+            .any(|b| b.contains("RATCHET") && b.contains("required drops alpha.style")),
+        "{:?}",
+        plan.rows[0].blockers
+    );
+
+    // A new class, a new item and a longer `required` only tighten the exam.
+    allowed_at_head(&w, GROW);
+    assert!(w.plan(&[GROW]).unwrap().rows[0].ready);
+    w.stage(GROW).expect("a growing exam stages");
+    w.finish(GROW).expect("and finishes");
+}
+
+/// A threshold moves only in its direction: a value moved against it is refused, with the owner's command that would
+/// loosen exactly it; a direction changed is refused with no command; a tightened value stages.
+#[test]
+fn ratchet_refuses_threshold_move_against_direction() {
+    let looser = RATCHET_EXAM.replace("value = 4.0", "value = 5.5");
+    let flipped = RATCHET_EXAM.replace("lower_is_tighter", "higher_is_tighter");
+    let tighter = RATCHET_EXAM.replace("value = 4.0", "value = 3.0");
+    let w = ratchet_world(
+        RATCHET_EXAM,
+        &[
+            ("DOC0-S1", looser.as_str()),
+            ("DOC0-S2", flipped.as_str()),
+            ("DOC0-S3", tighter.as_str()),
+        ],
+    );
+    let head = allowed_at_head(&w, "DOC0-S1");
+    let e = w.stage("DOC0-S1").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    assert!(
+        e.message
+            .contains("alpha.style: threshold de_max moves from 4 to 5.5, against lower_is_tighter"),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        e.remediation.unwrap().command.unwrap(),
+        format!(
+            "caster allow-protected DOC0-S1 --sha {} --path {ALPHA_EXAM_PATH} --loosen alpha.style.threshold=5.5",
+            &head[..8]
+        )
+    );
+
+    allowed_at_head(&w, "DOC0-S2");
+    let e = w.stage("DOC0-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    assert!(
+        e.message
+            .contains("changes its direction from lower_is_tighter to higher_is_tighter"),
+        "{}",
+        e.message
+    );
+    assert!(e.remediation.is_none(), "a direction never changes");
+
+    allowed_at_head(&w, "DOC0-S3");
+    w.stage("DOC0-S3").expect("a tighter value stages");
+}
+
+/// A band never widens: an end moved outward is refused, with the loosening that names the new band; a narrower
+/// band stages.
+#[test]
+fn ratchet_refuses_band_widening() {
+    let wider = RATCHET_EXAM.replace("min = 0.2, max = 0.8", "min = 0.1, max = 0.8");
+    let narrower = RATCHET_EXAM.replace("min = 0.2, max = 0.8", "min = 0.3, max = 0.7");
+    let w = ratchet_world(
+        RATCHET_EXAM,
+        &[("DOC0-S1", wider.as_str()), ("DOC0-S2", narrower.as_str())],
+    );
+    let head = allowed_at_head(&w, "DOC0-S1");
+    let e = w.stage("DOC0-S1").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    assert!(
+        e.message
+            .contains("alpha.tone: threshold contrast: the band widens, min from 0.2 to 0.1"),
+        "{}",
+        e.message
+    );
+    assert!(
+        e.remediation
+            .unwrap()
+            .command
+            .unwrap()
+            .ends_with("--loosen alpha.tone.threshold=0.1..0.8"),
+    );
+    assert_eq!(refusals_of(&w, "DOC0-S1").pop().unwrap().3, head);
+
+    allowed_at_head(&w, "DOC0-S2");
+    w.stage("DOC0-S2").expect("a narrower band stages");
+}
+
+/// Items are never removed: an item dropped (with its class entry), an item renamed, and the exam deleted are
+/// refused at stage, and no loosening lifts them. `merge finish` compares again what the commit carries: an item
+/// removed after the stage is refused there, recorded at the staged lane head, before the gate runs.
+#[test]
+fn ratchet_refuses_removed_item() {
+    let tone_at = RATCHET_EXAM.find("[items.\"alpha.tone\"]").unwrap();
+    let without_style = RATCHET_EXAM[tone_at..].replace("\"alpha.style\", ", "");
+    let renamed = RATCHET_EXAM.replace("alpha.style", "alpha.look");
+    let touched = format!("{RATCHET_EXAM}\n# the same exam, one comment more\n");
+    let other: &[(&str, &str)] = &[("docs/guide/intro.md", "owned work\n")];
+    let mut repo = caster_testkit::FixtureRepo::new("main").config(&charter_config());
+    for n in 1..=4 {
+        repo = repo.brief(&format!("DOC0-S{n}"));
+    }
+    repo.write(ALPHA_EXAM_PATH, RATCHET_EXAM);
+    repo.git(&["add", "--", ALPHA_EXAM_PATH]);
+    let repo = repo
+        .commit("Owner 2026-01-01: the exam of alpha", &[("Caster-Stage", "owner")])
+        .push()
+        .lane("DOC0-S1", &[(ALPHA_EXAM_PATH, without_style.as_str())])
+        .lane("DOC0-S2", &[(ALPHA_EXAM_PATH, renamed.as_str())])
+        .lane("DOC0-S4", &[(ALPHA_EXAM_PATH, touched.as_str())]);
+    repo.git(&["rm", "-q", "--", ALPHA_EXAM_PATH]);
+    let repo = repo.lane("DOC0-S3", other);
+    let w = World::new(repo);
+    for (id, want) in [
+        ("DOC0-S1", "item alpha.style is removed"),
+        ("DOC0-S2", "item alpha.style is removed (a renamed item is removed too)"),
+        ("DOC0-S3", "class guide is removed"),
+    ] {
+        w.open_charter(id, "alpha");
+        reviewed(&w, id);
+        let head = allowed_at_head(&w, id);
+        w.allow_loosen_at(id, &head, &["specialists/alpha/**"], &["alpha.style.kind=none"]);
+        let e = w.stage(id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Ratchet, "{id}: {}", e.message);
+        assert!(e.message.contains(want), "{id}: {}", e.message);
+        assert!(e.remediation.is_none(), "{id}");
+        assert!(read_lock(&w.ops).unwrap().is_none());
+    }
+
+    // DOC0-S4 adds a comment only, so its parsed exam is the integration head's: it stages. The item then goes in
+    // the integration worktree after the stage, as a conflict resolution could drop it, and finish refuses that.
+    w.open_charter("DOC0-S4", "alpha");
+    reviewed(&w, "DOC0-S4");
+    let staged = allowed_at_head(&w, "DOC0-S4");
+    w.stage("DOC0-S4").expect("an exam whose values are unchanged stages");
+    w.repo.write(ALPHA_EXAM_PATH, &without_style);
+    let integration = w.repo.head();
+    let e = w.finish("DOC0-S4").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    assert!(e.message.contains("item alpha.style is removed"), "{}", e.message);
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+    assert_eq!(w.repo.head(), integration);
+    assert_eq!(
+        refusals_of(&w, "DOC0-S4").pop(),
+        Some((
+            "merge.finish".to_string(),
+            "RATCHET".to_string(),
+            vec![ALPHA_EXAM_PATH.to_string()],
+            staged
+        ))
+    );
+}
+
+/// A loosening on the Allow bound to the refused commit lifts exactly the change it names, at the value it names:
+/// a threshold moved against its direction and changed arguments merge once both are named; a loosening naming
+/// another value, one on an act bound to no commit, and one of another slice lift nothing.
+#[test]
+fn ratchet_accepts_loosen_named_by_allow() {
+    const ID: &str = "DOC0-S1";
+    let loosened = RATCHET_EXAM
+        .replace("value = 4.0", "value = 6.0")
+        .replace("args = \"--strict\"", "args = \"--strict   --wide\"");
+    let w = ratchet_world(RATCHET_EXAM, &[(ID, loosened.as_str())]);
+    let head = allowed_at_head(&w, ID);
+
+    // Another value, a 0.2 act with no commit, and another slice's act: none of them lifts anything.
+    w.allow_loosen_at(
+        ID,
+        &head,
+        &["specialists/alpha/**"],
+        &["alpha.style.threshold=5", "alpha.style.args=--strict"],
+    );
+    let mut unbound = caster_contracts::ledger::OwnerAct::default();
+    unbound.act = caster_contracts::ledger::ActKind::AllowProtected;
+    unbound.id = Some(ID.into());
+    unbound.paths = vec!["specialists/alpha/**".into()];
+    unbound.loosen = vec!["alpha.style.threshold=6".into()];
+    unbound.provenance = Some(caster_contracts::ledger::Provenance::Tty(Default::default()));
+    w.owner_act(unbound);
+    w.allow_loosen_at(
+        "DOC0-S2",
+        &head,
+        &["specialists/alpha/**"],
+        &["alpha.style.threshold=6", "alpha.style.args=--strict --wide"],
+    );
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    for want in [
+        "alpha.style: args changes from --strict to --strict --wide",
+        "threshold de_max moves from 4 to 6",
+        "that lift nothing: alpha.style.threshold=5, alpha.style.args=--strict",
+    ] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+    assert_eq!(
+        e.remediation.unwrap().command.unwrap(),
+        format!(
+            "caster allow-protected {ID} --sha {} --path {ALPHA_EXAM_PATH} --loosen \
+             'alpha.style.args=--strict --wide' --loosen alpha.style.threshold=6",
+            &head[..8]
+        )
+    );
+
+    // One loosening lifts its own change only.
+    w.allow_loosen_at(ID, &head, &["specialists/alpha/**"], &["alpha.style.threshold=6.0"]);
+    let e = w.stage(ID).unwrap_err();
+    assert!(
+        e.message.contains("args changes") && !e.message.contains("de_max"),
+        "{}",
+        e.message
+    );
+
+    // Both named, the words of the arguments as the exam splits them: it stages and merges.
+    w.allow_loosen_at(
+        ID,
+        &head,
+        &["specialists/alpha/**"],
+        &["alpha.style.args=--strict --wide"],
+    );
+    assert!(w.plan(&[ID]).unwrap().rows[0].ready);
+    w.stage(ID).expect("the loosened exam stages");
+    let done = w.finish(ID).expect("and merges");
+    let merged = w.repo.git(&["show", &format!("{}:{ALPHA_EXAM_PATH}", done.sha)]);
+    assert!(merged.contains("value = 6.0"), "{merged}");
+}
+
+/// A loosening counts only on the Allow bound to the commit judged: after the lane moves, the Allow that loosened
+/// its older commit lifts nothing, whatever the new commit weakens, until the owner names the new commit.
+#[test]
+fn ratchet_ignores_loosen_of_an_older_allow() {
+    const ID: &str = "DOC0-S1";
+    let first = RATCHET_EXAM.replace("value = 4.0", "value = 5.0");
+    let w = ratchet_world(RATCHET_EXAM, &[(ID, first.as_str())]);
+    let older = w.repo.lane_head(ID).unwrap().to_string();
+    assert_eq!(code(w.stage(ID)), ErrorCode::ProtectedPathTouched);
+    w.allow_loosen_at(
+        ID,
+        &older,
+        &["specialists/alpha/**"],
+        &["alpha.style.threshold=5", "alpha.style.tier=static"],
+    );
+    assert!(
+        w.plan(&[ID]).unwrap().rows[0].ready,
+        "the loosening lifts the first commit"
+    );
+
+    // The lane moves: the same value, and a tier the older Allow happened to name.
+    let second = first.replace(
+        "tier = \"metric\"\ninstrument = \"bench/judges/style.py\"",
+        "tier = \"static\"\ninstrument = \"bench/judges/style.py\"",
+    );
+    assert_ne!(second, first);
+    let w = World {
+        repo: w.repo.lane(ID, &[(ALPHA_EXAM_PATH, second.as_str())]),
+        ..w
+    };
+    reviewed(&w, ID);
+    let newer = allowed_at_head(&w, ID);
+    assert_ne!(newer, older);
+    // An Allow with loosenings bound to the integration head lifts nothing either.
+    w.allow_loosen_at(
+        ID,
+        &w.repo.head(),
+        &["specialists/alpha/**"],
+        &["alpha.style.threshold=5", "alpha.style.tier=static"],
+    );
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    assert!(
+        e.message.contains("threshold de_max moves from 4 to 5")
+            && e.message.contains("tier changes from metric to static"),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains(&format!("at {}", &newer[..8])), "{}", e.message);
+
+    w.allow_loosen_at(
+        ID,
+        &newer,
+        &["specialists/alpha/**"],
+        &["alpha.style.threshold=5", "alpha.style.tier=static"],
+    );
+    w.stage(ID).expect("the Allow bound to the newer commit lifts both");
+}
+
+/// A receipt of `slice` at `lane_head` whose runs are `(item, scene, value)`.
+fn receipt(slice: &str, lane_head: &str, runs: &[(&str, &str, f64)]) -> caster_contracts::proof::Receipt {
+    let mut r = caster_contracts::proof::Receipt::default();
+    r.id = slice.into();
+    r.step = format!("20260101-001-proof-{slice}");
+    r.lane_head = lane_head.into();
+    r.integration = "1".repeat(40);
+    r.subject = "2".repeat(40);
+    for (item, scene, value) in runs {
+        let mut run = caster_contracts::proof::ReceiptItem::default();
+        run.item = (*item).into();
+        if !scene.is_empty() {
+            run.args.insert("scene".into(), (*scene).into());
+        }
+        run.value = Some(*value);
+        run.result = caster_contracts::proof::ItemResult::Pass;
+        r.items.push(run);
+    }
+    r
+}
+
+/// A noise floor cites a receipt whose measured variation is not zero: two runs of the citing item with the same
+/// arguments whose values differ. A citation of no receipt, of a receipt whose runs agree, or whose runs differ
+/// only by scene is refused, and no loosening lifts it; a receipt line the engine did not write counts for nothing.
+#[test]
+fn noise_floor_citing_zero_variation_refused() {
+    const ID: &str = "DOC0-S1";
+    let measured = format!("{}{}", "abcdef12", "3".repeat(32));
+    let cited = RATCHET_EXAM.replace(
+        "direction = \"lower_is_tighter\" }",
+        "direction = \"lower_is_tighter\", noise_floor = \"DOC0-S9@abcdef12\" }",
+    );
+    assert_ne!(cited, RATCHET_EXAM);
+    let w = ratchet_world(RATCHET_EXAM, &[(ID, cited.as_str())]);
+    let head = allowed_at_head(&w, ID);
+    w.allow_loosen_at(ID, &head, &["specialists/alpha/**"], &["alpha.style.threshold=4"]);
+
+    let refused = |want: &str| {
+        let e = w.stage(ID).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+        assert!(
+            e.message.contains("noise floor DOC0-S9@abcdef12") && e.message.contains(want),
+            "{want}: {}",
+            e.message
+        );
+        assert!(e.remediation.is_none());
+    };
+    refused("cites no proof.ran receipt of DOC0-S9 at abcdef12");
+
+    // Runs that agree, and runs that differ only by scene, measure no noise.
+    w.proof_ran(receipt(
+        "DOC0-S9",
+        &measured,
+        &[
+            ("alpha.style", "", 0.5),
+            ("alpha.style", "", 0.5),
+            ("alpha.tone", "", 0.4),
+            ("alpha.tone", "", 0.6),
+        ],
+    ));
+    w.proof_ran(receipt(
+        "DOC0-S9",
+        &measured,
+        &[("alpha.style", "lookdev", 0.5), ("alpha.style", "zone1", 0.9)],
+    ));
+    refused("measured no variation of alpha.style");
+
+    // A line another writer appended, with runs that differ, counts for nothing.
+    caster_io::ledger::Ledger::open(&w.ops)
+        .unwrap()
+        .append_at(
+            caster_op::fakes::epoch(),
+            Event::ProofRan(receipt(
+                "DOC0-S9",
+                &measured,
+                &[("alpha.style", "", 0.5), ("alpha.style", "", 0.7)],
+            )),
+            Source::cli("lane", caster_contracts::ledger::Role::Lane),
+        )
+        .unwrap();
+    refused("measured no variation of alpha.style");
+
+    // The engine's receipt of two runs that differ: the citation counts.
+    w.proof_ran(receipt(
+        "DOC0-S9",
+        &measured,
+        &[("alpha.style", "", 0.5), ("alpha.style", "", 0.52)],
+    ));
+    w.stage(ID).expect("a measured noise floor stages");
+}

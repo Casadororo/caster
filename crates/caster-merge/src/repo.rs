@@ -441,6 +441,23 @@ impl<'a> Repo<'a> {
         self.events(&f)
     }
 
+    /// The proof receipts of the ledger (`proof.ran`, `caster.receipt/1`) the engine wrote (`src.engine`), in ledger
+    /// order: what the ratchet reads for a noise floor's citation. A line another writer appended counts for
+    /// nothing, as a request record does (specialists §7.9: lane code can still append one).
+    pub fn receipts(&self) -> Result<Vec<caster_contracts::proof::Receipt>, CasterError> {
+        let mut f = Filter::default();
+        f.kinds = vec!["proof.ran".into()];
+        Ok(self
+            .events(&f)?
+            .into_iter()
+            .filter(|l| l.src.engine == Some(true))
+            .filter_map(|l| match l.event {
+                Event::ProofRan(r) => Some(r),
+                _ => None,
+            })
+            .collect())
+    }
+
     /// The last report a lane of `id` recorded, if any.
     pub fn last_report(&self, id: &SliceId) -> Result<Option<LaneReport>, CasterError> {
         let mut f = Filter::default();

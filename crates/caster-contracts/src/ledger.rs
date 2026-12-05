@@ -470,7 +470,7 @@ pub struct MergedEvent {
 /// `merge.refused`: `merge stage` refused a slice, recorded before the error returns, so the owner sees the
 /// request (for `PROTECTED_PATH_TOUCHED`, a protected request in `owner state`). `merge finish` records one too when
 /// it refuses a specialist's directory or an instrument path, so the owner can bind an Allow to it, and when it
-/// refuses a changed exam (`EXAM_INVALID`).
+/// refuses a changed exam (`EXAM_INVALID`, `RATCHET`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -479,8 +479,8 @@ pub struct MergeRefused {
     /// The refusal's error code, for example `PROTECTED_PATH_TOUCHED`. A string, so a reader skips no line for a
     /// code it does not know.
     pub code: String,
-    /// The paths the refusal names: the protected paths the slice changes, or for `EXAM_INVALID` its exams that
-    /// cannot be used.
+    /// The paths the refusal names: the protected paths the slice changes, for `EXAM_INVALID` its exams that cannot
+    /// be used, and for `RATCHET` its exams that weaken.
     pub paths: Vec<String>,
     /// The commit refused, in full: the lane head the merge judged. An Allow for a specialist's directory or an
     /// instrument path counts only when it names this commit and the slice's work is still at it
