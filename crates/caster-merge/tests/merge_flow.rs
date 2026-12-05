@@ -1436,7 +1436,7 @@ fn charter_slice_with_open_record_stages() {
             &[
                 ("specialists/alpha/canon/charter.md", "the charter\n"),
                 ("specialists/alpha/canon/standards/style.md", "a standard\n"),
-                ("specialists/alpha/proof/exam.toml", "items = []\n"),
+                ("specialists/alpha/proof/exam.toml", ALPHA_EXAM),
                 ("specialists/alpha/playbook/lessons.md", "a lesson\n"),
                 ("docs/guide/intro.md", "owned work\n"),
             ],
@@ -1598,7 +1598,7 @@ fn fix_scope_allows_charter_fix_in_own_canon() {
             ID,
             &[
                 (CANON, "a standard\n"),
-                (EXAM, "items = []\n"),
+                (EXAM, ALPHA_EXAM),
                 ("docs/guide/intro.md", "owned work\n"),
             ],
         ),
@@ -1616,6 +1616,8 @@ fn fix_scope_allows_charter_fix_in_own_canon() {
     review_files_fix(&w, ID, &reviewed, &[CANON, EXAM, "docs/guide/intro.md"]);
     // In scope: the fix that changed nothing records nothing, and refuses nothing.
     assert_eq!(charter_fix(&w, ID, &reviewed, &reviewed), FixRecord::Unchanged);
+    // The fixed exam must still lint clean: the merge's exam check judges it (R-PROOF-02).
+    let fixed_exam = format!("{ALPHA_EXAM}label = \"the style, fixed\"\n");
     let wt = w.repo.scratch().join("wt-charter");
     let wt_text = wt.to_string_lossy().replace('\\', "/");
     w.repo
@@ -1625,7 +1627,7 @@ fn fix_scope_allows_charter_fix_in_own_canon() {
         &wt,
         &[
             (CANON, Some("a standard, fixed\n")),
-            (EXAM, Some("items = [\"a\"]\n")),
+            (EXAM, Some(fixed_exam.as_str())),
             ("docs/guide/intro.md", Some("owned work, fixed\n")),
         ],
         "DOC0-S1: apply the fix",
@@ -1993,4 +1995,310 @@ fn allow_binds_refusal_sha_not_current_head() {
         files.lines().any(|l| l == REGEN) && files.lines().any(|l| l == CHARTER),
         "{files}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// EXAM_INVALID (docs/design/specialists.md §3.3, §7.5, R-PROOF-02): a changed exam merges only when it parses and
+// lints clean against the config at the integration head, never the lane's. Checked after CHARTER_SCOPE and before
+// PROTECTED_PATH_TOUCHED, so the owner is never asked to allow an exam that cannot merge, and no Allow lifts it;
+// `merge finish` checks again on what the commit carries.
+
+/// The `merge.refused` lines of `id`, as (op, code, paths, sha).
+fn refusals_of(w: &World, id: &str) -> Vec<(String, String, Vec<String>, String)> {
+    w.ledger()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            Event::MergeRefused(r) if r.id == id => {
+                Some((l.src.cli.clone().unwrap_or_default(), r.code, r.paths, r.sha))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `merge stage` of `id` under `--plan`.
+fn stage_plan_only(w: &World, id: &str) -> Result<caster_contracts::flow::MergeStage, caster_contracts::CasterError> {
+    let mut ctx = w.ctx();
+    ctx.opts.plan = true;
+    let mut input = MergeStageInput::default();
+    input.id = id.into();
+    caster_merge::merge::stage(&ctx, input)
+}
+
+/// An item that reads a file inside the measured specialist's `owns` would let the specialist write what judges it:
+/// the charter slice is refused at stage, after the charter scope and before the protected-path check asks the
+/// owner for an Allow; the refusal is recorded at the lane head, `merge plan` shows it, and no Allow lifts it.
+#[test]
+fn item_input_in_measured_owns_refused() {
+    const ID: &str = "DOC0-S1";
+    let exam = format!("{ALPHA_EXAM}inputs = [\"docs/guide/golden.md\"]\n");
+    let w = charter_world(&[(ID, &[(ALPHA_EXAM_PATH, exam.as_str())])]);
+    reviewed(&w, ID);
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    // The charter scope comes first: no owner act opened the slice yet.
+    assert_eq!(code(w.stage(ID)), ErrorCode::CharterScope);
+    w.open_charter(ID, "alpha");
+    let before = refusals_of(&w, ID);
+    assert_eq!(before.len(), 1);
+
+    // `--plan` refuses alike and records nothing.
+    assert_eq!(code(stage_plan_only(&w, ID)), ErrorCode::ExamInvalid);
+    assert_eq!(refusals_of(&w, ID), before);
+
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!((e.code, e.code.exit_code()), (ErrorCode::ExamInvalid, 6));
+    for want in [ALPHA_EXAM_PATH, "EX007", "docs/guide/golden.md", "R-PROOF-02"] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+    assert!(e.remediation.is_none(), "no Allow command for a refusal no Allow lifts");
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert_eq!(w.dirty(), "", "nothing was picked");
+    // Recorded at the lane head; no protected refusal, so the owner is not asked for an Allow.
+    let after = refusals_of(&w, ID);
+    assert_eq!(
+        after[before.len()..],
+        [(
+            "merge.stage".to_string(),
+            "EXAM_INVALID".to_string(),
+            vec![ALPHA_EXAM_PATH.to_string()],
+            head.clone()
+        )]
+    );
+    assert!(
+        !after.iter().any(|(_, c, _, _)| c == "PROTECTED_PATH_TOUCHED"),
+        "{after:?}"
+    );
+    let plan = w.plan(&[ID]).unwrap();
+    assert!(
+        plan.rows[0]
+            .blockers
+            .iter()
+            .any(|b| b.contains("EXAM_INVALID") && b.contains("EX007")),
+        "{:?}",
+        plan.rows[0].blockers
+    );
+
+    // An Allow bound to the commit for the whole directory, and 0.2's Allow, lift nothing.
+    w.allow_protected_at(ID, &head, &["specialists/alpha/**"]);
+    w.allow_protected(ID, &[]);
+    assert_eq!(code(w.stage(ID)), ErrorCode::ExamInvalid);
+    assert!(read_lock(&w.ops).unwrap().is_none());
+}
+
+/// An instrument outside `[proof] instrument_paths` is refused against the integration head's config: the lane
+/// widening `instrument_paths` in its own `caster.toml`, in the same commit, changes nothing, nor does an Allow for
+/// both files.
+#[test]
+fn item_instrument_outside_instrument_paths_refused() {
+    const ID: &str = "DOC0-S1";
+    let exam = ALPHA_EXAM.replace("bench/judges/style.py", "tools/judge.py");
+    let widened = charter_config().replace(
+        "instrument_paths = [\"bench/judges/**\"]",
+        "instrument_paths = [\"bench/judges/**\", \"tools/**\"]",
+    );
+    assert_ne!(widened, charter_config());
+    let w = charter_world(&[(
+        ID,
+        &[(ALPHA_EXAM_PATH, exam.as_str()), ("caster.toml", widened.as_str())],
+    )]);
+    w.open_charter(ID, "alpha");
+    reviewed(&w, ID);
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ExamInvalid, "{}", e.message);
+    assert!(
+        e.message.contains("EX006") && e.message.contains("tools/judge.py"),
+        "{}",
+        e.message
+    );
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    w.allow_protected_at(ID, &head, &["caster.toml", "specialists/alpha/**"]);
+    w.allow_protected(ID, &["caster.toml"]);
+    assert_eq!(code(w.stage(ID)), ErrorCode::ExamInvalid);
+    assert!(
+        w.plan(&[ID]).unwrap().rows[0]
+            .blockers
+            .iter()
+            .any(|b| b.contains("EXAM_INVALID") && b.contains("EX006")),
+    );
+    assert!(read_lock(&w.ops).unwrap().is_none());
+}
+
+/// A severity on an item (EX001) and a key the exam does not know (a parse error) are refused at stage, each named;
+/// once the lane fixes its exam, the protected-path check binds the owner's Allow to the new commit and the slice
+/// merges.
+#[test]
+fn exam_with_severity_on_item_refused_at_stage() {
+    let severity = format!("{ALPHA_EXAM}severity = \"must\"\n");
+    let unknown = format!("{ALPHA_EXAM}weight = 2\n");
+    let w = charter_world(&[
+        ("DOC0-S1", &[(ALPHA_EXAM_PATH, severity.as_str())]),
+        ("DOC0-S2", &[(ALPHA_EXAM_PATH, unknown.as_str())]),
+    ]);
+    for (id, want) in [("DOC0-S1", "EX001"), ("DOC0-S2", "does not parse")] {
+        w.open_charter(id, "alpha");
+        reviewed(&w, id);
+        let e = w.stage(id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ExamInvalid, "{id}: {}", e.message);
+        assert!(e.message.contains(want), "{id}: {}", e.message);
+        assert!(read_lock(&w.ops).unwrap().is_none());
+    }
+
+    // The lane fixes its exam: now the protected-path check asks for the owner's Allow at the new commit.
+    let w = World {
+        repo: w.repo.lane("DOC0-S1", &[(ALPHA_EXAM_PATH, ALPHA_EXAM)]),
+        ..w
+    };
+    reviewed(&w, "DOC0-S1");
+    let fixed = w.repo.lane_head("DOC0-S1").unwrap().to_string();
+    assert_eq!(code(w.stage("DOC0-S1")), ErrorCode::ProtectedPathTouched);
+    assert_eq!(w.refused_sha("DOC0-S1"), fixed);
+    w.allow_protected_at("DOC0-S1", &fixed, &["specialists/alpha/**"]);
+    assert!(w.plan(&["DOC0-S1"]).unwrap().rows[0].ready);
+    w.stage("DOC0-S1").expect("the fixed exam stages");
+    let done = w.finish("DOC0-S1").expect("the finish passes");
+    assert_eq!(
+        w.repo.git(&["show", &format!("{}:{ALPHA_EXAM_PATH}", done.sha)]),
+        ALPHA_EXAM.trim_end()
+    );
+}
+
+/// `merge finish` lints the exam again on what the commit carries: an exam made invalid after the stage (as a
+/// conflict resolution or `merge.regen` could) is refused, under `--plan` without a record and otherwise recorded
+/// at the staged lane head, before the gate runs; the exam the stage read then finishes.
+#[test]
+fn exam_lint_runs_again_at_finish() {
+    const ID: &str = "DOC0-S1";
+    let w = charter_world(&[(ID, &[(ALPHA_EXAM_PATH, ALPHA_EXAM)])]);
+    w.open_charter(ID, "alpha");
+    reviewed(&w, ID);
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    assert_eq!(code(w.stage(ID)), ErrorCode::ProtectedPathTouched);
+    w.allow_protected_at(ID, &head, &["specialists/alpha/**"]);
+    w.stage(ID).expect("a valid exam stages");
+
+    w.repo.write(
+        ALPHA_EXAM_PATH,
+        &ALPHA_EXAM.replace("bench/judges/style.py", "tools/judge.py"),
+    );
+    let recorded = refusals_of(&w, ID).len();
+    let mut plan_ctx = w.ctx();
+    plan_ctx.opts.plan = true;
+    let mut input = caster_contracts::input::MergeFinishInput::default();
+    input.id = ID.into();
+    assert_eq!(
+        code(caster_merge::merge::finish(&plan_ctx, input)),
+        ErrorCode::ExamInvalid
+    );
+    assert_eq!(refusals_of(&w, ID).len(), recorded, "nothing recorded under --plan");
+
+    let integration = w.repo.head();
+    let e = w.finish(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ExamInvalid, "{}", e.message);
+    assert!(
+        e.message.contains("EX006") && e.message.contains("tools/judge.py"),
+        "{}",
+        e.message
+    );
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+    assert!(w.status().is_empty(), "no STATUS line was written");
+    assert_eq!(w.repo.head(), integration);
+    assert_eq!(
+        refusals_of(&w, ID).pop(),
+        Some((
+            "merge.finish".to_string(),
+            "EXAM_INVALID".to_string(),
+            vec![ALPHA_EXAM_PATH.to_string()],
+            head.clone()
+        ))
+    );
+
+    // A submodule the index keeps in the exam's place is not a regular file, whatever the worktree holds.
+    w.repo.write(ALPHA_EXAM_PATH, ALPHA_EXAM);
+    w.repo.git(&[
+        "update-index",
+        "--cacheinfo",
+        &format!("160000,{integration},{ALPHA_EXAM_PATH}"),
+    ]);
+    let e = w.finish(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ExamInvalid, "{}", e.message);
+    assert!(e.message.contains("is not a regular file"), "{}", e.message);
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+
+    // The exam the stage read finishes, with the Allow bound to the staged commit.
+    w.repo.git(&["rm", "--cached", "-q", "-f", "--", ALPHA_EXAM_PATH]);
+    w.repo.git(&["add", "--", ALPHA_EXAM_PATH]);
+    let done = w.finish(ID).expect("the finish passes");
+    let files = w.repo.git(&["show", "--name-only", "--format=", &done.sha]);
+    assert!(files.lines().any(|l| l == ALPHA_EXAM_PATH), "{files}");
+}
+
+/// An exam is a regular file spelled exactly `specialists/<id>/proof/exam.toml`: a name a case-insensitive file
+/// system reads as the exam, an 8.3 short name of it, a submodule or a link in the exam's place, and a directory
+/// replacing the exam are refused whatever they hold. A slice that deletes the exam is not linted: the
+/// protected-path check judges it.
+#[test]
+fn exam_spelled_as_another_file_or_not_a_file_refused() {
+    let other: &[(&str, &str)] = &[("docs/guide/intro.md", "owned work\n")];
+    let mut repo = caster_testkit::FixtureRepo::new("main").config(&charter_config());
+    for n in 1..=6 {
+        repo = repo.brief(&format!("DOC0-S{n}"));
+    }
+    let repo = repo
+        .push()
+        .lane("DOC0-S1", &[("specialists/alpha/proof/Exam.toml", ALPHA_EXAM)])
+        .lane("DOC0-S2", &[("specialists/alpha/proof/EXAM~1.TOM", ALPHA_EXAM)]);
+    // DOC0-S3 and DOC0-S4 commit a submodule and a link where the exam goes, staged before each lane branch is cut.
+    let main = repo.head();
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{main},{ALPHA_EXAM_PATH}"),
+    ]);
+    let repo = repo.lane("DOC0-S3", other);
+    let target = repo.scratch().join("link-target.txt");
+    std::fs::write(&target, "../canon/charter.md").unwrap();
+    let blob = repo.git(&["hash-object", "-w", &target.to_string_lossy()]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{},{ALPHA_EXAM_PATH}", blob.trim()),
+    ]);
+    let repo = repo.lane("DOC0-S4", other);
+    // The owner commits an exam; DOC0-S5 replaces it with a directory, DOC0-S6 deletes it.
+    repo.write(ALPHA_EXAM_PATH, ALPHA_EXAM);
+    repo.git(&["add", "--", ALPHA_EXAM_PATH]);
+    let repo = repo
+        .commit("Owner 2026-01-01: the exam of alpha", &[("Caster-Stage", "owner")])
+        .push();
+    repo.git(&["rm", "-q", "--", ALPHA_EXAM_PATH]);
+    let repo = repo.lane(
+        "DOC0-S5",
+        &[("specialists/alpha/proof/exam.toml/inner.toml", ALPHA_EXAM)],
+    );
+    repo.git(&["rm", "-q", "--", ALPHA_EXAM_PATH]);
+    let repo = repo.lane("DOC0-S6", other);
+    let w = World::new(repo);
+    for (id, want) in [
+        ("DOC0-S1", "reads as the exam specialists/alpha/proof/exam.toml"),
+        ("DOC0-S2", "reads as the exam specialists/alpha/proof/exam.toml"),
+        ("DOC0-S3", "is not a regular file"),
+        ("DOC0-S4", "is not a regular file"),
+        ("DOC0-S5", "is not a regular file"),
+    ] {
+        w.open_charter(id, "alpha");
+        reviewed(&w, id);
+        w.allow_protected(id, &[]);
+        let e = w.stage(id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ExamInvalid, "{id}: {}", e.message);
+        assert!(e.message.contains(want), "{id}: {}", e.message);
+    }
+    w.open_charter("DOC0-S6", "alpha");
+    reviewed(&w, "DOC0-S6");
+    let e = w.stage("DOC0-S6").unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProtectedPathTouched, "{}", e.message);
+    assert!(e.message.contains(ALPHA_EXAM_PATH), "{}", e.message);
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert_eq!(w.dirty(), "");
 }

@@ -4,6 +4,8 @@
 //!   checks and digests, kept in `<ops>/reviews/`.
 //! - [`merge`]: `merge plan`, `stage`, `finish` and `abort`, one slice at a time under the merge lock
 //!   `<ops>/merge.lock.json`.
+//! - `proof`: the merge's exam check, `EXAM_INVALID`: a changed exam parses and lints clean against the integration
+//!   head's config (R-PROOF-02).
 //! - [`push`]: the only route to the remote, with every check of §8.3 and the private-origin cache
 //!   `<ops>/private-origin.json`.
 //!
@@ -15,6 +17,7 @@
 mod lane;
 pub mod merge;
 mod ops;
+mod proof;
 pub mod push;
 mod repo;
 pub mod review;

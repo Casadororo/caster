@@ -47,6 +47,7 @@ pub enum ErrorCode {
     OwnerAnswerRequired,
     ProtectedPathTouched,
     CharterScope,
+    ExamInvalid,
     // git
     GitFailed,
     DirtyTree,
@@ -104,6 +105,7 @@ impl ErrorCode {
         Self::OwnerAnswerRequired,
         Self::ProtectedPathTouched,
         Self::CharterScope,
+        Self::ExamInvalid,
         Self::GitFailed,
         Self::DirtyTree,
         Self::MergeConflict,
@@ -153,6 +155,7 @@ impl ErrorCode {
             Self::OwnerAnswerRequired => "OWNER_ANSWER_REQUIRED",
             Self::ProtectedPathTouched => "PROTECTED_PATH_TOUCHED",
             Self::CharterScope => "CHARTER_SCOPE",
+            Self::ExamInvalid => "EXAM_INVALID",
             Self::GitFailed => "GIT_FAILED",
             Self::DirtyTree => "DIRTY_TREE",
             Self::MergeConflict => "MERGE_CONFLICT",
@@ -199,7 +202,7 @@ impl ErrorCode {
             Usage | ContractUnsupported => Category::Usage,
             ConfigMissing | ConfigInvalid | ConfigScope | ConfigSchemaNewer => Category::Config,
             PolicyDenied | CapabilityDenied | SecretDetected => Category::Policy,
-            OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope => Category::Owner,
+            OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope | ExamInvalid => Category::Owner,
             GitFailed | DirtyTree | MergeConflict | NotFastForward | PushRemote | NotPrivate => Category::Git,
             GateFailed | GateMissing | GateRunning | RegenDirty => Category::Gate,
             ReviewMissing | ReviewUndecided | ReviewInvalid | ReviewStale => Category::Review,
@@ -222,7 +225,7 @@ impl ErrorCode {
             ConfigSchemaNewer | DirtyTree | MergeConflict | NotFastForward | GateFailed | GateMissing | GateRunning
             | RegenDirty | ReviewMissing | ReviewUndecided | ReviewStale | BriefUncommitted | AcceptanceFailed
             | HoldActive | BudgetHold | RunActive | TxnConflict | LockTimeout | VersionSkew => 5,
-            OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope => 6,
+            OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched | CharterScope | ExamInvalid => 6,
             ProviderUnavailable | ProviderAuth | ExecutorFailed => 7,
             ConfigInvalid | ConfigScope | ReviewInvalid | BriefLint | ReportInvalid => 10,
             GitFailed | Io | TxnFailed | Internal => 1,

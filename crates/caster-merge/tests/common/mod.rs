@@ -380,6 +380,14 @@ pub fn charter_config() -> String {
     )
 }
 
+/// The exam of `alpha` in [`charter_config`]'s project.
+pub const ALPHA_EXAM_PATH: &str = "specialists/alpha/proof/exam.toml";
+
+/// An exam of `alpha` that lints clean under [`charter_config`] (docs/design/specialists.md §3.3): one judge item
+/// run by an instrument under `bench/judges/**`, with no threshold yet (legal: it fails closed when it runs).
+pub const ALPHA_EXAM: &str =
+    "[items.\"alpha.style\"]\nkind = \"judge\"\ntier = \"static\"\ninstrument = \"bench/judges/style.py\"\n";
+
 /// A pushed repository of [`charter_config`] with one lane per `(slice, files)`, each with its committed brief.
 pub fn charter_world(lanes: &[(&str, &[(&str, &str)])]) -> World {
     let mut repo = FixtureRepo::new("main").config(&charter_config());

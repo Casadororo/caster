@@ -53,6 +53,7 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-SPEC-02 | soft | In the hooks, only the lane and fixer registered for a charter S step write their own specialist's canon and exam. |
 | R-SPEC-04 | soft | Engine-authored contract and prompt text carries no display name. |
 | R-SPEC-05 | soft | A paused or held specialist starts nothing. |
+| R-PROOF-02 | hard | Every file an item runs or reads is protected and outside the measured specialist's owned paths, or is a hand-off read at the integration head. |
 | R-PROJ-* | soft | Project rules from [policy] deny_bash deny the commands the project names, unless the rule's unless pattern matches. |
 <!-- <<< caster rules-table -->
 

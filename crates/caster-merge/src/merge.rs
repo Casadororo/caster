@@ -17,12 +17,18 @@
 //! an owner act opened, and then only for what its charter step may change ([`crate::lane::charter_refused`]). The
 //! owner's Allow never lifts it; it lifts only `PROTECTED_PATH_TOUCHED`, which a charter slice still needs.
 //!
+//! Between the two, a changed exam must parse and lint clean against the integration head's config, or the slice
+//! is refused with `EXAM_INVALID` (R-PROOF-02, [`crate::proof`]), which no Allow lifts either: the owner is never
+//! asked to allow an exam that cannot merge. Stage reads the exam at the lane head, finish in what the commit
+//! carries.
+//!
 //! For those paths (a specialist's directory and the instrument paths, [`CharterScope`]) the Allow is bound to the
 //! commit refused (specialists §9.3): each refusal records the lane head it judged, and only an act naming the
 //! commit of the slice's latest protected refusal, while the lane is still at it, lifts them
 //! ([`allowed_protected`]). Every other protected path keeps 0.2's Allow.
 
 use crate::lane::{Lanes, charter_refused, protected_touched};
+use crate::proof::{BadExam, Carried, invalid_exams};
 use crate::repo::{Repo, child_env, usage, verify_command};
 use crate::review::{decision_counts, fix_list, load_for, score};
 use caster_contracts::config::ProjectConfig;
@@ -304,15 +310,21 @@ fn require_base(repo: &Repo, lock: &MergeLock) -> Result<String, CasterError> {
     .with_run(&format!("caster merge abort {}", lock.id)))
 }
 
+/// The paths of the exams of `bad`, as a `merge.refused` line names them.
+fn exam_paths(bad: &[BadExam]) -> Vec<String> {
+    bad.iter().map(|b| b.path.clone()).collect()
+}
+
 /// Refuses what a merge commit would carry that the stage's checks refuse: a path outside the slice's charter scope
-/// (`CHARTER_SCOPE`), then a protected path the owner has not allowed for this slice at `source`, the staged lane
-/// head; the lane's commits, a conflict resolution and the output of `merge.regen` alike, since the last two come
-/// after the stage's check. `rewritten` are the paths `merge finish` writes whole from HEAD's content (the STATUS
-/// file and the rendered review), whatever the worktree held.
+/// (`CHARTER_SCOPE`), then an exam that cannot be used (`EXAM_INVALID`, read from the worktree), then a protected
+/// path the owner has not allowed for this slice at `source`, the staged lane head; the lane's commits, a conflict
+/// resolution and the output of `merge.regen` alike, since the last two come after the stage's check. `rewritten`
+/// are the paths `merge finish` writes whole from HEAD's content (the STATUS file and the rendered review),
+/// whatever the worktree held.
 ///
-/// A protected refusal naming a specialist's directory or an instrument path is recorded at `source` (unless
-/// `record` is false, under `--plan`), so the owner can bind an Allow to it even when the stage had nothing to
-/// refuse; the others stay unrecorded, as in 0.2.
+/// An `EXAM_INVALID` refusal, and a protected refusal naming a specialist's directory or an instrument path, are
+/// recorded at `source` (unless `record` is false, under `--plan`): the latter so the owner can bind an Allow to it
+/// even when the stage had nothing to refuse. The other protected refusals stay unrecorded, as in 0.2.
 fn refuse_pending_protected(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -325,15 +337,32 @@ fn refuse_pending_protected(
         .iter()
         .map(|p| p.trim().trim_start_matches("./").replace('\\', "/"))
         .collect();
-    let pending: Vec<String> = repo
-        .pending_paths()?
-        .into_iter()
+    let named = repo.pending_paths()?;
+    let pending: Vec<String> = named
+        .iter()
         .map(|p| p.replace('\\', "/"))
         .filter(|p| !rewritten.contains(p))
         .collect();
     let charter = charter_scope(repo, cfg, id, &pending)?;
     if !charter.is_empty() {
         return Err(charter_refusal(id, &charter));
+    }
+    // The exams by the names git gives them (a `\` in a name is no separator where git runs); the rewritten paths
+    // are never an exam.
+    let bad = invalid_exams(repo, cfg, &named, Carried::Worktree)?;
+    if !bad.is_empty() {
+        let refusal = crate::proof::refusal(id, &bad);
+        if !record {
+            return Err(refusal);
+        }
+        return Err(record_refusal(
+            repo,
+            "merge.finish",
+            id,
+            &exam_paths(&bad),
+            source,
+            refusal,
+        ));
     }
     let scope = CharterScope::of(cfg)?;
     let protected = protected_of(cfg, &scope, &pending)?;
@@ -446,6 +475,13 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                         one_line(&charter.join(", "), 200)
                     ));
                 }
+                let bad = invalid_exams(&repo, &trusted, &paths, Carried::Commit(&src.head))?;
+                if !bad.is_empty() {
+                    row.blockers.push(format!(
+                        "changes an exam that cannot be used (EXAM_INVALID): {}",
+                        one_line(&crate::proof::summary(&bad), 400)
+                    ));
+                }
                 let scope = CharterScope::of(&trusted)?;
                 row.protected = protected_of(&trusted, &scope, &paths)?;
                 if !row.protected.is_empty() && !allowed_protected(&events, &id.raw, &row.protected, &scope, &src.head)
@@ -488,7 +524,8 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
 }
 
 /// `merge stage <ID>`: refuses on a dirty integration worktree, while another slice is staged, without a review,
-/// on a stale review, and on protected paths the owner has not allowed; then picks the lane's commits with
+/// on a stale review, on paths outside the slice's charter scope, on a changed exam that cannot be used, and on
+/// protected paths the owner has not allowed; then picks the lane's commits with
 /// `cherry-pick -n`, runs `merge.regen` twice and returns the FIX list.
 ///
 /// A review the engine's fix step fixed (E3, [`Review::covered`]) covers the lane up to the fix: the reviewed
@@ -577,6 +614,23 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
             "merge.stage",
             &id.raw,
             &charter,
+            &src.head,
+            refusal,
+        ));
+    }
+    // A changed exam, at the lane head, against the integration head's config (R-PROOF-02): before the
+    // protected-path check, so the owner is never asked for an Allow on an exam that cannot merge.
+    let bad = invalid_exams(&repo, &trusted, &paths, Carried::Commit(&src.head))?;
+    if !bad.is_empty() {
+        let refusal = crate::proof::refusal(&id.raw, &bad);
+        if ctx.plan_only() {
+            return Err(refusal);
+        }
+        return Err(record_refusal(
+            &repo,
+            "merge.stage",
+            &id.raw,
+            &exam_paths(&bad),
             &src.head,
             refusal,
         ));
@@ -808,8 +862,9 @@ fn write_file(dir: &Path, rel: &str, text: &str) -> Result<(), CasterError> {
     atomic_write(&path, text.as_bytes())
 }
 
-/// `merge finish <ID> [--summary T]`: with the stage complete on an unmoved integration HEAD, the review clean and
-/// no protected path the owner has not allowed in the merged tree, writes the STATUS line and the rendered
+/// `merge finish <ID> [--summary T]`: with the stage complete on an unmoved integration HEAD, the review clean, and
+/// in the merged tree no path outside the charter scope, no changed exam that cannot be used and no protected path
+/// the owner has not allowed ([`refuse_pending_protected`]), writes the STATUS line and the rendered
 /// review, re-runs the acceptance lines and the gate (verify from the integration HEAD before this merge) through
 /// `ctx.providers.gate`, commits with the merge subject and trailers through the hooks, and records `merged`.
 /// Refused in an engine step's session, as [`stage`] is.

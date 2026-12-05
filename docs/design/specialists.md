@@ -713,7 +713,7 @@ so a lane's first long import or build never freezes the loop.
 | `FOREIGN_HANDOFF` | a change to a file another specialist's `produces` lists, off that specialist's tracks |
 | `RATCHET` | the static check fails, or the kill table's receipt is missing or failing |
 | `REBASELINE_PENDING` | `rebaseline` items without the owner's accept for this commit |
-| `EXAM_INVALID` | an exam that does not parse at the integration head: every slice touching its class paths or `affected_by` is refused |
+| `EXAM_INVALID` | an exam that does not parse at the integration head: every slice touching its class paths or `affected_by` is refused (SP14.c); and a slice whose changed exam does not parse or lint clean (SP10.b, as built below) |
 
 As built (SP4.c, `crates/caster-merge/src/lane.rs` `charter_refused`): the scope is
 `caster_core::config::charter_scoped`, every directory's `specialists/*/canon|proof` whether a specialist is
@@ -724,6 +724,15 @@ and caster's process paths an instrument glob covers, are the owner's alone), an
 record and the owner `charter` act it names (`caster_core::owner::charter_opened`). It runs before
 `PROTECTED_PATH_TOUCHED`, is recorded as `merge.refused`, is a `merge plan` blocker and runs again at `merge finish`
 on everything the commit would carry; an Allow never lifts it.
+
+As built (SP10.b, `crates/caster-merge/src/proof.rs`): `EXAM_INVALID` (owner, exit 6) also refuses a slice whose
+diff changes a `specialists/<id>/proof/exam.toml` that does not parse or lint clean (§3.3, EX001-EX014) against the
+integration head's config, read at the lane head at stage and plan and in the integration worktree at finish. It
+runs after `CHARTER_SCOPE` and before `PROTECTED_PATH_TOUCHED`, is recorded as `merge.refused` at the judged commit,
+and no Allow lifts it. An exam is a regular file spelled exactly so: a name Windows or a case-insensitive file system
+reads as it (the charter scope's reading, case ignored, and a `~` name with the extension `.tom` in its place), or a
+link, a submodule or a directory replacing it, is refused. A deleted exam is not linted (the ratchet's).
+The integration head's own exam made invalid by an owner change of `caster.toml` is SP14.c's.
 
 `require_base` (`merge.rs:203-218`) still aborts a stage whose base moved. Engine commits are batched per tick.
 Acceptance is unchanged (R-ACC-01).

@@ -585,6 +585,22 @@ tests = [
 ]
 
 [[rule]]
+id = "R-PROOF-02"
+tags = ["specialists", "protected"]
+text = "Every file an item runs or reads is protected and outside the measured specialist's owned paths, or is a hand-off read at the integration head."
+why = "An exam judges a specialist's work. An item that ran a program or read a file the specialist's own lanes could write would let the work grade itself, so merge refuses a changed exam that does not lint clean against the config at the integration head, which the lane cannot change in the same commit."
+strength = "hard"
+applies_to = ["lane", "fixer", "planner", "orchestrator", "subagent"]
+audience = "claude"
+enforced_by = ["cli:merge.stage"]
+tests = [
+  "item_input_in_measured_owns_refused",
+  "item_instrument_outside_instrument_paths_refused",
+  "exam_with_severity_on_item_refused_at_stage",
+  "exam_lint_runs_again_at_finish",
+]
+
+[[rule]]
 id = "R-PROJ-*"
 tags = ["project", "policy"]
 text = "Project rules from [policy] deny_bash deny the commands the project names, unless the rule's unless pattern matches."

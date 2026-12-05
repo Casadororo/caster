@@ -125,6 +125,7 @@
         "OWNER_ANSWER_REQUIRED",
         "PROTECTED_PATH_TOUCHED",
         "CHARTER_SCOPE",
+        "EXAM_INVALID",
         "GIT_FAILED",
         "DIRTY_TREE",
         "MERGE_CONFLICT",

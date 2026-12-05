@@ -19,9 +19,10 @@ The plan shows readiness, blockers, commits and protected paths. Stage:
 2. refuses `REVIEW_STALE` when the lane moved past the reviewed or recorded fixed commit;
 3. refuses `REVIEW_UNDECIDED` while a finding lacks a decision;
 4. refuses `CHARTER_SCOPE` when the lane changed a specialist's canon or exam, or an instrument, outside a charter slice the owner opened for it (no allowance lifts this);
-5. refuses `PROTECTED_PATH_TOUCHED` when the lane changed a protected path without the owner's allowance;
-6. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
-7. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
+5. refuses `EXAM_INVALID` when the lane changed a specialist's exam into one that does not parse or lint clean (no allowance lifts this);
+6. refuses `PROTECTED_PATH_TOUCHED` when the lane changed a protected path without the owner's allowance;
+7. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
+8. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
 
 The engine never stages over an existing merge. It aborts only a stage it made itself after a conflict or failed finish.
 
@@ -45,7 +46,13 @@ caster charter open <specialist> "<goal>"
 
 Stage refuses `CHARTER_SCOPE` for any other slice that changes them: an ordinary slice, a trial `T<n>` or control `C<n>`, another specialist's charter slice, and a charter-shaped ID without the `charter.opened` record and the owner act it names. Within its own charter slice a specialist changes its canon (but `notes.md`, which the engine writes) and its exam, and only the Head's charter slices change the instruments (but caster's own process paths an instrument glob covers). The check reads the config at the integration branch's head, runs before the protected-path check, and no `allow-protected` act lifts it; the charter slice then still needs the owner's allowance for those protected paths (R-SPEC-01). Finish checks it again on everything the merge commit would carry.
 
-For these paths the allowance is bound to the commit refused. The `PROTECTED_PATH_TOUCHED` refusal records the lane head it judged and prints its first 8 hex digits:
+### Exam lint
+
+A charter slice that changes its specialist's exam, `specialists/<id>/proof/exam.toml`, merges only an exam that can be used. Stage parses the exam at the lane head (strictly: an unknown key is an error) and lints it against the config at the integration branch's head, never the lane's own `caster.toml`, and refuses `EXAM_INVALID` naming each finding: an item with a `severity`, an instrument or a tool chain file outside `[proof] instrument_paths` or with an extension the runner does not start, an input inside the measured specialist's `owns` or neither protected nor handed to it by another specialist's `produces`, a threshold with no direction, a quiet item a class requires, a class of `caster.toml` the exam has no `[classes.<name>]` for (R-PROOF-02). An item with no threshold or no scenes yet is legal; it fails closed when it runs. The exam must be a regular file spelled exactly so: a name Windows or a case-insensitive file system reads as the exam (another case, a trailing dot, a `\` for a `/`, a short name such as `EXAM~1.TOM`), or a link, a submodule or a directory replacing it, is refused too. The check runs after the charter scope and before the protected-path check, so the owner is never asked to allow an exam that cannot merge, and no `allow-protected` act lifts it; the refusal is recorded at the lane head. `merge plan` shows it as a blocker, and finish lints the exam again in what the merge commit would carry. An exam the slice deletes is not linted.
+
+### Commit-bound allowance
+
+For a specialist's directory and the instrument paths the allowance is bound to the commit refused. The `PROTECTED_PATH_TOUCHED` refusal records the lane head it judged and prints its first 8 hex digits:
 
 ```sh
 caster allow-protected T0-S1 --sha 3f2a91c0 --path "specialists/<id>/canon/**"
@@ -74,7 +81,7 @@ caster merge finish T1 --summary "config file parsed"
 
 Finish:
 
-1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE` and `PROTECTED_PATH_TOUCHED` again on everything the commit would carry;
+1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE`, `EXAM_INVALID` and `PROTECTED_PATH_TOUCHED` again on everything the commit would carry;
 2. re-runs the committed brief's acceptance lines after BR009 and the merge policy check (R-ACC-01);
 3. runs the gate with `verify` from integration HEAD before the merge (R-GATE-01);
 4. appends STATUS, renders the review and commits through the pre-commit hook with merge trailers;
