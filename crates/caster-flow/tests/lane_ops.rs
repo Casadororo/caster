@@ -1,5 +1,5 @@
 //! The lane ops beyond the main flow (architecture §8.2, §8.3, §16): `lane plan` with `--inline`, `--resume`,
-//! `--base` and `--pick`, the `W_OVERLAP` and `W_HOLD` warnings; `lane setup` with link and copy dirs and the hold;
+//! `--base` and `--pick`, the `W_OVERLAP` and `W_HOLD` warnings, a charter slice's writes; `lane setup` with link and copy dirs and the hold;
 //! `gate run` inside a lane, which stages the lane's tree so `lane commit` reuses the pass; `lane clean --merged`.
 
 mod common;
@@ -141,6 +141,54 @@ fn lane_plan_modes_and_warnings() {
     // An unknown or uncommitted slice is BRIEF_UNCOMMITTED; a non-ID is USAGE.
     assert_eq!(code(plan(&w, plan_input("G9-S9"))), ErrorCode::BriefUncommitted);
     assert_eq!(code(plan(&w, plan_input("not an id"))), ErrorCode::Usage);
+}
+
+/// A charter slice's plan (specialists §9.3) names the protected globs its engine step may write and the shapes the
+/// hooks let through, in the prompt the engine's build step sends: the Head's own and its instrument paths, another
+/// specialist's own; a trial slice of the same track gets no such line.
+#[test]
+fn lane_plan_names_charter_writes_and_their_shapes() {
+    let cfg = "schema = 2\n\n[project]\nid = \"fixture\"\n\n[git]\nrequire_private = false\n\n\
+               [gate]\nverify = \"echo verify\"\n\n\
+               [proof]\ninstrument_paths = [\"tools/proof/**\"]\n\n\
+               [specialists.head]\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\nowns = [\"src/core/**\"]\n\n\
+               [specialists.alpha]\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nowns = [\"docs/guide/**\"]\n";
+    let repo = FixtureRepo::new("main")
+        .config(cfg)
+        .brief("CORE0-S1")
+        .brief("DOC0-S1")
+        .brief("DOC0-T1");
+    let w = World::new(repo);
+    let line = |id: &str| -> Option<String> {
+        let p = plan(&w, plan_input(id)).unwrap_or_else(|e| panic!("lane plan {id}: {e:?}"));
+        p.prompt
+            .lines()
+            .find(|l| l.starts_with("Charter writes:"))
+            .map(str::to_string)
+    };
+    let head = line("CORE0-S1").expect("the Head's charter slice has the line");
+    for want in [
+        "`specialists/head/canon/**`",
+        "`specialists/head/proof/**`",
+        "`tools/proof/**`",
+        "with Write/Edit or as the first command of its own Bash call",
+        "needs no owner act",
+    ] {
+        assert!(head.contains(want), "{want}: {head}");
+    }
+    assert!(!head.contains("`!"), "only the globs it may write: {head}");
+    let alpha = line("DOC0-S1").expect("a specialist's charter slice has the line");
+    assert!(
+        alpha.contains("`specialists/alpha/canon/**`, `specialists/alpha/proof/**` ("),
+        "{alpha}"
+    );
+    assert!(!alpha.contains("tools/proof") && !alpha.contains("head"), "{alpha}");
+    assert_eq!(line("DOC0-T1"), None);
+    // An inline lane is a general-purpose subagent, which the exemption never covers.
+    let mut i = plan_input("CORE0-S1");
+    i.inline = true;
+    let p = plan(&w, i).expect("lane plan --inline");
+    assert!(!p.prompt.contains("Charter writes:"), "{}", p.prompt);
 }
 
 #[test]

@@ -744,6 +744,137 @@ fn empty_exempt_changes_no_existing_verdict() {
     );
 }
 
+// ---- the words of a charter step's refusal: its shape, not an owner act ---------------------------------------------
+
+/// The reason and the hint of a deny.
+fn deny_words(v: &Verdict) -> (String, String) {
+    match v {
+        Verdict::Deny { reason, hint, .. } => (reason.clone(), hint.clone().unwrap_or_default()),
+        other => panic!("expected a deny, got {other:?}"),
+    }
+}
+
+/// The reason a write the exemption names but refuses for its shape gets.
+const SHAPE_REASON: &str = "only with Write/Edit or as the first command of its own Bash call; no owner act is needed";
+
+/// A write the exemption names, refused only for its shape (a later segment, a changed or nested cwd, a key that may
+/// not be the path written), is denied under R-LANE-04 as before, with words that name the shapes that pass and no
+/// owner act: `allow-protected` counts only at merge, so it never lifts this refusal.
+#[test]
+fn charter_compound_write_denied_with_shape_reason() {
+    let heredoc = "mkdir -p specialists/own/proof/tools && cat > specialists/own/proof/tools/run-checks.py <<EOF\n\
+                   print(1)\nEOF";
+    for actor in ["lane", "fixer"] {
+        let spec = charter_spec(actor, OWN_CHARTER);
+        for cmd in [
+            heredoc,
+            "mkdir -p specialists/own/proof && cat > specialists/own/proof/x",
+            "true && echo x > specialists/own/proof/exam.toml",
+            "cd specialists/own/proof && echo x > exam.toml",
+            "bash -c 'echo x > specialists/own/proof/exam.toml'",
+        ] {
+            let v = bash_in(&spec, cmd, None);
+            assert_eq!(v.rule(), Some("R-LANE-04"), "{actor} `{cmd}`: {v:?}");
+            let (reason, hint) = deny_words(&v);
+            assert!(reason.contains(SHAPE_REASON), "{actor} `{cmd}`: {reason}");
+            assert!(
+                hint.contains("not after a `cd`, inside `bash -c`") && !hint.contains("allow-protected"),
+                "{actor} `{cmd}`: {hint}"
+            );
+        }
+        // A tool write whose key may not be the path written: the same reason, and a hint about its spelling.
+        let v = tool_write(&spec, "specialists/own/proof/new/../exam.toml");
+        assert_eq!(v.rule(), Some("R-LANE-04"), "{actor}: {v:?}");
+        let (reason, hint) = deny_words(&v);
+        assert!(reason.contains(SHAPE_REASON), "{actor}: {reason}");
+        assert!(hint.contains("plain path, with no `..`"), "{actor}: {hint}");
+    }
+}
+
+/// The same writes in a shape the exemption lifts R-LANE-04 from pass: each as the only command of its Bash call,
+/// or with the Write tool. A directory made in a call of its own passes too, an exempt tree's own included.
+#[test]
+fn charter_single_command_write_allowed() {
+    let spec = charter_spec("lane", OWN_CHARTER);
+    for cmd in [
+        "mkdir -p specialists/own/proof",
+        "mkdir -p specialists/own/canon",
+        "mkdir -p specialists/own/proof/tools",
+        "cat > specialists/own/proof/tools/run-checks.py <<EOF\nprint(1)\nEOF",
+        "cat > specialists/own/proof/x",
+        "echo x > specialists/own/proof/exam.toml",
+    ] {
+        let v = bash_in(&spec, cmd, None);
+        assert!(v.is_allow(), "`{cmd}`: {v:?}");
+    }
+    assert!(tool_write(&spec, "specialists/own/proof/tools/run-checks.py").is_allow());
+}
+
+/// Every other R-LANE-04 refusal keeps its words, the `allow-protected` hint included: a lane with no exemption, a
+/// path the exemption does not name (another specialist's, the owner's notes, the config), a subagent, and a write
+/// a later rule refuses too (outside the lane worktree, the decisions), whatever its shape.
+#[test]
+fn plain_lane_protected_write_keeps_allow_protected_hint() {
+    let plain = |v: &Verdict, what: &str| {
+        assert_eq!(v.rule(), Some("R-LANE-04"), "{what}: {v:?}");
+        let (reason, hint) = deny_words(v);
+        assert!(
+            reason.contains("is a protected path ([guard] protected_paths)"),
+            "{what}: {reason}"
+        );
+        assert!(
+            hint.contains("the owner can allow it with allow-protected"),
+            "{what}: {hint}"
+        );
+    };
+    let none = charter_spec("lane", &[]);
+    for cmd in [
+        "mkdir -p specialists/own/proof && cat > specialists/own/proof/x",
+        "echo x > specialists/own/proof/exam.toml",
+        "echo x > caster.toml",
+    ] {
+        plain(&bash_in(&none, cmd, None), &format!("no exemption `{cmd}`"));
+    }
+    plain(
+        &tool_write(&none, "specialists/own/proof/exam.toml"),
+        "no exemption, tool",
+    );
+    let own = charter_spec("lane", OWN_CHARTER);
+    let outside = format!("true && echo x > {}/repo/specialists/own/proof/exam.toml", root());
+    for cmd in [
+        "true && echo x > specialists/other/proof/exam.toml",
+        "true && echo x > specialists/own/canon/notes.md",
+        "true && echo x > caster.toml",
+        "echo x > caster.toml",
+        outside.as_str(),
+    ] {
+        plain(&bash_in(&own, cmd, None), &format!("charter `{cmd}`"));
+    }
+    plain(&tool_write(&own, "caster.toml"), "charter, tool");
+    plain(
+        &tool_write(&own, "specialists/own/canon/notes.md"),
+        "charter notes, tool",
+    );
+    let fixer = charter_spec("fixer", OWN_CHARTER);
+    plain(
+        &bash_in(&fixer, "true && echo x > specialists/other/proof/exam.toml", None),
+        "fixer",
+    );
+    let subagent = charter_spec("subagent", OWN_CHARTER);
+    plain(
+        &bash_in(&subagent, "true && echo x > specialists/own/proof/exam.toml", None),
+        "subagent",
+    );
+    // An exemption that names the lane's DECISIONS: R-LANE-02 refuses it in any shape, so no shape is offered.
+    let decisions = charter_spec("lane", &["docs/process/DECISIONS.md"]);
+    let v = bash_in(&decisions, "echo x > docs/process/DECISIONS.md", None);
+    assert_eq!(v.rule(), Some("R-LANE-02"), "{v:?}");
+    plain(
+        &bash_in(&decisions, "true && echo x > docs/process/DECISIONS.md", None),
+        "decisions",
+    );
+}
+
 // ---- SEC.d: allowlisted commands run by name only (R-REV-01); owner words the shell may change (R-OWN-01) ---------
 
 /// The R-REV-01 table's spec (the base spec, the listed caster reads and caster's global options) for `actor`.

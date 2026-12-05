@@ -228,6 +228,12 @@ pub(crate) fn plan_op(ctx: &Ctx, input: LanePlanInput) -> Result<LanePlan, Caste
             id.raw
         ));
     }
+    // An inline lane is a general-purpose subagent, which the exemption never covers.
+    if !input.inline
+        && let Some(line) = charter_writes(&site, &id.raw)
+    {
+        prompt.push_str(&line);
+    }
     let mut out = LanePlan::default();
     out.id = id.raw.clone();
     out.agent = if input.inline {
@@ -244,6 +250,26 @@ pub(crate) fn plan_op(ctx: &Ctx, input: LanePlanInput) -> Result<LanePlan, Caste
     out.resume = resume.map(|(p, _, _)| slash(&p));
     out.warnings = warnings;
     Ok(out)
+}
+
+/// The prompt's line for a charter slice (specialists §9.3): the protected globs its engine step may write once the
+/// owner opened the charter, and the shapes the hooks lift R-LANE-04 from, so neither a brief nor a lane reads the
+/// refusal of another shape as a stop. `None` for every other slice ([`caster_core::config::charter_exempt`]).
+fn charter_writes(site: &Site, id: &str) -> Option<String> {
+    let (_, globs) = caster_core::config::charter_exempt(&site.cfg, id)?;
+    let may: Vec<String> = globs
+        .iter()
+        .filter(|g| !g.starts_with('!'))
+        .map(|g| format!("`{g}`"))
+        .collect();
+    Some(format!(
+        "\nCharter writes: an engine step of this charter slice, once the owner opened the charter, may change the \
+         protected paths {} (paths not listed stay protected), each with Write/Edit or as the first command of its \
+         own Bash call; make a directory in a call of its own. A write of these paths in another shape is refused \
+         and needs no owner act: write it again in one of those forms rather than stop. Outside such a step they \
+         stay protected.\n",
+        may.join(", ")
+    ))
 }
 
 /// A revision as a full commit SHA; `NOT_FOUND` when it names none.

@@ -131,6 +131,10 @@ pub(crate) enum What {
     OpsWrite(String),
     Outside(String, &'static str),
     Protected(String),
+    /// A protected path the charter exemption names, written in a shape it does not lift R-LANE-04 from (not the
+    /// command's first segment, a cwd or key that may not be the path written): specialists §9.3. True for a tool's
+    /// write, whose only such shape is a key that may not be the path written.
+    ProtectedShape(String, bool),
     Decisions(String),
     ReviewRead(String),
     NotAllowed(String),
@@ -1693,17 +1697,27 @@ impl<'a> View<'a> {
             });
             return (!in_scratch).then(|| hit(Rule::Rev01, What::ScratchOnly(k.to_string())));
         }
+        // The write rules after R-LANE-04, in their order. Pure, so the deny below may ask it too.
+        let rest = || {
+            if matches!(self.kind, Kind::Lane | Kind::Fixer | Kind::Subagent) && self.decisions.iter().any(covers) {
+                return Some(hit(Rule::Lane02, What::Decisions(k.to_string())));
+            }
+            self.confinement(k, reach)
+        };
         if self.kind.guards_protected()
             && self.protected.hits(k, reach, glob)
             && !self.exempt_covers(k, reach, glob, exact, st)
         {
-            return Some(hit(Rule::Lane04, What::Protected(k.to_string())));
+            // The same deny either way. A write the exemption names, which only its shape keeps from it and no
+            // later rule refuses, is told the shapes that pass: no owner act lifts this refusal, and none is needed.
+            let what = if self.exempt_names(k, reach, glob) && rest().is_none() {
+                What::ProtectedShape(k.to_string(), !bash)
+            } else {
+                What::Protected(k.to_string())
+            };
+            return Some(hit(Rule::Lane04, what));
         }
-
-        if matches!(self.kind, Kind::Lane | Kind::Fixer | Kind::Subagent) && self.decisions.iter().any(covers) {
-            return Some(hit(Rule::Lane02, What::Decisions(k.to_string())));
-        }
-        self.confinement(k, reach)
+        rest()
     }
 
     /// Whether `protected_exempt` lifts R-LANE-04 from a write to `k` (specialists §9.3): only for a lane or fixer,
@@ -1711,11 +1725,13 @@ impl<'a> View<'a> {
     /// and nothing in the command that makes keys inexact: [`St::inexact`]), and only with strict containment
     /// ([`ExemptSet::covers`]). The other write rules still apply.
     fn exempt_covers(&self, k: &str, reach: Reach, glob: bool, exact: bool, st: &St) -> bool {
+        exact && st.cwd_known && !st.inexact && st.segments <= 1 && self.exempt_names(k, reach, glob)
+    }
+
+    /// Whether the exemption's globs name a write to `k` whatever its shape: a lane's or a fixer's, and with strict
+    /// containment. Only [`Self::exempt_covers`] lifts R-LANE-04; this only picks the words of its deny.
+    fn exempt_names(&self, k: &str, reach: Reach, glob: bool) -> bool {
         matches!(self.kind, Kind::Lane | Kind::Fixer)
-            && exact
-            && st.cwd_known
-            && !st.inexact
-            && st.segments <= 1
             && !self.exempt.is_empty()
             && self.exempt.covers(&self.protected, k, reach, glob)
     }

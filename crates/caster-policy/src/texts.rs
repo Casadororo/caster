@@ -132,6 +132,21 @@ pub(crate) fn texts(h: &Hit) -> (String, Option<String>) {
             format!("`{path}` is a protected path ([guard] protected_paths)"),
             s("report it in the lane report; the owner can allow it with allow-protected"),
         ),
+        What::ProtectedShape(path, tool) => (
+            format!(
+                "this step may write `{path}` only with Write/Edit or as the first command of its own Bash call; no \
+                 owner act is needed"
+            ),
+            if *tool {
+                s("name the file by its plain path, with no `..` and no short (8.3) name")
+            } else {
+                s(
+                    "write it with Write/Edit, or make the write the first command of a Bash call, not after a `cd`, \
+                     inside `bash -c` or an archive's extraction, with the path written out (no glob, brace or `..`); \
+                     make its directory in a call of its own",
+                )
+            },
+        ),
         What::Decisions(path) => (
             format!("lanes do not edit STATUS or DECISIONS (`{path}`); the merge writes them"),
             None,
