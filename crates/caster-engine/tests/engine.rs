@@ -3887,7 +3887,8 @@ fn scripted_brief_step_asks_and_applies_its_structured_output() {
             .into_iter()
             .find(|s| s.kind == StepKind::Brief && s.slice.as_deref() == Some(id) && s.ended_at.is_some())
     };
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // 300 s: the scripted steps run beside the ticks, and a machine running other builds stretched it past 60 s.
+    let deadline = Instant::now() + Duration::from_secs(300);
     while ended(S1).is_none() || ended(S2).is_none() {
         assert!(Instant::now() < deadline, "{:#?}", step_states(&project));
         engine.tick().unwrap();
