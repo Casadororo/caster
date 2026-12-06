@@ -1,5 +1,5 @@
 # The Claude Code facts of architecture §20, merged by integration (build plan §3 I2a) from the per-slice
-# files under fixtures/claude-code-facts/ (F5, F7, A3, A4, A5, SP7, SP2, ACC-A4, ACC-JSON-SCHEMA). Each table
+# files under fixtures/claude-code-facts/ (F5, F7, A3, A4, A5, SP7, SP2, ACC-A4, ACC-JSON-SCHEMA, SP18). Each table
 # keeps its slice's record verbatim and names that slice in `slice`; when two slices record a fact, the table is
 # the one checked later (`checked`), as a live run's record supersedes a builder's. Doctor check FCT001 reads
 # this file. The per-slice files stay as the record of who checked what; the test
@@ -368,3 +368,21 @@ status = "unverified"
 checked = "2026-12-05"
 evidence = "Needs a review step given 12 images of known content (one a 2,576x1,449 PNG with 1-px lines) and asked what each shows. Not run: builders start no real session."
 fallback = "active: the review packet lets the reviewer open at most 12 images (caster_formats::review::PACKET_IMAGES): the rubric's goldens first, then the runs' images in item order; a run's image past the twelfth is named only by its run's `manifest.json`, whose path and SHA-256 the packet carries, and other run files past 48 the same way. Image rubric questions the reviewer cannot answer go to the owner."
+
+[F-WIN]
+slice = "SP18"
+fact = "a window that a proof job's instrument opens from the engine's process (as from a `claude -p` Bash call) renders on the owner's desktop, visible and unminimized, so a display item can capture it"
+method = "live"
+status = "unverified"
+checked = "2026-12-05"
+evidence = "Needs a real run on the owner's machine: a proof job whose display item opens a window and captures one frame of it, compared with the same frame taken by hand in the owner's session. SP18.e (2026-12-05) made display proofs wait for the owner's `machine` act or the night window but ran no session: builders start no real run in a change."
+fallback = "active: captures run only in proof jobs, never in an agent step; by day a display job starts only on the owner's `machine` act (caster machine, typed `machine` or `libera a máquina`), and `@machine/display` keeps it apart from lanes and other jobs. A capture that renders nothing leaves its artifact missing or off its golden, so the item fails: a window that does not render can fail a display proof, never pass one. Where it does not render, the instrument places its window on a virtual display."
+
+[F-LOCK]
+slice = "SP18"
+fact = "a one-frame capture taken while the owner's session is locked matches one taken in the unlocked session"
+method = "live"
+status = "unverified"
+checked = "2026-12-05"
+evidence = "Needs a real run on the owner's machine: the same display item's capture taken with the session unlocked and locked, compared. Not checked: SP18.e (2026-12-05) started no session. It matters at night, when the night window lets display proofs run with no act and the session may be locked."
+fallback = "active: a locked-session capture that does not match fails its item (fail closed), so a locked night can hold a display proof, never pass a wrong one; the owner keeps the session unlocked through `[proof] night`, leaves `[proof] night` empty so display proofs run only on the `machine` act, or the instrument captures from a virtual display."

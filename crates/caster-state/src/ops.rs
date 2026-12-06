@@ -13,9 +13,10 @@ use caster_contracts::flow::PlannedSlice;
 use caster_contracts::input::{
     AllowProtectedInput, AskAddInput, AskAnswerInput, AskBoardInput, AskListInput, AskReleaseInput, AttestPrivateInput,
     BaselineAcceptInput, BudgetInput, CancelInput, CharterOpenInput, DecisionAddInput, DecisionListInput,
-    EvidenceFileInput, GoInput, HoldInput, IncludePart, NextInput, OwnerStateInput, ProofShowInput, QueueNoteInput,
-    QueueShowInput, QuotaInput, RecoverInput, RequestInput, SessionListInput, SignoffInput, SliceExplainInput,
-    SliceListInput, SliceNewInput, SliceShowInput, SpecialistListInput, SpecialistShowInput, StatusInput,
+    EvidenceFileInput, GoInput, HoldInput, IncludePart, MachineInput, NextInput, OwnerStateInput, ProofShowInput,
+    QueueNoteInput, QueueShowInput, QuotaInput, RecoverInput, RequestInput, SessionListInput, SignoffInput,
+    SliceExplainInput, SliceListInput, SliceNewInput, SliceShowInput, SpecialistListInput, SpecialistShowInput,
+    StatusInput,
 };
 use caster_contracts::ledger::{ActKind, OwnerAct, Provenance};
 use caster_contracts::owner::{
@@ -845,6 +846,24 @@ impl Op for CharterOpenOp {
     }
 }
 
+/// `caster machine` (an owner act): let the proof jobs that wait for the machine run now (owner act).
+pub struct MachineOp;
+
+impl Op for MachineOp {
+    const NAME: &'static str = "machine";
+    const CLI: &'static [&'static str] = &["machine"];
+    const FAMILY: Family = Family::Owner;
+    const EFFECT: Effect = Effect::Owner;
+    const ABOUT: &'static str = "Let the proof jobs that wait for the machine run now (owner act)";
+    const DATA_CONTRACT: &'static str = "caster.owner.act/1";
+    type Input = MachineInput;
+    type Output = Out<OwnerActOutput>;
+
+    fn run(ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::machine(ctx).map(Into::into)
+    }
+}
+
 /// `caster queue note` (writes the ops dir): add a note to today's queue.
 pub struct QueueNoteOp;
 
@@ -1336,6 +1355,7 @@ pub(crate) fn act_word(a: ActKind) -> &'static str {
         ActKind::Cancel => "cancel",
         ActKind::Hire => "hire",
         ActKind::Accept => "accept",
+        ActKind::Machine => "machine",
         _ => "act",
     }
 }
@@ -2243,6 +2263,7 @@ pub fn register(r: &mut Registry) {
     r.add::<CancelOp>();
     r.add::<CharterOpenOp>();
     r.add::<BaselineAcceptOp>();
+    r.add::<MachineOp>();
     r.add::<QueueNoteOp>();
     r.add::<QueueShowOp>();
 }

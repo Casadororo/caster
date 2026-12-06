@@ -1313,6 +1313,25 @@ known-bads from escapes, the Allow card's table, the table in `caster proof show
   start or ends on its own is noted once in the engine's log, and none is tried again in that run.
 - **"Libera a máquina."** A one-click owner act (`machine`) lets queued display or quiet work run now: "<nome> precisa
   da tela por ~6 min. Liberar agora?"
+
+  As built (SP18.e): a slice's due proof whose selected items take `@machine/display` or `@machine/quiet` runs only
+  inside the night window or once the owner's act lets it (`ProofView::machine_free`). The engine queues each such proof
+  at the pair it is due at (lane head, integration head) with the time it first saw it due, in `state.json`'s `machine`
+  (`caster_state::proof::machine_queue`, kept across restarts); an act lets go the entries queued at or before its own
+  time, so a stale act, or a card the owner answers late, never lets a later queue go, and a new lane head or
+  integration head is a new job that waits again. A stopped specialist's proof is not queued, and one whose step is
+  under way waits for nothing. Waiting, such a proof reserves nothing (`Leases::machine`: a lane on the same token
+  launches by day), the engine's reason and `next`'s proof action say what it waits for, and the engine's word is
+  `waiting` when nothing else starts or runs; let go, it reserves its lease and starts as any due proof, once the lease
+  and the proof slot are free. `next` raises one owner card for the queued jobs, in the owner's language
+  (`caster_core::owner::machine_card`): the specialists by ID (the app shows display names), about how long (each run's
+  newest earlier duration, else its 30-minute timeout, `caster_io::proofjob::expected_secs`), and the night window; its
+  `do` is `caster machine`. The act is `caster machine` (`ActKind::Machine`, an owner op on `caster.owner.act/1`,
+  refused to agents by R-OWN-01's owner commands), or typed alone as a locale's machine word (`machine`; in pt-BR also
+  `libera a máquina`), recorded with the prompt's provenance and replied with how many jobs the engine lists queued; the
+  app's card is SP18.f's. It approves nothing, so it does not wait for a running proof job (§7.9). The night job is
+  queued only inside its window, so the act has none of it to let go. Facts F-WIN and F-LOCK are recorded `unverified`
+  with their fallbacks (`fixtures/claude-code-facts/SP18.toml`).
 - **No idle probe.** `GetLastInputInfo` would need `unsafe`, which the workspace forbids (`Cargo.toml:13-14`); the night
   window and the owner's act cover it.
 

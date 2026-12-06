@@ -77,6 +77,8 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
     // Specialists §6.5: the accept of a slice's candidate goldens is the owner's, bound to the commit refused. Not
     // `caster accept`, the acceptance check agents run.
     &["caster", "baseline", "accept"],
+    // Specialists §8: only the owner lets the proof jobs that wait for the machine take it by day.
+    &["caster", "machine"],
     &["caster", "decision", "add"],
     // Kept one release after the cockpit was removed, so an old `caster-cockpit` binary on PATH stays owner-only.
     &["caster-cockpit"],

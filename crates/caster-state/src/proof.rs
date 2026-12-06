@@ -35,6 +35,9 @@
 //! - **Fails closed.** A slice whose selection cannot be read (git fails) is due with the reason ([`Due::error`]): its
 //!   proof step fails with it, and its review and merge wait. The merge judges the same receipts again and refuses
 //!   without a passing one (`PROOF_MISSING`, `PROOF_STALE`, `caster-merge`'s `proof`).
+//! - **The machine (§8, SP18.e).** A due proof whose items take `@machine/display` or `@machine/quiet` runs by day
+//!   only once the owner's `machine` act lets it, else in the night window ([`ProofView::machine_free`]): the act
+//!   lets go the jobs the engine had queued when it was recorded ([`machine_queue`]), never one queued later.
 //! - **The reads (§9.3).** `caster proof show` lists the same receipts that count, and `caster evidence file` reads
 //!   one evidence file only through a counted receipt's run and its manifest, refusing any link or reparse point on
 //!   the way. Both are withheld from reviewers by op name (`caster_hooks::REVIEWER_WITHHELD`, R-REV-01): a review
@@ -153,6 +156,9 @@ pub struct ProofView {
     /// The night job (specialists §8, [`Night`]): its window, whether it is due, what it runs, and the card of a
     /// failure.
     pub night: Night,
+    /// What lets a proof that takes a machine lease run by day (specialists §8, [`Machine`]): the engine's queue and
+    /// the owner's newest `machine` act.
+    pub machine: Machine,
 }
 
 impl ProofView {
@@ -204,6 +210,119 @@ impl ProofView {
             n.window,
             opened.format("%Y-%m-%d %H:%M")
         ))
+    }
+}
+
+// ───────────────────────────── the machine act (specialists §8)
+
+/// What the `machine` act reads (specialists §8): the jobs the engine queued for the machine, as `state.json` holds
+/// them, and when the owner's newest act was recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Machine {
+    /// When the newest `machine` act with provenance was recorded ([`machine_at`]).
+    pub at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The engine's queue ([`machine_queue`]), from `state.json`; empty while the engine never ran.
+    pub queue: Vec<caster_contracts::engine::MachineWait>,
+}
+
+/// Whether a lease is one the machine act lets go: `@machine/display` or `@machine/quiet`.
+pub fn machine_lease(token: &str) -> bool {
+    token == crate::MACHINE_DISPLAY || token == crate::MACHINE_QUIET
+}
+
+/// When the newest `machine` act with provenance was recorded in `ledger`: the owner's typed prompt, terminal or app
+/// (R-OWN-02); a line without provenance lets nothing go.
+pub fn machine_at(ledger: &[LedgerLine]) -> Option<chrono::DateTime<chrono::Utc>> {
+    ledger
+        .iter()
+        .filter(|l| {
+            matches!(&l.event, Event::OwnerAct(a)
+                if a.act == caster_contracts::ledger::ActKind::Machine && a.provenance.is_some())
+        })
+        .map(|l| l.ts)
+        .max()
+}
+
+/// The engine's machine queue after a view (specialists §8): one entry per due proof whose items take a machine
+/// lease (`leases.proofs`), at the pair it is due at (its lane head, the view's integration head), in slice order.
+/// An entry of `old` for the same slice and pair keeps its time; any other is queued at `now`. A proof no longer
+/// due, or due at another pair, leaves the queue: its next pair is a new job, which no earlier act lets go. So does
+/// the proof of a slice `stopped` names (its specialist starts nothing, R-SPEC-05): the owner's card does not show it,
+/// so no act may let it go, and it is queued afresh once its specialist starts work again.
+pub fn machine_queue(
+    view: &ProofView,
+    leases: &crate::Leases,
+    stopped: impl Fn(&str) -> bool,
+    old: &[caster_contracts::engine::MachineWait],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<caster_contracts::engine::MachineWait> {
+    leases
+        .proofs
+        .iter()
+        .filter(|(id, takes)| takes.iter().any(|t| machine_lease(t)) && !stopped(id))
+        .filter_map(|(id, _)| {
+            let due = view.due.get(id).filter(|d| d.error.is_empty())?;
+            let same = |w: &&caster_contracts::engine::MachineWait| {
+                w.slice == *id && w.lane_head == due.lane_head && w.integration == view.integration
+            };
+            Some(old.iter().find(same).cloned().unwrap_or_else(|| {
+                let mut w = caster_contracts::engine::MachineWait::default();
+                w.slice = id.clone();
+                w.lane_head = due.lane_head.clone();
+                w.integration = view.integration.clone();
+                w.since = Some(now);
+                w
+            }))
+        })
+        .collect()
+}
+
+impl ProofView {
+    /// Whether the due proof of `slice` may take the machine now (specialists §8): the night window is open, or the
+    /// engine queued it at the pair it is due at and the owner's newest `machine` act was recorded at or after that.
+    /// A proof the engine has not queued yet, or queued at another pair, waits: an act lets go only what was queued
+    /// when it was recorded.
+    pub fn machine_free(&self, slice: &str) -> bool {
+        if self.night.opened.is_some() {
+            return true;
+        }
+        let (Some(due), Some(at)) = (self.due.get(slice), self.machine.at) else {
+            return false;
+        };
+        self.machine.queue.iter().any(|w| {
+            w.slice == slice
+                && w.lane_head == due.lane_head
+                && w.integration == self.integration
+                && w.since.is_some_and(|since| since <= at)
+        })
+    }
+
+    /// The night window as written at the integration head, when it reads; `None` when `[proof] night` sets none.
+    pub fn night_window(&self) -> Option<&str> {
+        NightWindow::parse(&self.night.window)
+            .ok()
+            .flatten()
+            .map(|_| self.night.window.as_str())
+    }
+
+    /// What a due proof that takes the machine leases `takes` waits for by day: "the owner's `caster machine` or the
+    /// night window 22:00-06:00 (its items take `@machine/display`)".
+    pub fn machine_wait(&self, takes: &std::collections::BTreeSet<String>) -> String {
+        let leases: Vec<String> = takes.iter().map(|t| format!("`{t}`")).collect();
+        let window = match self.night_window() {
+            Some(w) => format!(" or the night window {w}"),
+            None => String::new(),
+        };
+        let none = if window.is_empty() {
+            "; `[proof] night` sets no window"
+        } else {
+            ""
+        };
+        format!(
+            "the owner's `caster machine`{window} (its items take {}{none})",
+            leases.join(" and ")
+        )
     }
 }
 
@@ -1624,6 +1743,82 @@ mod tests {
             &a,
             &[(a.clone(), last_night), (b.clone(), last_night)]
         ));
+    }
+
+    /// Specialists §8: the engine queues each due proof that takes a machine lease at its pair and keeps its time; an
+    /// act lets go only what was queued at or before it, by day, and the night window lets everything go; a new lane
+    /// or integration head is a new job, queued afresh, which the earlier act does not let go; a stopped specialist's
+    /// proof is not queued.
+    #[test]
+    fn machine_act_lets_go_only_what_was_queued_before_it() {
+        let t = |m: i64| chrono::DateTime::<chrono::Utc>::UNIX_EPOCH + chrono::Duration::minutes(m);
+        let (l1, l2, i1) = ("1".repeat(40), "2".repeat(40), "a".repeat(40));
+        let mut v = ProofView {
+            integration: i1.clone(),
+            ..ProofView::default()
+        };
+        let due = |lane: &str| Due {
+            lane_head: lane.to_string(),
+            ..Due::default()
+        };
+        v.due.insert("G1-S1".into(), due(&l1));
+        v.due.insert("G1-S2".into(), due(&l1));
+        let mut leases = crate::Leases::default();
+        let takes = |t: &[&str]| {
+            t.iter()
+                .map(|s| s.to_string())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        leases.proofs.insert("G1-S1".into(), takes(&[crate::MACHINE_DISPLAY]));
+        // A proof on no machine lease is never queued.
+        leases.proofs.insert("G1-S2".into(), takes(&["src/**"]));
+        let q = machine_queue(&v, &leases, |_| false, &[], t(10));
+        assert_eq!(q.len(), 1, "{q:#?}");
+        assert_eq!((q[0].slice.as_str(), q[0].since), ("G1-S1", Some(t(10))));
+        assert_eq!(
+            (q[0].lane_head.as_str(), q[0].integration.as_str()),
+            (l1.as_str(), i1.as_str())
+        );
+        // Kept at the same pair, whenever the engine looks again.
+        assert_eq!(machine_queue(&v, &leases, |_| false, &q, t(20)), q);
+        v.machine.queue = q.clone();
+        // No act, or an act recorded before it was queued: it waits. An act at or after its queueing lets it go.
+        assert!(!v.machine_free("G1-S1"));
+        v.machine.at = Some(t(9));
+        assert!(!v.machine_free("G1-S1"), "a stale act lets go no later queue");
+        v.machine.at = Some(t(10));
+        assert!(v.machine_free("G1-S1"));
+        // A new lane head: a new job, queued at the next look, which the act before it does not let go.
+        v.due.insert("G1-S1".into(), due(&l2));
+        assert!(!v.machine_free("G1-S1"), "the old entry names the old pair");
+        let q2 = machine_queue(&v, &leases, |_| false, &q, t(30));
+        assert_eq!((q2[0].lane_head.as_str(), q2[0].since), (l2.as_str(), Some(t(30))));
+        v.machine.queue = q2.clone();
+        assert!(!v.machine_free("G1-S1"));
+        // Let go at its pair; a new integration head is a new job too, which that act does not let go.
+        v.machine.at = Some(t(30));
+        assert!(v.machine_free("G1-S1"));
+        v.integration = "b".repeat(40);
+        assert!(!v.machine_free("G1-S1"), "the old entry names the old integration head");
+        let q3 = machine_queue(&v, &leases, |_| false, &q2, t(35));
+        assert_eq!(
+            (q3[0].integration.as_str(), q3[0].since),
+            (v.integration.as_str(), Some(t(35)))
+        );
+        v.machine.queue = q3.clone();
+        assert!(!v.machine_free("G1-S1"));
+        // A stopped specialist's proof is not queued.
+        assert!(machine_queue(&v, &leases, |id| id == "G1-S1", &q3, t(36)).is_empty());
+        // The night window lets every machine proof go, queued or not.
+        v.night.opened = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 5)
+                .and_then(|d| d.and_hms_opt(1, 0, 0))
+                .unwrap(),
+        );
+        assert!(v.machine_free("G1-S1") && v.machine_free("G1-S3"));
+        // A slice no longer due leaves the queue.
+        v.due.clear();
+        assert!(machine_queue(&v, &leases, |_| false, &v.machine.queue, t(40)).is_empty());
     }
 
     #[test]

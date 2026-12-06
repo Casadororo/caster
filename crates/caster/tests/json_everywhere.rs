@@ -247,6 +247,7 @@ fn json_run_is_one_envelope_for_every_op() {
             "cancel",
             "charter.open",
             "baseline.accept",
+            "machine",
             "engine.start",
             "engine.stop"
         ],

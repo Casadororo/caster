@@ -311,10 +311,19 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
             caster_core::owner::proof_wait_reason(kind, &loc, job.eta_min)
         );
     }
+    // The machine act's reply says how many jobs the engine's queue for the machine holds (specialists §8): those the
+    // act may let go, if each is still due at the pair it was queued at.
+    let mut note = match kind {
+        ActKind::Machine => match caster_io::proofjob::machine_queued(ops, now) {
+            0 => " The engine lists no proof job queued for the machine now.".to_string(),
+            1 => " The engine lists 1 proof job queued for the machine.".to_string(),
+            n => format!(" The engine lists {n} proof jobs queued for the machine."),
+        },
+        _ => String::new(),
+    };
     // An Allow's typed digits become the refused commit in full, resolved and appended under one hold of the lock,
     // or the act is refused; an Allow without them reads the slice's open refusal only to say what it leaves out. An
     // accept's digits resolve the same way, against the slice's open `REBASELINE_PENDING` refusal (specialists §6.5).
-    let mut note = String::new();
     let r = files::lock(ops).and_then(|lock| {
         if kind == ActKind::Answer {
             write_answer(c, &a)?;
@@ -656,6 +665,12 @@ fn act_fact(a: &OwnerAct) -> String {
             "Owner act recorded: the remote {} is attested private.",
             a.remote_url.as_deref().unwrap_or("")
         ),
+        ActKind::Machine => {
+            "Owner act recorded: machine. The proof jobs the engine queued for the machine run now, as \
+                             their lease and the proof slot free up; one queued later waits for the night window or a \
+                             new act."
+                .to_string()
+        }
         _ => "Owner act recorded.".to_string(),
     }
 }

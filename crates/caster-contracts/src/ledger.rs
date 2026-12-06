@@ -635,6 +635,9 @@ pub enum ActKind {
     /// `baseline accept <ID> <sha8>`: the owner accepts the candidate goldens of the items a slice's plan entry
     /// rebaselines (specialists §6.5). The slice rides in `id`, the refused lane head it binds to, in full, in `sha`.
     Accept,
+    /// `machine` ("libera a máquina"): the owner lets the proof jobs that wait for the machine run now, those the
+    /// engine had queued when the act was recorded; a job queued later waits again (specialists §8).
+    Machine,
 }
 
 /// Where an owner act came from (architecture §10.5).

@@ -122,6 +122,8 @@ empty_input!(
     OwnerStateInput,
     /// `ask release` (an owner act): the engine's waiting steps resume now.
     AskReleaseInput,
+    /// `machine` (an owner act): the proof jobs the engine queued for the machine run now (specialists §8).
+    MachineInput,
 );
 
 // ----- adopt -----

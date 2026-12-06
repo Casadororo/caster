@@ -906,6 +906,14 @@ pub(crate) fn ask_release(ctx: &Ctx) -> Result<AskRelease, CasterError> {
     Ok(out)
 }
 
+/// `machine` (an owner act, specialists §8): records `owner.act {act: machine}`. The engine lets the proof jobs that
+/// wait for the machine run at its next tick: those it had queued when the act was recorded (`state.json`'s
+/// `machine`), never one queued later, which waits for a new act or the night window. It approves nothing, so it
+/// does not wait for a running proof job.
+pub(crate) fn machine(ctx: &Ctx) -> Result<OwnerActOutput, CasterError> {
+    record_act(ctx, "machine", act(ActKind::Machine, None))
+}
+
 /// `ask board [--html OUT]`.
 pub(crate) fn ask_board(ctx: &Ctx, html: Option<&Path>) -> Result<AskBoard, CasterError> {
     let p = ctx.project()?;

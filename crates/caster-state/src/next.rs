@@ -8,7 +8,8 @@
 //! or past a specialist's own `max_parallel`), briefs to write, and owner questions, which are
 //! shown and never acted on: first one card per exam at the integration head that cannot be used and holds work
 //! (SP14.c: no proof, review or merge of a slice it holds ranks), the card of a failed night receipt (its `do` the
-//! owner's own request to the Head), then the ones an engine step waits on (engine §7),
+//! owner's own request to the Head), the card of the proof jobs that wait for the machine by day (its `do` the
+//! owner's own `caster machine`, specialists §8), then the ones an engine step waits on (engine §7),
 //! each naming the step. A launch or a brief needs every dependency merged; the slices that wait are listed apart
 //! ([`waiting`]). A specialist that starts nothing (retired, held by the owner or paused by the engine, R-SPEC-05)
 //! gets no action that starts an agent on its slices; its merges stay. A slice its proof blocks (specialists §5.4,
@@ -232,6 +233,9 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
             if let Some(wait) = i.leases.proof_waits(&s.id.raw) {
                 why.push_str(&format!("; waits for {wait}"));
             }
+            if let Some(takes) = i.leases.machine.get(&s.id.raw) {
+                why.push_str(&format!("; waits for {}", i.proof.machine_wait(takes)));
+            }
             out.push(action(ActionKind::Proof, Some(&s.id.raw), why, ActionDo::default()));
         }
     }
@@ -324,6 +328,7 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     out.extend(exam_cards(i));
     out.extend(night_card(i));
     out.extend(night_window_card(i));
+    out.extend(machine_card(i));
     for s in i.slices.iter().filter(|s| blocked(s)) {
         let b = crate::proof::blocked(&s.id.raw, e.receipts.of(&s.id.raw));
         let heads: Vec<&str> = b.iter().flat_map(|b| b.heads.iter()).map(|h| sha7(h)).collect();
@@ -624,6 +629,69 @@ fn night_window_card(i: &Inputs) -> Option<NextAction> {
     ))
 }
 
+/// The owner card of the proof jobs that wait for the machine by day (specialists §8): one card for the jobs the
+/// engine queued ([`crate::proof::Machine::queue`]), in the owner's language ([`caster_core::owner::machine_card`]):
+/// the specialists whose runs take the lease, by ID (agents read `next`; the app shows display names), and about how
+/// long the jobs take, each run its newest earlier duration or else its timeout. Its `do` is the owner's own
+/// `caster machine`, which lets go the jobs queued by then. A due proof the engine has not queued yet, or one of a
+/// specialist that starts nothing (R-SPEC-05), is not on it: an act would not let it run.
+fn machine_card(i: &Inputs) -> Option<NextAction> {
+    let cfg = &i.project.config;
+    let queued: Vec<(&String, &crate::proof::Due)> = i
+        .leases
+        .machine
+        .keys()
+        .filter(|id| crate::engine::specialist_of(cfg, id).is_none_or(|sp| !i.stopped.contains_key(sp)))
+        .filter_map(|id| Some((id, i.proof.due.get(id)?)))
+        .filter(|(id, due)| {
+            i.proof
+                .machine
+                .queue
+                .iter()
+                .any(|w| w.slice == **id && w.lane_head == due.lane_head && w.integration == i.proof.integration)
+        })
+        .collect();
+    if queued.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut runs: Vec<String> = Vec::new();
+    let mut display = false;
+    for (id, due) in &queued {
+        display |= i.leases.machine.get(*id).is_some_and(|t| t.contains(MACHINE_DISPLAY));
+        for r in &due.selection.runs {
+            let takes = i
+                .proof
+                .exams
+                .get(&r.specialist)
+                .and_then(|e| e.items.get(&r.item))
+                .and_then(|item| item.lease)
+                .and_then(lease_token)
+                .is_some_and(crate::proof::machine_lease);
+            if takes && !names.contains(&r.specialist) {
+                names.push(r.specialist.clone());
+            }
+            let args: String = r.args.iter().map(|(k, v)| format!("@{k}={v}")).collect();
+            runs.push(format!("{}{args}", r.item));
+        }
+    }
+    names.sort();
+    // A run whose lease cannot be read names no specialist: the card then names the slices.
+    if names.is_empty() {
+        names = queued.iter().map(|(id, _)| (*id).clone()).collect();
+    }
+    let secs = caster_io::proofjob::expected_secs(&i.project.ops_dir, &i.evidence.steps, &runs);
+    let minutes = u32::try_from(secs.div_ceil(60)).unwrap_or(u32::MAX).max(1);
+    let loc = caster_core::locale::resolve(&i.project.config);
+    let why = caster_core::owner::machine_card(&loc, &names, minutes, display, i.proof.night_window());
+    Some(action(
+        ActionKind::AskOwner,
+        None,
+        caster_io::text::one_line(&why, 400),
+        cmd("caster machine".into()),
+    ))
+}
+
 /// Reviewed at the lane head, every finding decided, and not rejected.
 pub(crate) fn merge_ready(s: &SliceState) -> bool {
     s.row.stage == Stage::Reviewed
@@ -732,11 +800,13 @@ fn launches(i: &Inputs) -> Vec<NextAction> {
     // specialist starts nothing (its proof does not start, R-SPEC-05).
     busy_touches.extend(i.leases.held.keys().cloned());
     busy_touches.extend(i.leases.night.iter().cloned());
+    // A proof that waits for the owner's `machine` act reserves nothing: lanes on its token go on by day.
     busy_touches.extend(
         i.leases
             .proofs
             .iter()
             .filter(|(id, _)| specialist(id.as_str()).is_none_or(|sp| !i.stopped.contains_key(&sp)))
+            .filter(|(id, _)| !i.leases.machine.contains_key(*id))
             .flat_map(|(_, t)| t.iter().cloned()),
     );
     let mut claude_out: Vec<NextAction> = Vec::new();
@@ -922,6 +992,9 @@ impl LeaseHolder {
 /// - **The night job** (specialists §8) takes `@machine/quiet` and its runs' leases: due, it reserves them as a due
 ///   proof does ([`Leases::night`]) and waits while a slice's work holds one ([`Leases::night_waits`]); under way, it
 ///   holds them ([`HolderKind::Night`]).
+/// - **The machine** (specialists §8): a due proof that takes `@machine/display` or `@machine/quiet` waits by day for
+///   the owner's `machine` act ([`Leases::machine`]) and reserves nothing meanwhile, so lanes on the same token go on;
+///   once let go, or in the night window, it reserves and waits as any due proof.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Leases {
@@ -934,6 +1007,11 @@ pub struct Leases {
     pub proofs: BTreeMap<String, BTreeSet<String>>,
     /// The leases the due night job takes: `@machine/quiet` and its runs'; empty while it is not due.
     pub night: BTreeSet<String>,
+    /// The due proofs that wait for the machine now (specialists §8), by slice ID, each with the machine leases its
+    /// items take: by day, with no `machine` act that lets it go ([`crate::proof::ProofView::machine_free`]). Such a
+    /// proof reserves nothing for a launch, and the engine starts it only in the night window or once the owner
+    /// lets it.
+    pub machine: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Leases {
@@ -1015,6 +1093,21 @@ pub(crate) fn leases(i: &Inputs) -> Leases {
         let t = selection_leases(i.proof, &due.selection);
         if !t.is_empty() {
             l.proofs.insert(id.clone(), t);
+        }
+    }
+    // By day, a proof that takes the machine waits for the owner's act (specialists §8); one whose step is already
+    // under way (started in the night window that has closed since, or let go) waits for nothing.
+    let started: BTreeSet<&str> = i
+        .evidence
+        .steps
+        .iter()
+        .filter(|s| s.kind == StepKind::Proof && under_way(s))
+        .filter_map(|s| s.slice.as_deref())
+        .collect();
+    for (id, t) in l.proofs.iter().filter(|(id, _)| !started.contains(id.as_str())) {
+        let machine: BTreeSet<String> = t.iter().filter(|t| crate::proof::machine_lease(t)).cloned().collect();
+        if !machine.is_empty() && !i.proof.machine_free(id) {
+            l.machine.insert(id.clone(), machine);
         }
     }
     // The night job: `@machine/quiet` (its items are quiet by `[nightly]` even with no `lease`) and its runs' leases.

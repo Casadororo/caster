@@ -450,6 +450,54 @@ pub fn proof_wait_reason(kind: ActKind, loc: &Locale, eta_min: Option<u32>) -> S
     )
 }
 
+/// The owner card of the proof jobs that wait for the machine by day (specialists §8): who needs it, for about how
+/// long, and how to let them run now or when they run otherwise. `names` are the specialists whose items take the
+/// lease (their IDs in `next`, which agents read; the app shows display names), `minutes` the jobs' expected length,
+/// `display` whether a job takes the display rather than only quiet, and `night` the night window as written, or
+/// `None` when `[proof] night` sets none that reads. In pt-BR (and `legacy`): `alpha precisa da tela por ~6 min.
+/// Liberar agora? ...`; otherwise `alpha needs the screen for ~6 min. Release it now? ...`. It ends with no period.
+pub fn machine_card(loc: &Locale, names: &[String], minutes: u32, display: bool, night: Option<&str>) -> String {
+    let pt = matches!(loc.tag.as_str(), "pt-BR" | "legacy");
+    let and = if pt { " e " } else { " and " };
+    let who = match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{}{and}{last}", rest.join(", ")),
+    };
+    let many = names.len() > 1;
+    if pt {
+        let needs = match (many, display) {
+            (false, true) => "precisa da tela",
+            (true, true) => "precisam da tela",
+            (false, false) => "precisa da máquina parada",
+            (true, false) => "precisam da máquina parada",
+        };
+        let otherwise = match night {
+            Some(w) => format!("senão espera a janela da noite, {w}"),
+            None => "senão espera: `[proof] night` não define janela".to_string(),
+        };
+        format!(
+            "{who} {needs} por ~{minutes} min. Liberar agora? `caster machine` (ou `libera a máquina`) libera; \
+             {otherwise}"
+        )
+    } else {
+        let needs = match (many, display) {
+            (false, true) => "needs the screen",
+            (true, true) => "need the screen",
+            (false, false) => "needs the machine idle",
+            (true, false) => "need the machine idle",
+        };
+        let otherwise = match night {
+            Some(w) => format!("else it waits for the night window, {w}"),
+            None => "else it waits: `[proof] night` sets no window".to_string(),
+        };
+        format!(
+            "{who} {needs} for ~{minutes} min. Release it now? `caster machine` (or `machine`) lets it run; \
+             {otherwise}"
+        )
+    }
+}
+
 /// Whether `s` has the shape of a loosening an Allow may record (docs/design/specialists.md §6.5):
 /// `<item>.<field>=<value>`, the key two or more dot-separated names of ASCII letters, digits, `_` and `-` (an item
 /// ID holds dots of its own, so the field is the key's last name), and a value of one line, at most 200 characters,
@@ -1005,6 +1053,8 @@ fn vocative_target(cfg: &ProjectConfig, loc: &Locale, name: &str) -> RequestTarg
 ///   `REBASELINE_PENDING` refusal ([`refused_commit_of`]) before it records the full commit; a third word that is
 ///   not [`SHA_PREFIX_MIN`] to 64 hex digits makes no act, so a sentence such as `accept the face` stays a prompt;
 /// - `attest-private` (the handler fills the remote URL from the configured remote);
+/// - a machine word alone (the locale's: `machine`, in pt-BR also `libera a máquina`), ignoring case and a final `.`
+///   or `!`, with no reason: the proof jobs queued for the machine run now (specialists §8);
 /// - `/caster:hold [reason]`, `/caster:go [reason]` and `/caster:signoff <gate> [reason]`;
 /// - an answer, `Q<n>: <text>` (the text may span lines).
 ///
@@ -1032,6 +1082,10 @@ pub fn match_owner_act(prompt: &str, loc: &Locale, extra: &OwnerSection) -> Opti
     }
     if !word.is_empty() && hold.contains(&word) {
         return Some(act(ActKind::Hold, reason));
+    }
+    // The machine words, typed alone: no reason, so a sentence that starts with one stays the model's.
+    if norm_words(loc.machine.iter()).contains(&norm(p)) {
+        return Some(act(ActKind::Machine, None));
     }
     // `<sign-off word> <gate>`: the word's tokens, ignoring case, then exactly one gate token (which keeps its case).
     let head_tokens: Vec<&str> = head.trim().trim_end_matches(['.', '!']).split_whitespace().collect();
@@ -1623,6 +1677,62 @@ mod tests {
         );
     }
 
+    /// Specialists §8: the machine words make the `machine` act only typed alone (case, spacing and a final `.` or
+    /// `!` aside), in the locale's language and in English, with no reason; the card says who needs the machine, for
+    /// how long, and when the jobs run otherwise, in the owner's language.
+    #[test]
+    fn machine_words_make_the_act_alone_and_the_card_reads_in_the_owners_language() {
+        let pt = preset("pt-BR");
+        let none = OwnerSection::default();
+        for typed in [
+            "machine",
+            "Machine!",
+            "libera a máquina",
+            "  Libera  a   Máquina. ",
+            "libera a maquina",
+        ] {
+            let a = match_owner_act(typed, &pt, &none).unwrap_or_else(|| panic!("{typed}"));
+            assert_eq!((a.act, a.reason), (ActKind::Machine, None), "{typed}");
+        }
+        assert_eq!(m("machine").map(|a| a.act), Some(ActKind::Machine));
+        for not in [
+            "libera a máquina",
+            "machine: now",
+            "machine learning",
+            "the machine",
+            "machine now please",
+            "libera",
+            "machine\nnow",
+        ] {
+            assert!(m(not).is_none(), "{not}");
+        }
+        assert!(match_owner_act("libera a máquina: agora", &pt, &none).is_none());
+        assert!(match_owner_act("libera a máquina agora", &pt, &none).is_none());
+        // The card.
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            machine_card(&pt, &names(&["alpha"]), 6, true, Some("22:00-06:00")),
+            "alpha precisa da tela por ~6 min. Liberar agora? `caster machine` (ou `libera a máquina`) libera; senão \
+             espera a janela da noite, 22:00-06:00"
+        );
+        assert_eq!(
+            machine_card(&preset("legacy"), &names(&["alpha", "beta"]), 12, true, None),
+            "alpha e beta precisam da tela por ~12 min. Liberar agora? `caster machine` (ou `libera a máquina`) \
+             libera; senão espera: `[proof] night` não define janela"
+        );
+        assert_eq!(
+            machine_card(
+                &preset("en"),
+                &names(&["alpha", "beta", "gamma"]),
+                3,
+                false,
+                Some("01:00-07:00")
+            ),
+            "alpha, beta and gamma need the machine idle for ~3 min. Release it now? `caster machine` (or `machine`) \
+             lets it run; else it waits for the night window, 01:00-07:00"
+        );
+    }
+
     /// An approval act waits for a running proof job from a typed prompt, the app and any other surface, never from
     /// the terminal; no other act waits (specialists §7.9).
     #[test]
@@ -1650,6 +1760,8 @@ mod tests {
             ActKind::Request,
             ActKind::Cancel,
             ActKind::Hire,
+            // It releases work and approves nothing (specialists §8): no wait for a proof job.
+            ActKind::Machine,
         ];
         for kind in others {
             for from in [&tty, &prompt, &app] {

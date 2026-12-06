@@ -1585,7 +1585,7 @@ fn cfg034_display_name_collisions_act_words_and_id_shapes() {
     spec(&mut c, "alpha").name = String::new();
     spec(&mut c, "head").name = String::new();
     assert!(of_code(&c, "CFG034").is_empty());
-    // Act words: the go, hold, sign-off, cancel and team words of every locale, the design's fixed words, the
+    // Act words: the go, hold, sign-off, cancel, team and machine words of every locale, the design's fixed words, the
     // project's own.
     let mut c = team();
     c.owner.go_words = vec!["Vai".into()];
@@ -1620,6 +1620,8 @@ fn cfg034_display_name_collisions_act_words_and_id_shapes() {
         "vai",
         "Espera",
         "Go.",
+        "Machine",
+        "Libera a Máquina",
     ] {
         spec(&mut c, "alpha").name = word.into();
         let found = of_code(&c, "CFG034");

@@ -88,6 +88,16 @@ actor = "orchestrator"
 expect = "deny"
 
 [[case]]
+command = "caster machine"
+expect = "deny"
+note = "only the owner lets the proof jobs that wait for the machine take it by day (specialists §8)"
+
+[[case]]
+command = "caster --json machine"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
 command = "caster accept G1-S2"
 expect = "allow"
 note = "the acceptance check agents run is no baseline accept"

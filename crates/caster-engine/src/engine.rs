@@ -9,7 +9,9 @@
 //! 2. reads the hold, the budget verdict, the owner's questions and the ranked actions of `next`
 //!    ([`caster_state::tick_view`]), and tends the specialists it paused: a pause whose question the owner answered
 //!    lifts (specialists §9.2, the contract nonce); with the config's retirements and the owner's holds they are the
-//!    specialists that start nothing ([`caster_state::engine::stopped_specialists`], R-SPEC-05);
+//!    specialists that start nothing ([`caster_state::engine::stopped_specialists`], R-SPEC-05); and queues each due
+//!    proof that takes the machine, which by day waits for the owner's `machine` act (specialists §8,
+//!    [`caster_state::proof::machine_queue`]);
 //! 3. resumes the waiting steps whose questions are all answered, or that an `ask release` let go, with the answers
 //!    in one message ([`reply_to`], [`Agents::resume_with`]), and the steps a restart left for later because their
 //!    specialist started nothing then; none of a specialist that starts nothing now, and none while the night job
@@ -17,7 +19,8 @@
 //! 4. plans what may start ([`plan`]): at most `[engine] max_agents` agent steps at once, none during an owner
 //!    hold, no agent step under a budget hold and no opus-role step under a slow verdict, no launch of a slice an
 //!    open question of a waiting step blocks, no agent step of a slice whose specialist starts nothing (retired,
-//!    held by the owner or paused: R-SPEC-05); first the build of a launch whose worktree step ended done since;
+//!    held by the owner or paused: R-SPEC-05), no proof that waits for the machine by day (specialists §8); first
+//!    the build of a launch whose worktree step ended done since;
 //!    mechanical steps one at a time, after which the tick ends because the project changed;
 //! 5. starts it: a mechanical step runs to its end inside the tick, but for a launch's `[lane] setup` commands,
 //!    which run as a job outside it (SP11.b, [`Jobs`]); an agent step is handed to [`Agents`], a review of a slice
@@ -33,8 +36,8 @@ use crate::{mech, store};
 use caster_contracts::config::{ProjectConfig, RoleModel};
 use caster_contracts::economy::Verdict;
 use caster_contracts::engine::{
-    ConfirmedContract, EchoCheck, EngineState, EngineWord, PausedSpecialist, StepAgent, StepKind, StepProof,
-    StepRecord, StepState,
+    ConfirmedContract, EchoCheck, EngineState, EngineWord, MachineWait, PausedSpecialist, StepAgent, StepKind,
+    StepProof, StepRecord, StepState,
 };
 use caster_contracts::ledger::{EngineStarted, EngineStopped, Event, Role, StepEnded, StepStarted, StepWaiting};
 use caster_contracts::owner::Question;
@@ -655,6 +658,10 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 /// - a slice its latest lane report rejects (`view.rejected`) gets only the owner's card from `next`, which no step
 ///   serves: the reason names it as waiting for the owner, and the state word is `waiting` when nothing else starts or
 ///   runs;
+/// - the machine (specialists §8, `view.leases.machine`): by day, no proof whose items take `@machine/display` or
+///   `@machine/quiet` starts until the owner's `machine` act lets it (one recorded at or after the engine queued it,
+///   `caster_state::proof::machine_queue`) or the night window opens; the reason says what it waits for, and the
+///   state word is `waiting` when nothing else starts or runs;
 /// - the night job (specialists §8, `next`'s proof action that names no slice, ranked before the slices' proofs):
 ///   queued with its leases free, no new agent step starts (a drain), and it starts once no agent step runs and the
 ///   one proof job slot is free; under way, or once started in the tick, no agent step and no merge starts (a push, a
@@ -773,6 +780,8 @@ pub fn plan(
     // the leases before any of them started.
     let mut taken: BTreeMap<String, (String, bool)> = BTreeMap::new();
     let mut lease_waits: Vec<String> = Vec::new();
+    // A proof waits for the owner's `machine` act (specialists §8).
+    let mut machine_back = false;
     // The specialists that start nothing whose slices had a step to start (R-SPEC-05, specialists §9.2).
     let mut paused_back: BTreeSet<String> = BTreeSet::new();
     // First the builds of the launches under way (SP11.b): an agent step each, held back as a launch is.
@@ -881,6 +890,17 @@ pub fn plan(
             });
             if let Some(w) = wait {
                 lease_waits.push(format!("{what} of {id} waits for {w}"));
+                continue;
+            }
+            // By day, a proof that takes the machine waits for the owner's `machine` act, or the night window.
+            if kind == StepKind::Proof
+                && let Some(takes) = view.leases.machine.get(id)
+            {
+                lease_waits.push(format!(
+                    "the proof of {id} waits for {}",
+                    view.proof.machine_wait(takes)
+                ));
+                machine_back = true;
                 continue;
             }
         } else if kind == StepKind::Proof {
@@ -1072,7 +1092,7 @@ pub fn plan(
             out.state = EngineWord::Waiting;
         }
         left.insert(0, note);
-    } else if (quote_waits || !paused_back.is_empty() || !view.rejected.is_empty())
+    } else if (quote_waits || !paused_back.is_empty() || !view.rejected.is_empty() || machine_back)
         && out.state == EngineWord::Running
         && out.starts.is_empty()
         && running == 0
@@ -1195,6 +1215,11 @@ pub struct Engine {
     /// The integration head at which no specialist's debt was due ([`crate::commit::debts_due`]): its exams are not
     /// read again until the head moves.
     debt_quiet: Option<String>,
+    /// The proof jobs queued for the machine (specialists §8, `caster_state::proof::machine_queue`), each with when
+    /// an engine first saw it due; kept in `state.json` across restarts, so an owner's `machine` act made while the
+    /// engine is stopped still lets go what an engine had queued before it. A proof that became due while no engine
+    /// ran is queued at the next start, after such an act, and waits for a new one.
+    machine: Vec<MachineWait>,
 }
 
 impl Engine {
@@ -1223,6 +1248,7 @@ impl Engine {
             awake: crate::awake::Awake::system(),
             batch: BTreeMap::new(),
             debt_quiet: None,
+            machine: Vec::new(),
         }
     }
 
@@ -1285,6 +1311,8 @@ impl Engine {
         // The specialists an earlier engine paused stay paused, and their confirmed versions stay confirmed.
         self.paused = before.paused_specialists;
         self.confirmed = before.confirmed_contracts;
+        // The jobs an earlier engine queued for the machine keep their queueing time.
+        self.machine = before.machine;
         // Recovery resumes no step of a specialist that starts nothing (R-SPEC-05).
         self.stopped = self.stopped_now(&ctx);
         let mut ev = EngineStarted::default();
@@ -1357,6 +1385,12 @@ impl Engine {
         let p = ctx.project()?.clone();
         self.tend_pauses(&ctx, &p, &mut view);
         self.raise_cards(&ctx, &view);
+        // The machine queue (specialists §8): each due proof that takes a machine lease, at its pair, with when it was
+        // first seen due; none of a specialist that starts nothing. The view read the queue this engine wrote last; a
+        // proof seen due for the first time now waits until a later act or the night.
+        let stopped =
+            |id: &str| specialist_for(&p.config, Some(id)).is_some_and(|sp| view.paused_specialists.contains_key(&sp));
+        self.machine = caster_state::proof::machine_queue(&view.proof, &view.leases, stopped, &self.machine, ctx.now());
         // The night job under way, or queued and draining (specialists §8): no agent step resumes either.
         let night = night_state(
             &view,
@@ -2966,6 +3000,7 @@ impl Engine {
         s.limit_stuck = self.limit_stuck;
         s.paused_specialists = self.paused.clone();
         s.confirmed_contracts = self.confirmed.clone();
+        s.machine = self.machine.clone();
         store::write_state(&self.ops, &s)
     }
 }

@@ -160,6 +160,46 @@ fn hook_owner_act_kinds_are_checked() {
     );
 }
 
+/// Specialists §8: the machine words typed alone make the `machine` act, recorded with the prompt's provenance and
+/// replied with how many proof jobs the engine's queue for the machine lists by then (`state.json`); in pt-BR also
+/// `libera a máquina`. A sentence that starts with one stays the model's.
+#[test]
+fn typed_machine_act_counts_the_jobs_queued_for_it() {
+    let text = config("").replacen("id = \"fixture\"", "id = \"fixture\"\nowner_language = \"pt-BR\"", 1);
+    let w = World::with_config(&text);
+    let owner = w.interactive();
+    let c = prompt(&w, &owner, "machine");
+    assert!(
+        c.contains("Owner act recorded: machine.")
+            && c.contains("The engine lists no proof job queued for the machine now."),
+        "{c}"
+    );
+    // Two jobs queued: one before the prompt's time, one after it (a clock the engine read later).
+    let mut state = caster_contracts::engine::EngineState::default();
+    for (slice, at) in [
+        ("G1-S1", fakes::epoch() - chrono::Duration::minutes(5)),
+        ("G1-S2", fakes::epoch() + chrono::Duration::minutes(5)),
+    ] {
+        let mut q = caster_contracts::engine::MachineWait::default();
+        q.slice = slice.into();
+        q.since = Some(at);
+        state.machine.push(q);
+    }
+    opsfs::write_json(&w.ops.join("engine").join("state.json"), &state).unwrap();
+    let c = prompt(&w, &owner, "Libera a máquina!");
+    assert!(
+        c.contains("The engine lists 1 proof job queued for the machine."),
+        "{c}"
+    );
+    assert_eq!(prompt(&w, &owner, "libera a máquina para o G1-S2"), "");
+    let acts = owner_acts(&w);
+    assert_eq!(
+        acts.iter().map(|a| (a.act, a.reason.clone())).collect::<Vec<_>>(),
+        [(ActKind::Machine, None), (ActKind::Machine, None)]
+    );
+    assert!(matches!(acts[1].provenance, Some(Provenance::UserPrompt(_))));
+}
+
 #[test]
 fn hook_owner_answer_passes_the_secret_lint() {
     let w = World::with_config(&config(""));

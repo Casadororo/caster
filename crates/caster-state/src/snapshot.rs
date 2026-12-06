@@ -108,7 +108,11 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
     // it cannot read the owner's holds; the engine writes the file again at its next tick.
     let held = crate::engine::held_specialists(&e.ledger);
     let state_path = crate::engine::state_path(&p.ops_dir);
-    let stopped = match crate::engine::read_state(&p.ops_dir) {
+    let state = crate::engine::read_state(&p.ops_dir);
+    // The machine (specialists §8): the jobs the engine queued for it, and the owner's newest act.
+    proof.machine.at = crate::proof::machine_at(&e.ledger);
+    proof.machine.queue = state.as_ref().map(|s| s.machine.clone()).unwrap_or_default();
+    let stopped = match state {
         Some(state) => crate::engine::stopped_specialists(&p.config, &held, &state.paused_specialists),
         None if state_path.exists() => p
             .config

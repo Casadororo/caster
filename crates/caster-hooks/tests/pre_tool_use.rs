@@ -242,6 +242,29 @@ fn accept_is_an_owner_command() {
     assert_passed(&w.bash(&lane, "caster baseline --help"));
 }
 
+/// R-OWN-01 (specialists §8): letting the proof jobs that wait for the machine take it by day is the owner's act,
+/// since only the owner knows the screen is free: no agent runs `caster machine`, however the call is spelled, while
+/// the owner's own session may.
+#[test]
+fn machine_is_an_owner_command() {
+    assert!(caster_hooks::OWNER_COMMANDS.contains(&&["caster", "machine"][..]));
+    let w = World::new();
+    let orch = w.orchestrator();
+    let lane = w.lane_agent();
+    let reviewer = w.agent("reviewer", &w.lane);
+    for who in [&orch, &lane, &reviewer] {
+        let r = assert_denied(&w.bash(who, "caster machine"), "R-OWN-01");
+        assert!(r.contains("caster machine"), "{r}");
+        assert_denied(&w.bash(who, "caster --json machine"), "R-OWN-01");
+    }
+    assert_denied(&w.bash(&lane, "cd .. && caster --plan machine"), "R-OWN-01");
+    assert_denied(&w.bash(&orch, "caster.exe machine"), "R-OWN-01");
+    assert_denied(&w.bash(&lane, "env caster machine"), "R-OWN-01");
+    assert_denied(&w.bash(&orch, "sh -c 'caster machine'"), "R-OWN-01");
+    assert_denied(&w.bash(&lane, "caster -C .. machine"), "R-OWN-01");
+    assert_passed(&w.bash(&w.interactive(), "caster machine"));
+}
+
 /// R-OWN-01 reads the script a Bash call runs (app.md §4.1): a script on disk that starts the desktop app is refused
 /// through the hook, by a relative or an absolute path and with or without a UTF-8 byte-order mark, and so is a
 /// script the hook cannot read in full (over the size cap) and a UTF-8 file without a `#!` line run by its path; a

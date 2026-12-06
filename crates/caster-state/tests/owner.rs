@@ -32,6 +32,7 @@ fn owner_calls() -> Vec<(&'static str, Value)> {
             json!({"specialist": "alpha", "goal": "tighten the canon", "commit": true}),
         ),
         ("baseline.accept", json!({"id": "G1-S1", "sha": "0a1b2c3d"})),
+        ("machine", json!({})),
     ]
 }
 
@@ -95,6 +96,10 @@ fn owner_ops_record_from_the_owner_terminal() {
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
     r.run_json(&ctx, "go", json!({})).expect("go");
+    // Specialists §8: the machine act takes no argument and records nothing but itself.
+    let out = r.run_json(&ctx, "machine", json!({})).expect("machine");
+    assert_eq!(out.json["act"]["act"], "machine", "{}", out.json);
+    assert_eq!(out.json["recorded"], true);
     let acts: Vec<_> = w
         .ledger()
         .into_iter()
@@ -103,7 +108,8 @@ fn owner_ops_record_from_the_owner_terminal() {
             _ => None,
         })
         .collect();
-    assert_eq!(acts.len(), 3);
+    assert_eq!(acts.len(), 4);
+    assert_eq!(acts[3].act, ActKind::Machine);
     for a in &acts {
         match &a.provenance {
             Some(Provenance::Tty(t)) => assert_eq!(t.user, "owner"),

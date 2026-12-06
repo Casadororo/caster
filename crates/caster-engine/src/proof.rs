@@ -91,7 +91,7 @@ use std::time::Duration;
 
 /// How long one item's instrument runs before its process tree is killed and the item ends `timeout`. No exam field
 /// gives one (specialists §7.3), so every item gets the same.
-pub const ITEM_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+pub const ITEM_TIMEOUT: Duration = Duration::from_secs(caster_io::proofjob::ITEM_TIMEOUT_SECS);
 
 /// The job item that records the step's fingerprint: the first of every proof job (no item name lacks a `.`).
 pub const FINGERPRINT_ITEM: &str = "fingerprint";

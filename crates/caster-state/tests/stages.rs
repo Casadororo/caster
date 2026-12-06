@@ -923,7 +923,8 @@ fn slice_new_refuses_unknown_machine_token() {
 
 /// A running proof job holds the leases of the items it runs: the due selection at the pair its record measures, and,
 /// once the integration head moved, every lease the exams name at the head it measures as well as at the new one, so
-/// an exam change that drops a lease does not free the display under a job that still uses it.
+/// an exam change that drops a lease does not free the display under a job that still uses it. By day the due job
+/// waits for the owner's `machine` act; once under way it waits for nothing.
 #[test]
 fn running_proof_job_holds_the_leases_of_the_head_it_measures() {
     use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
@@ -939,6 +940,8 @@ fn running_proof_job_holds_the_leases_of_the_head_it_measures() {
             .map(|t| t.iter().cloned().collect::<Vec<_>>()),
         Some(vec![caster_state::MACHINE_DISPLAY.to_string()])
     );
+    // By day, with no `machine` act, the due display proof waits for the owner (specialists §8).
+    assert!(view.leases.machine.contains_key(ID), "{:#?}", view.leases);
     let mut pair = StepProof::default();
     pair.lane_head = due.lane_head.clone();
     pair.integration = view.proof.integration.clone();
@@ -962,6 +965,8 @@ fn running_proof_job_holds_the_leases_of_the_head_it_measures() {
     };
     let job = vec![caster_state::LeaseHolder::new(ID, caster_state::HolderKind::Proof)];
     assert_eq!(holders(&w), job, "the due selection's lease");
+    // Under way (started at night, or let go), it waits for nothing even by day.
+    assert!(caster_state::tick_view(&w.ctx()).unwrap().leases.machine.is_empty());
 
     // The owner drops the lease at the integration head while the job runs: the job still holds the display.
     owner_commits_exam(&w, &team_config(PROOF_PATHS), &exam("src/**"));

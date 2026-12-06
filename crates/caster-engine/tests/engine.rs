@@ -5017,8 +5017,9 @@ fn steps_of(project: &Project, id: &str, kind: StepKind) -> Vec<StepRecord> {
 
 /// A proof job and a lane that take the display never run at once. While `G1-S2`'s lane, whose `touches` name
 /// `@machine/display`, builds, `G1-S1`'s proof, whose item takes the display, waits (the engine's reason and `next`
-/// say why); the lane built, the proof runs, and while its job runs `G1-S3`, touching the display too, does not
-/// launch, while `G1-S4`, on no lease, does. The job ended, `G1-S3` launches.
+/// say why; by day the owner's `machine` act lets it go, specialists §8); the lane built, the proof runs, and while
+/// its job runs `G1-S3`, touching the display too, does not launch, while `G1-S4`, on no lease, does. The job ended,
+/// `G1-S3` launches.
 #[test]
 fn display_lease_serializes_proof_job_and_lane() {
     const S4: &str = "G1-S4";
@@ -5030,23 +5031,7 @@ fn display_lease_serializes_proof_job_and_lane() {
         sh_quoted(&marker),
         sh_quoted(&gate)
     );
-    let project = exam_project(&script, "", "");
-    let exam = project.root().join("specialists/alpha/proof/exam.toml");
-    let text = std::fs::read_to_string(&exam).unwrap();
-    let leased = text.replacen(
-        "affected_by = [\"src/**\"]\n",
-        "affected_by = [\"src/**\"]\nlease = \"display\"\n",
-        1,
-    );
-    assert_ne!(text, leased);
-    std::fs::write(&exam, leased).unwrap();
-    project.git(&["add", "--", "specialists"]);
-    project.git(&[
-        "commit",
-        "-q",
-        "-m",
-        "Owner 2026-01-01: alpha's item takes the display\n\nCaster-Stage: owner",
-    ]);
+    let project = display_project(&script, "");
     // Slots are not what holds a launch back here.
     project.configure("\n[engine]\nmax_agents = 4\n");
     project.briefed(S1, "Add the greeting", "src/greeting.txt");
@@ -5069,12 +5054,21 @@ fn display_lease_serializes_proof_job_and_lane() {
     let mut engine = project.engine_with_jobs(Box::new(ScriptedAgents::new(script)), Box::new(ProcessJobs::new(&bin)));
     let _guard = engine.open().unwrap();
 
-    // The lane holds the display: G1-S1 built, its proof waits for it, and says so. Each wait allows 300 s: the
-    // jobs' workers and the scripted steps run beside the ticks, and a machine running other builds stretched one
-    // wait past 120 s.
+    // The lane holds the display: G1-S1 built, its proof waits for it, and says so. By day it also waits for the
+    // owner's `machine` act (specialists §8), made once the engine queued it. Each wait allows 300 s: the jobs'
+    // workers and the scripted steps run beside the ticks, and a machine running other builds stretched one wait
+    // past 120 s.
     ticks_while_jobs_run(&mut engine, &project, "the proof waits for the lane", 300, || {
         engine_reason(&project).contains("the proof of G1-S1 waits for `@machine/display`, which G1-S2's lane holds")
     });
+    assert!(machine_queue(&project).iter().any(|w| w.slice == S1));
+    project.op("machine", json!({}));
+    engine.tick().unwrap();
+    assert!(
+        engine_reason(&project).contains("the proof of G1-S1 waits for `@machine/display`, which G1-S2's lane holds"),
+        "{}",
+        engine_reason(&project)
+    );
     assert!(steps_of(&project, S1, StepKind::Proof).is_empty());
     assert_eq!(steps_of(&project, S2, StepKind::Build)[0].state, StepState::Running);
     let proof = caster_state::next(&project.ctx(), 50)
@@ -5154,6 +5148,232 @@ fn display_lease_serializes_proof_job_and_lane() {
 /// The engine's reason, as `state.json` says it.
 fn engine_reason(project: &Project) -> String {
     files::read_state(&project.ops()).map(|s| s.reason).unwrap_or_default()
+}
+
+/// [`exam_project`] whose item `alpha.check` takes the display (`lease = "display"`), `proof` under `[proof]`.
+fn display_project(script: &str, proof: &str) -> Project {
+    let project = exam_project(script, proof, "");
+    let exam = project.root().join("specialists/alpha/proof/exam.toml");
+    let text = std::fs::read_to_string(&exam).unwrap();
+    let leased = text.replacen(
+        "affected_by = [\"src/**\"]\n",
+        "affected_by = [\"src/**\"]\nlease = \"display\"\n",
+        1,
+    );
+    assert_ne!(text, leased);
+    std::fs::write(&exam, leased).unwrap();
+    project.git(&["add", "--", "specialists"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's item takes the display\n\nCaster-Stage: owner",
+    ]);
+    project
+}
+
+/// The proof jobs the engine queued for the machine, as `state.json` says (specialists §8).
+fn machine_queue(project: &Project) -> Vec<caster_contracts::engine::MachineWait> {
+    files::read_state(&project.ops()).map(|s| s.machine).unwrap_or_default()
+}
+
+/// The owner's `machine` act, recorded at the clock's time (a TTY provenance).
+fn machine_act(project: &Project, clock: &Arc<caster_op::fakes::FixedClock>) {
+    let mut ctx = project.owner_ctx();
+    ctx.clock = clock.clone();
+    let out = caster::registry().run_json(&ctx, "machine", json!({})).unwrap();
+    assert_eq!(out.json["act"]["act"], "machine", "{}", out.json);
+    assert_eq!(out.json["recorded"], true);
+}
+
+/// `next`'s owner card of the proof jobs that wait for the machine: its `do` is `caster machine`.
+fn machine_card(actions: &[caster_contracts::state::NextAction]) -> Option<&caster_contracts::state::NextAction> {
+    actions
+        .iter()
+        .find(|a| a.kind == ActionKind::AskOwner && a.do_.cmd.as_deref() == Some("caster machine"))
+}
+
+/// The passing instrument: a score of 0.5.
+const PASSING: &str = "printf '{\"value\": 0.5}' > \"$1/result.json\"\n";
+
+/// Specialists §8: by day a proof job whose item takes `@machine/display` waits, and no act lets it go but one made
+/// after the engine queued it: the owner's act recorded before is stale and lets no later queue go. The engine's
+/// reason and `next`'s proof action say what it waits for, and `next` raises the owner card that says who needs the
+/// screen and for how long, its `do` the owner's own `caster machine`. Once the night window opens, it runs with no
+/// act.
+#[test]
+fn display_job_waits_by_day_without_the_act() {
+    let t0 = Utc::now();
+    let window = window_around(t0, 60, 180);
+    let project = display_project(PASSING, &format!("night = \"{window}\"\n"));
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    project.push();
+    let (mut engine, clock) = night_engine(
+        &project,
+        t0,
+        Box::new(ScriptedAgents::new(build_and_review(S1, "src/greeting.txt"))),
+        caster_engine::Awake::off(),
+    );
+    // An act before anything waits: it lets no later queue go.
+    machine_act(&project, &clock);
+    clock.set(t0 + chrono::Duration::minutes(1));
+    let _guard = engine.open().unwrap();
+    let waits = format!(
+        "the proof of G1-S1 waits for the owner's `caster machine` or the night window {window} (its items take \
+         `@machine/display`)"
+    );
+    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the machine", 120, || {
+        engine_reason(&project).contains(&waits)
+    });
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert!(proofs_of(&project, S1).is_empty(), "{:#?}", step_states(&project));
+    let state = files::read_state(&project.ops()).unwrap();
+    assert_eq!(
+        state.state,
+        caster_contracts::engine::EngineWord::Waiting,
+        "{}",
+        state.reason
+    );
+    let queue = machine_queue(&project);
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert_eq!(
+        (queue[0].slice.as_str(), queue[0].since),
+        (S1, Some(t0 + chrono::Duration::minutes(1)))
+    );
+    // `next` says why the proof waits, and the owner card says who needs the screen, for how long (no earlier run: the
+    // item's timeout), and when it runs otherwise.
+    let actions = next_at(&project, &clock);
+    let proof = actions
+        .iter()
+        .find(|a| a.kind == ActionKind::Proof && a.id.as_deref() == Some(S1))
+        .expect("the proof is ranked");
+    assert!(
+        proof.why.ends_with(&format!(
+            "; waits for the owner's `caster machine` or the night window {window} (its items take \
+             `@machine/display`)"
+        )),
+        "{}",
+        proof.why
+    );
+    let card = machine_card(&actions).expect("the owner card");
+    assert_eq!(
+        card.why,
+        format!(
+            "alpha needs the screen for ~30 min. Release it now? `caster machine` (or `machine`) lets it run; else it \
+             waits for the night window, {window}"
+        )
+    );
+    assert_eq!(card.id, None);
+    // The night window opens: the proof runs with no act, and the card is gone.
+    clock.set(t0 + chrono::Duration::minutes(90));
+    ticks_while_jobs_run(&mut engine, &project, "the proof step ends", 240, || {
+        proofs_of(&project, S1)
+            .first()
+            .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
+    });
+    let rec = proofs_of(&project, S1).remove(0);
+    assert_eq!(
+        rec.state,
+        StepState::Done,
+        "{rec:#?}\n{}",
+        worker_log(&project, &rec.step)
+    );
+    assert_eq!(receipts(&project).len(), 1);
+    assert!(machine_card(&next_at(&project, &clock)).is_none());
+    engine.shutdown("test over").unwrap();
+}
+
+/// Specialists §8, R-OWN-02: by day, the owner's `machine` act lets the proof jobs the engine had queued for the
+/// machine run at once: `G1-S1`'s, queued before the act, starts at the next tick and records its receipt, though the
+/// act was made while the engine was stopped (the queue is kept across the restart). One queued after the act,
+/// `G1-S2`'s, waits for a new act, and the card comes back for it alone.
+#[test]
+fn machine_act_lets_queued_display_work_run() {
+    let t0 = Utc::now();
+    let project = display_project(PASSING, "");
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    project.push();
+    let script = Script {
+        steps: vec![
+            lease_build(S1, "src/greeting.txt", 1),
+            lease_review(S1),
+            lease_build(S2, "src/two.txt", 1),
+            lease_review(S2),
+        ],
+        ..Script::default()
+    };
+    let (mut engine, clock) = night_engine(
+        &project,
+        t0,
+        Box::new(ScriptedAgents::new(script.clone())),
+        caster_engine::Awake::off(),
+    );
+    let guard = engine.open().unwrap();
+    // No night window: by day all day, the proof waits for the owner.
+    let waits = "the proof of G1-S1 waits for the owner's `caster machine` (its items take `@machine/display`; \
+                 `[proof] night` sets no window)";
+    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the machine", 120, || {
+        engine_reason(&project).contains(waits)
+    });
+    assert!(proofs_of(&project, S1).is_empty());
+    assert!(machine_card(&next_at(&project, &clock)).is_some());
+    // The engine stops, and the owner acts a minute later while it is down. The queue is kept in `state.json`: the
+    // engine started again a minute after the act still has the job queued at its first look, so the act lets it go
+    // and it starts at once, and runs to its receipt.
+    engine.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    clock.set(t0 + chrono::Duration::minutes(1));
+    machine_act(&project, &clock);
+    let (mut engine, clock) = night_engine(
+        &project,
+        t0 + chrono::Duration::minutes(2),
+        Box::new(ScriptedAgents::new(script)),
+        caster_engine::Awake::off(),
+    );
+    let _guard = engine.open().unwrap();
+    engine.tick().unwrap();
+    let started = proofs_of(&project, S1);
+    assert_eq!(started.len(), 1, "{:#?}", step_states(&project));
+    assert!(!engine_reason(&project).contains("waits for the owner's `caster machine`"));
+    ticks_while_jobs_run(&mut engine, &project, "the proof step ends", 240, || {
+        proofs_of(&project, S1)
+            .first()
+            .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
+    });
+    let rec = proofs_of(&project, S1).remove(0);
+    assert_eq!(
+        rec.state,
+        StepState::Done,
+        "{rec:#?}\n{}",
+        worker_log(&project, &rec.step)
+    );
+    assert_eq!(receipts(&project).len(), 1);
+    // A job queued after the act waits for a new one: the card is back, for it alone.
+    clock.set(t0 + chrono::Duration::minutes(3));
+    project.briefed(S2, "Add the second", "src/two.txt");
+    project.push();
+    let waits = waits.replace(S1, S2);
+    ticks_while_jobs_run(&mut engine, &project, "the later proof waits", 120, || {
+        engine_reason(&project).contains(&waits)
+    });
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert!(proofs_of(&project, S2).is_empty(), "{:#?}", step_states(&project));
+    let queue = machine_queue(&project);
+    assert_eq!(
+        queue.iter().map(|w| w.slice.as_str()).collect::<Vec<_>>(),
+        [S2],
+        "{queue:#?}"
+    );
+    assert!(queue[0].since > Some(t0 + chrono::Duration::minutes(1)));
+    let card = machine_card(&next_at(&project, &clock))
+        .map(|a| a.why.clone())
+        .unwrap_or_default();
+    assert!(card.starts_with("alpha needs the screen for ~1 min."), "{card}");
+    engine.shutdown("test over").unwrap();
 }
 
 /// Specialists §8: the plan check accepts the two machine leases in `touches` and names any other `@` word once

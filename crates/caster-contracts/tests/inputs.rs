@@ -108,6 +108,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         RequestInput,
         CancelInput,
         CharterOpenInput,
+        MachineInput,
         SpecialistHireInput,
         QueueNoteInput,
         QueueShowInput,
@@ -118,7 +119,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         WorkflowRenderInput,
     );
     // One input per op of the command tree (architecture §8.2).
-    assert_eq!(n, 78);
+    assert_eq!(n, 79);
 }
 
 #[test]

@@ -5,7 +5,7 @@
 export type Accepted = 'yes' | 'partly' | 'no';
 
 /** The kind of an owner act. */
-export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private' | 'release' | 'charter' | 'request' | 'cancel' | 'hire' | 'accept';
+export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private' | 'release' | 'charter' | 'request' | 'cancel' | 'hire' | 'accept' | 'machine';
 
 /**
  * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry

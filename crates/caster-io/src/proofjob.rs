@@ -46,6 +46,8 @@ const EARLIER_JOBS: usize = 10;
 /// How long a running proof record whose job has no worker pid yet counts as running: the engine's job token lives
 /// as long, and the engine records the worker's pid right after it starts it.
 pub const START_GRACE_SECS: i64 = 120;
+/// The timeout of every proof job item, in seconds: the worker kills an item's tree at it (specialists §7.3).
+pub const ITEM_TIMEOUT_SECS: u64 = 30 * 60;
 
 /// A proof job that runs now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -203,6 +205,34 @@ pub fn running_proof(ops: &Path, now: DateTime<Utc>) -> Option<RunningProof> {
     best
 }
 
+/// How many proof jobs the engine's `state.json` lists as queued for the machine at or before `at` (specialists §8):
+/// at most those a `machine` act recorded at `at` lets run, each only while still due at the pair it was queued at
+/// (an entry an earlier act let go counts too). A file that does not read lists none.
+pub fn machine_queued(ops: &Path, at: DateTime<Utc>) -> usize {
+    read_capped::<EngineState>(&state_path(ops)).map_or(0, |s| {
+        s.machine
+            .iter()
+            .filter(|w| w.since.is_some_and(|since| since <= at))
+            .count()
+    })
+}
+
+/// About how many seconds a proof job not started yet takes (specialists §8, the machine card): for each of
+/// `runs` (job item names, `<item>[@<key>=<value>]...`), its duration in the newest of the last proof jobs that ran
+/// an item of that name to exit 0, else [`ITEM_TIMEOUT_SECS`], each at most that.
+pub fn expected_secs(ops: &Path, steps: &[StepRecord], runs: &[String]) -> u64 {
+    let names: BTreeSet<&str> = runs.iter().map(String::as_str).collect();
+    let last = last_durations(ops, steps, None, &names);
+    runs.iter()
+        .map(|r| {
+            last.get(r.as_str())
+                .copied()
+                .unwrap_or(ITEM_TIMEOUT_SECS)
+                .min(ITEM_TIMEOUT_SECS)
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
 /// Seconds as whole minutes, rounded up, at least 1.
 fn minutes(secs: u64) -> u32 {
     u32::try_from(secs.div_ceil(60)).unwrap_or(u32::MAX).max(1)
@@ -249,7 +279,7 @@ fn left_secs(
         .map(|(_, item)| item)
         .collect();
     let names: BTreeSet<&str> = left.iter().map(|i| i.name.as_str()).collect();
-    let last = last_durations(ops, steps, step, &names);
+    let last = last_durations(ops, steps, Some(step), &names);
     let since = done
         .values()
         .filter_map(|r| r.ended_at)
@@ -268,19 +298,19 @@ fn left_secs(
 }
 
 /// The last duration of each named item: its run to exit 0 ([`ran_secs`]) in the newest of the last
-/// [`EARLIER_JOBS`] proof jobs before `step` that ran an item of that name.
+/// [`EARLIER_JOBS`] proof jobs before `step` (any, for `None`) that ran an item of that name.
 fn last_durations<'a>(
     ops: &Path,
     steps: &[StepRecord],
-    step: &str,
+    step: Option<&str>,
     names: &BTreeSet<&'a str>,
 ) -> BTreeMap<&'a str, u64> {
     let mut found: BTreeMap<&str, u64> = BTreeMap::new();
-    let before = step_order(step);
+    let before = step.map(step_order);
     let earlier = steps
         .iter()
         .rev()
-        .filter(|s| s.kind == StepKind::Proof && step_order(&s.step) < before)
+        .filter(|s| s.kind == StepKind::Proof && before.as_ref().is_none_or(|b| step_order(&s.step) < *b))
         .filter_map(|s| Some((job_dir(ops, &s.step)?, s.job.as_ref()?.items)))
         .take(EARLIER_JOBS);
     for (dir, items) in earlier {

@@ -84,6 +84,11 @@ pub struct EngineState {
     /// none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub confirmed_contracts: Vec<ConfirmedContract>,
+    /// The proof jobs the engine queued for the machine (specialists §8): each due proof whose items take
+    /// `@machine/display` or `@machine/quiet`, with when the engine first saw it due. By day it runs only once a
+    /// `machine` act recorded at or after that time lets it. Kept across restarts; omitted when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub machine: Vec<MachineWait>,
 }
 
 /// What a step does (engine §3).
@@ -335,6 +340,22 @@ pub struct ConfirmedContract {
     /// The step that echoed it.
     pub step: String,
     pub at: Option<DateTime<Utc>>,
+}
+
+/// A proof job the engine queued for the machine (specialists §8): one slice's due proof, at the pair it measures,
+/// whose items take a machine lease. A new lane head or integration head is a new job, queued afresh.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MachineWait {
+    /// The slice whose proof waits.
+    pub slice: String,
+    /// The lane head it measures, a full SHA.
+    pub lane_head: String,
+    /// The integration head it measures, a full SHA.
+    pub integration: String,
+    /// When the engine first saw it due: a `machine` act recorded at or after it lets it run by day.
+    pub since: Option<DateTime<Utc>>,
 }
 
 /// What an agent step cost, from its final result message.

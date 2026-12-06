@@ -35,4 +35,7 @@ pub struct Locale {
     pub team: Vec<String>,
     /// Words that accept a slice's candidate goldens in a prompt: `<word> <ID> <sha8>` (specialists §6.5).
     pub accept: Vec<String>,
+    /// Words that make the `machine` act in a prompt, typed alone: the proof jobs that wait for the machine run now
+    /// (specialists §8).
+    pub machine: Vec<String>,
 }
