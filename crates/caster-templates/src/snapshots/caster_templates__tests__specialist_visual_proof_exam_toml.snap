@@ -3,7 +3,7 @@ source: crates/caster-templates/src/tests.rs
 expression: redact(&f.content)
 ---
 # proof/exam.toml (caster.exam/1): a skeleton. Slice S3 measures the noise floor and slice S4 fills the scenes,
-# the thresholds and the goldens in.
+# the thresholds, the golden's arguments (`--from {from} --out {out}`) and the goldens in; a field set here stays.
 
 [items."alpha.capture"]
 kind        = "producer"

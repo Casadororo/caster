@@ -2,7 +2,8 @@
 source: crates/caster-templates/src/tests.rs
 expression: redact(&f.content)
 ---
-# proof/exam.toml (caster.exam/1): a skeleton. Slice S3 sets the commands the instrument runs for each check.
+# proof/exam.toml (caster.exam/1): a skeleton. Slice S3 gives each item its threshold; the arguments stay as they
+# are (the ratchet refuses a change of them), and the instrument runs the check each one names.
 
 [items."alpha.tests"]
 kind        = "producer"
