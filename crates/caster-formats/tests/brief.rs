@@ -2,7 +2,7 @@
 
 use caster_contracts::config::BriefSection;
 use caster_contracts::flow::{AcceptanceKind, Brief, BriefMode, LintFinding};
-use caster_contracts::proof::ExamItem;
+use caster_contracts::proof::{ExamItem, ExamThreshold, ThresholdDirection};
 use caster_formats::FormatError;
 use caster_formats::brief::{self, LintCtx};
 use std::collections::BTreeMap;
@@ -315,14 +315,25 @@ fn alpha_items() -> BTreeMap<String, ExamItem> {
     let mut capture = ExamItem::default();
     capture.args = "--scene {scene} --out {out}".into();
     capture.scenes = vec!["wide".into(), "close".into()];
+    capture.threshold = at_most("bytes", 4096.0);
     let mut style = ExamItem::default();
     style.args = "--sheet {from}/sheet.png".into();
     style.from = "alpha.capture".into();
+    style.threshold = at_most("problems", 0.0);
     [
         ("alpha.capture".to_string(), capture),
         ("alpha.style".to_string(), style),
     ]
     .into()
+}
+
+/// A threshold of one metric, `value` at most: the item it is set on is armed (given arguments, and scenes when it
+/// takes `{scene}`).
+fn at_most(metric: &str, value: f64) -> BTreeMap<String, ExamThreshold> {
+    let mut t = ExamThreshold::default();
+    t.value = Some(value);
+    t.direction = Some(ThresholdDirection::LowerIsTighter);
+    [(metric.to_string(), t)].into()
 }
 
 /// The findings of a brief with `lines` in its acceptance block, with the exams' `items` and the class's
@@ -476,6 +487,82 @@ fn brief_lint_br011_refuses_unknown_placeholder_key() {
         None,
     );
     assert_eq!(f.iter().map(|f| f.line).collect::<Vec<_>>(), [Some(24), Some(26)]);
+}
+
+/// BR011 refuses a line whose run can only fail: the proof reads the exam at the integration head, so an item it has
+/// not armed (no arguments, no threshold, or `{scene}` and no scenes), or one that reads such an item through
+/// `from`, ends `not_armed` at every lane head and blocks the slice. An item the slice's class requires is exempt:
+/// BR010 asks for its line and the class selects it anyway.
+#[test]
+fn brief_lint_br011_refuses_an_item_the_exam_has_not_armed() {
+    let armed = alpha_items();
+    // The skeleton's own shapes, each refused by name with why.
+    for (field, why) in [
+        ("args", "it has no arguments"),
+        ("threshold", "it has no threshold"),
+        ("scenes", "it takes {scene} and has no scenes"),
+    ] {
+        let mut items = armed.clone();
+        let capture = items.get_mut("alpha.capture").unwrap();
+        match field {
+            "args" => capture.args.clear(),
+            "threshold" => capture.threshold.clear(),
+            _ => capture.scenes.clear(),
+        }
+        let f = lint_proof(&["proof: alpha.capture"], Some(&items), None);
+        assert_eq!(rules(&f), ["BR011"], "{field}: {f:?}");
+        assert_eq!(f[0].line, Some(24), "{field}");
+        assert!(
+            f[0].message
+                .contains("names `alpha.capture`, which the exam has not armed yet")
+                && f[0].message.contains(why)
+                && f[0].message.contains("leave the line out"),
+            "{field}: {f:?}"
+        );
+        // A judge reading it through `from` can only fail too, though the judge itself is armed.
+        let f = lint_proof(&["proof: alpha.style"], Some(&items), None);
+        assert_eq!(rules(&f), ["BR011"], "{field}: {f:?}");
+        assert!(
+            f[0].message.contains("reads `alpha.capture` through `from`") && f[0].message.contains(why),
+            "{field}: {f:?}"
+        );
+        // The slice's class requires both: BR010 asks for the lines, so BR011 takes them.
+        let required = vec!["alpha.capture".to_string(), "alpha.style".to_string()];
+        assert_eq!(
+            lint_proof(
+                &["proof: alpha.capture", "proof: alpha.style"],
+                Some(&items),
+                Some(&required)
+            ),
+            [],
+            "{field}"
+        );
+        // Without the exams, nothing is known of arming: the grammar alone.
+        assert!(lint_proof(&["proof: alpha.style"], None, None).is_empty());
+    }
+    // An unarmed judge is refused for itself; an armed chain lints clean.
+    let mut items = armed.clone();
+    items.get_mut("alpha.style").unwrap().threshold.clear();
+    let f = lint_proof(&["proof: alpha.style"], Some(&items), None);
+    assert!(
+        f[0].message
+            .contains("names `alpha.style`, which the exam has not armed yet"),
+        "{f:?}"
+    );
+    assert!(
+        lint_proof(
+            &["proof: alpha.style", "proof: alpha.capture scene=wide"],
+            Some(&armed),
+            None
+        )
+        .is_empty()
+    );
+    // A `from` loop or a source the exam lacks (the exam lint refuses both) ends the walk.
+    let mut items = armed;
+    items.get_mut("alpha.capture").unwrap().from = "alpha.style".into();
+    assert!(lint_proof(&["proof: alpha.style"], Some(&items), None).is_empty());
+    items.get_mut("alpha.style").unwrap().from = "alpha.gone".into();
+    assert!(lint_proof(&["proof: alpha.style"], Some(&items), None).is_empty());
 }
 
 #[test]

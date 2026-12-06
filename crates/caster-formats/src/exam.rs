@@ -173,6 +173,23 @@ pub fn value_problem(item: &ExamItem, key: &str, value: &str) -> Option<String> 
     None
 }
 
+/// Why an item cannot pass yet and is not run (the exam lint keeps such an item legal, docs/design/specialists.md
+/// §3.3): no arguments, no threshold, or a `{scene}` with no `scenes`. `None` when it is armed. The proof runner
+/// records such a run `not_armed`, which fails; the brief lint (BR011) refuses a `proof:` line that would run one.
+pub fn not_armed(item: &ExamItem) -> Option<String> {
+    if item.args.split_ascii_whitespace().next().is_none() {
+        return Some("it has no arguments".into());
+    }
+    if item.threshold.is_empty() {
+        return Some("it has no threshold".into());
+    }
+    let takes_scene = placeholders(&item.args).is_ok_and(|ps| ps.contains(&Placeholder::Scene));
+    if takes_scene && item.scenes.is_empty() {
+        return Some("it takes {scene} and has no scenes".into());
+    }
+    None
+}
+
 /// Whether `name` is an item of the specialist `specialist`'s exam as the exam lint names one (EX002,
 /// `caster_core::proof`): `<specialist>.<name>`, the name of `a-z`, `0-9`, `_` and `-`, starting with a letter or a
 /// digit, so it is one plain word wherever it is written.

@@ -23,7 +23,9 @@ checkable.
    - **Acceptance**: a fenced `acceptance` block with `run:` lines (commands that must pass), at least one
      `entry:` test that goes through the real entry point, and `bar:` lines with numbers. A `proof: <item>`
      line names an exam item the engine runs on the work: keep each one the skeleton holds (the slice's class
-     requires it), and add `scene=<scene>` only to run another of the item's scenes.
+     requires it), and add `scene=<scene>` only to run another of the item's scenes. Name no other item the exam
+     has not armed yet (no arguments, no threshold, or no scenes): the proof reads the exam on the integration
+     branch, so its run can only fail, and the lint refuses the line.
    - **Out of scope**, **Coordination** (files other lanes touch, and a `touches:` line), **Stop rule**,
      **Effort**.
 3. Run `caster brief lint <ID>` and fix every finding until it is clean.

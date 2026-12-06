@@ -1515,7 +1515,12 @@ known-bads from escapes, the Allow card's table, the table in `caster proof show
   with the exams at the integration head, an item no usable exam defines (only exams of specialists the trusted
   config declares; an exam that cannot be used defines none) and a value `caster_formats::exam::value_problem`
   refuses, the runner's own check (a key that is no settable placeholder of the item, a scene not among its
-  `scenes`). BR010 asks for a line per item the class of the slice's plan entry requires in the exam of the slice's
+  `scenes`). It also refuses a line whose run can only fail: an item the exam at the integration head has not
+  armed, or one that reads such an item through `from` (`caster_formats::exam::not_armed`, the runner's own test),
+  unless the class of the slice's plan entry requires the item (BR010 asks for that line). The proof reads the exam
+  at the integration head, never the lane's, so no commit of the slice arms it; a Head's instrument slice that named
+  the judge its own front's exam slice arms later would be blocked by a proof that cannot pass (acceptance pass 8,
+  local/diag-pass8.md). BR010 asks for a line per item the class of the slice's plan entry requires in the exam of the slice's
   specialist (`specialist_of`); no class, no specialist, or an exam or class that cannot be used: no BR010. Both read
   the exam through one reader, `caster_flow::exam` (`git ls-tree` and `cat-file` at the integration head, a regular
   file of at most 256 KiB that parses), which the contract block's required items (§9.2) share. `brief new` writes

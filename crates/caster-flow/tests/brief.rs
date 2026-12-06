@@ -233,13 +233,14 @@ fn team_config() -> String {
         .to_string()
 }
 
-/// `alpha`'s exam: the class `guide` requires a capture that takes a scene and a style judge; `extra` is in no
-/// class.
+/// `alpha`'s exam: the class `guide` requires a capture that takes a scene and a style judge, neither armed (no
+/// threshold, no arguments); `extra` is in no class and armed.
 const ALPHA_EXAM: &str = "[items.\"alpha.capture\"]\nkind = \"producer\"\ntier = \"baseline\"\n\
     instrument = \"tools/proof/capture.py\"\nargs = \"--scene {scene} --out {out}\"\n\
     scenes = [\"wide\", \"close\"]\n\n\
     [items.\"alpha.style\"]\nkind = \"judge\"\ntier = \"metric\"\ninstrument = \"tools/proof/style.py\"\n\n\
-    [items.\"alpha.extra\"]\nkind = \"judge\"\ntier = \"static\"\ninstrument = \"tools/proof/extra.py\"\n\n\
+    [items.\"alpha.extra\"]\nkind = \"judge\"\ntier = \"static\"\ninstrument = \"tools/proof/extra.py\"\n\
+    args = \"--out {out}\"\nthreshold = { problems = { value = 0, direction = \"lower_is_tighter\" } }\n\n\
     [classes.guide]\nrequired = [\"alpha.capture\", \"alpha.style\"]\n";
 
 /// The plan entries of the BR010 tests: `(id, class)`, an empty class for none.
@@ -347,6 +348,23 @@ fn brief_lint_br010_refuses_missing_required_item() {
         assert_eq!(found[0].rule, "BR011", "{line}");
         assert!(found[0].message.contains(why), "{line}: {found:?}");
     }
+
+    // A slice of no class may name only an armed item: `alpha.capture` has no threshold and `alpha.style` no
+    // arguments at the head, so their runs could only fail; the armed `alpha.extra` is clean.
+    for (line, why) in [
+        ("proof: alpha.capture", "has not armed yet (it has no threshold)"),
+        ("proof: alpha.style", "has not armed yet (it has no arguments)"),
+    ] {
+        write_brief(&w, "DOC1-S3", &[line]);
+        let l = lint(&w, Some("DOC1-S3"), false);
+        let found = &l.briefs[0].findings;
+        assert_eq!(found.len(), 1, "{line}: {found:?}");
+        assert_eq!(found[0].rule, "BR011", "{line}");
+        assert!(found[0].message.contains(why), "{line}: {found:?}");
+    }
+    write_brief(&w, "DOC1-S3", &["proof: alpha.extra"]);
+    assert_eq!(rules_of(&w, "DOC1-S3"), Vec::<String>::new());
+    std::fs::remove_file(w.root().join("docs/process/briefs/DOC1-S3.md")).unwrap();
 
     // `brief new` writes the class's `proof:` lines into the skeleton, so only its placeholders remain.
     std::fs::remove_file(w.root().join("docs/process/briefs/DOC1-S2.md")).unwrap();

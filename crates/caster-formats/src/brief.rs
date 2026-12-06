@@ -9,8 +9,10 @@
 //! **`proof:` lines** (docs/design/specialists.md §7.3) name exam items the engine's proof step runs on the work:
 //! `proof: <item> [<key>=<value>]...` ([`proof_line`]). They are data, never a command: `accept` runs only `run:`
 //! lines. BR011 holds each line to its grammar and each value to the one the proof runner checks
-//! ([`crate::exam::value_problem`]); BR010 asks for a line per item the slice's class requires. Both read the exams
-//! of the integration head, which the caller passes in [`LintCtx`].
+//! ([`crate::exam::value_problem`]), and refuses one whose run can only fail: an item the exam has not armed, or one
+//! that reads such an item through `from` ([`crate::exam::not_armed`]), unless the slice's class requires it. BR010
+//! asks for a line per item the slice's class requires. Both read the exams of the integration head, which the caller
+//! passes in [`LintCtx`].
 
 use crate::FormatError;
 use crate::exam;
@@ -40,7 +42,8 @@ pub const BR009: &str = "BR009";
 /// An item the slice's class requires in its specialist's exam has no `proof:` line (specialists §7.3).
 pub const BR010: &str = "BR010";
 /// A `proof:` line is not `<item> [<key>=<value>]...`, names no item of an exam, sets a key that is no placeholder
-/// of the item a value may set, or a value the proof runner refuses (specialists §7.3 step 5).
+/// of the item a value may set, or a value the proof runner refuses (specialists §7.3 step 5), or names an item that
+/// is not armed, or reads one through `from`, that the slice's class does not require.
 pub const BR011: &str = "BR011";
 
 /// What the brief lint needs besides the brief and `[brief]`. It carries the ID check as a function and the exams'
@@ -344,7 +347,7 @@ pub fn lint(b: &Brief, cfg: &BriefSection, lc: &LintCtx) -> Vec<LintFinding> {
 
     // BR011: `proof:` lines are data for the engine, held to the runner's grammar.
     for c in b.acceptance.iter().filter(|c| c.kind == AcceptanceKind::Proof) {
-        for why in proof_line_problems(&c.text, lc.items) {
+        for why in proof_line_problems(&c.text, lc.items, lc.required) {
             out.push(LintFinding::new(BR011, format!("`proof:` line {why}"), Some(c.line)));
         }
     }
@@ -406,10 +409,17 @@ pub fn proof_lines(text: &str) -> Vec<ProofLine> {
 }
 
 /// What BR011 finds on one `proof:` line, each in words: its grammar ([`proof_line`]), each value outside
-/// [`exam::arg_value_ok`], and, with the exams' items, an item none of them defines or a value
-/// [`exam::value_problem`] refuses (a key that is no placeholder of the item a value may set, a scene not among the
-/// item's).
-fn proof_line_problems(text: &str, items: Option<&BTreeMap<String, ExamItem>>) -> Vec<String> {
+/// [`exam::arg_value_ok`], and, with the exams' items, an item none of them defines, a value [`exam::value_problem`]
+/// refuses (a key that is no placeholder of the item a value may set, a scene not among the item's), or a run that
+/// can only fail: the item, or one it reads through `from`, is not armed ([`exam::not_armed`]). The proof reads the
+/// exam at the integration head, never the lane's, so no commit of the slice can arm it: the run would end
+/// `not_armed` at every lane head and block the slice. An item the slice's class requires (`required`) is exempt:
+/// BR010 asks for its line, and the class selects it whatever the brief says.
+fn proof_line_problems(
+    text: &str,
+    items: Option<&BTreeMap<String, ExamItem>>,
+    required: Option<&[String]>,
+) -> Vec<String> {
     let line = match proof_line(text) {
         Ok(l) => l,
         Err(why) => return vec![why],
@@ -434,11 +444,46 @@ fn proof_line_problems(text: &str, items: Option<&BTreeMap<String, ExamItem>>) -
             line.item
         )];
     };
-    line.values
+    let mut out: Vec<String> = line
+        .values
         .iter()
         .filter_map(|(k, v)| exam::value_problem(item, k, v))
         .map(|why| format!("{}: {why}", line.item))
-        .collect()
+        .collect();
+    if !required.is_some_and(|r| r.iter().any(|r| r.trim() == line.item)) {
+        out.extend(unarmed_chain(&line.item, item, items));
+    }
+    out
+}
+
+/// Why a run of `name` (`item`) can only fail: it, or an item it reads through `from` down the chain, is not armed
+/// ([`exam::not_armed`]). The chain stops at a name the exam does not define or one already seen (the exam lint
+/// refuses both, EX012).
+fn unarmed_chain(name: &str, item: &ExamItem, items: &BTreeMap<String, ExamItem>) -> Option<String> {
+    let leave = "its run can only fail, since the proof reads the exam at the integration head and no commit of \
+                 this slice arms it: leave the line out (the exam's own slice arms the item)";
+    if let Some(why) = exam::not_armed(item) {
+        return Some(format!(
+            "names `{name}`, which the exam has not armed yet ({why}): {leave}"
+        ));
+    }
+    let mut seen = vec![name.to_string()];
+    let mut at = item;
+    loop {
+        let from = at.from.trim();
+        if from.is_empty() || seen.iter().any(|s| s == from) {
+            return None;
+        }
+        let source = items.get(from)?;
+        if let Some(why) = exam::not_armed(source) {
+            return Some(format!(
+                "names `{name}`, which reads `{from}` through `from`, and the exam has not armed `{from}` yet \
+                 ({why}): {leave}"
+            ));
+        }
+        seen.push(from.to_string());
+        at = source;
+    }
 }
 
 /// The most characters of a `proof:` line's item, and of a key.

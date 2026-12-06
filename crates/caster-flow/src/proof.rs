@@ -600,21 +600,9 @@ const FINGERPRINT_READ: u64 = 16 * 1024;
 /// The scratch directory of a step's fingerprint, beside its items' (no item name starts with a dot).
 const FINGERPRINT_DIR: &str = ".fingerprint";
 
-/// Why an item cannot pass yet and is not run (the exam lint keeps such an item legal, docs/design/specialists.md
-/// §3.3): no arguments, no threshold, or a `{scene}` with no `scenes`. `None` when it is armed.
-pub fn not_armed(item: &ExamItem) -> Option<String> {
-    if item.args.split_ascii_whitespace().next().is_none() {
-        return Some("it has no arguments".into());
-    }
-    if item.threshold.is_empty() {
-        return Some("it has no threshold".into());
-    }
-    let takes_scene = exam::placeholders(&item.args).is_ok_and(|ps| ps.contains(&Placeholder::Scene));
-    if takes_scene && item.scenes.is_empty() {
-        return Some("it takes {scene} and has no scenes".into());
-    }
-    None
-}
+/// Why an item cannot pass yet and is not run: `caster_formats::exam::not_armed`, which the brief lint (BR011) also
+/// reads.
+pub use caster_formats::exam::not_armed;
 
 impl ProofTrees {
     /// Stages `call`'s item in `prepared` (made by [`ProofTrees::prepare`] with `harness`): makes its scratch fresh,
