@@ -439,15 +439,24 @@ pub(crate) fn subagent_stop(c: &Call) -> HookOutput {
     let lane_like = target == Some(Role::Lane) || (target.is_none() && record.is_some());
     if lane_like {
         let max = c.project.config.lane.report_max_lines;
-        let parsed = report::parse_lane_report_with_problems(message, max as usize);
-        let malformed = match &parsed {
+        // A report must also state its acceptance in the contract's words (the check the engine holds its build and
+        // fix steps to): an `Accepted:` that is not yes, partly or no (`FIX 1-4`, a synonym) would be recorded as
+        // the parser's `no` or a synonym's reading, and its slice read `rejected` though its lane never said so.
+        let parsed = report::parse_lane_report_stated(message, max as usize);
+        let lacks = match &parsed {
             Err(_) => true,
-            Ok((r, _)) => r.slice.trim().is_empty() || !ACCEPTED_LINE.is_match(message),
+            Ok((r, _, _)) => r.slice.trim().is_empty() || !ACCEPTED_LINE.is_match(message),
         };
+        let unstated = matches!(&parsed, Ok((_, _, false)));
+        let malformed = lacks || unstated;
         if malformed && retry {
             let why = match &parsed {
                 Err(e) => format!("the final message is not a lane report ({e})"),
-                Ok(_) => "the final message's report lacks a `Slice:` or an `Accepted:` line".to_string(),
+                Ok(_) if lacks => "the final message's report lacks a `Slice:` or an `Accepted:` line".to_string(),
+                Ok(_) => "the report needs an `Accepted:` line whose value starts with the plain word yes, partly \
+                          or no: whether the slice's acceptance holds at your commit; what you rejected goes under \
+                          Deviations and what is left under Open"
+                    .to_string(),
             };
             return HookOutput::block(format!("R-LANE-03: {why}. {}", report_format(max)));
         }
@@ -467,14 +476,13 @@ pub(crate) fn subagent_stop(c: &Call) -> HookOutput {
                 })
             });
             files::logged(ops, now, "subagent-stop", c.role, res);
-            files::log_error(
-                ops,
-                now,
-                "subagent-stop",
-                c.role,
-                "a lane stopped without a parseable report",
-            );
-        } else if let Ok((r, _)) = parsed {
+            let what = if lacks {
+                "a lane stopped without a parseable report"
+            } else {
+                "a lane stopped with a report whose `Accepted:` is not yes, partly or no; nothing recorded"
+            };
+            files::log_error(ops, now, "subagent-stop", c.role, what);
+        } else if let Ok((r, _, _)) = parsed {
             let rid = id.clone().unwrap_or_else(|| r.slice.trim().to_string());
             id = Some(rid.clone());
             let now = c.now();

@@ -205,6 +205,92 @@ fn subagent_stop_blocks_malformed_report_once() {
     assert_eq!(l.state, "reported");
 }
 
+/// The engine's check of a build or fix report, at the interactive stop: a report whose `Accepted:` is not yes,
+/// partly or no (a fixer's `FIX 1-4`, a synonym such as `none`) would be recorded as `no`, or as the synonym reads,
+/// and its slice read `rejected` though its lane never said so. The stop is blocked once with the reason; when the
+/// retry is spent, nothing is recorded, as for a report that cannot be read. `Accepted: partly` passes.
+#[test]
+fn subagent_stop_blocks_a_report_whose_acceptance_is_not_stated() {
+    let w = World::new();
+    w.record_lanes();
+    let lane = w.lane_agent();
+    let stop = |message: &str, active: bool| {
+        w.run(
+            HookEvent::SubagentStop,
+            &lane,
+            json!({"last_assistant_message": message, "stop_hook_active": active}),
+        )
+    };
+    let with = |accepted: &str| report(ID).replace("Accepted: yes", &format!("Accepted: {accepted}"));
+
+    let items = with("FIX 1-4, all applied");
+    let out = stop(&items, false);
+    assert!(out.decision.is_some(), "{out:?}");
+    let reason = out.reason.clone().unwrap_or_default();
+    assert!(
+        reason.starts_with(
+            "R-LANE-03: the report needs an `Accepted:` line whose value starts with the plain word yes, partly or \
+             no: whether the slice's acceptance holds at your commit; what you rejected goes under Deviations and \
+             what is left under Open. End with the lane report,"
+        ) && reason.contains("Accepted: yes|partly|no\n"),
+        "{reason}"
+    );
+    // Synonyms the lenient parser reads, a marked-up word, one bad line of two, and an `Accepted:` line only in the
+    // prose before the report are blocked with the same reason.
+    let two = report(ID).replace("Accepted: yes", "Accepted: yes\nAccepted: FIX 2");
+    let outside = format!(
+        "Accepted: yes, I think.\n\n{}",
+        report(ID).replace("Accepted: yes\n", "")
+    );
+    for (what, message) in [
+        ("none", with("none (all applied)")),
+        ("passed", with("passed")),
+        ("y", with("y")),
+        ("backticks", with("`yes`")),
+        ("two lines", two),
+        ("outside the report", outside),
+    ] {
+        let out = stop(&message, false);
+        assert_eq!(out.reason, Some(reason.clone()), "{what}: {out:?}");
+    }
+    // A report that lacks its `Accepted:` line keeps its own reason.
+    let lacking = stop(&report(ID).replace("Accepted: yes\n", ""), false);
+    assert!(
+        lacking
+            .reason
+            .unwrap_or_default()
+            .contains("lacks a `Slice:` or an `Accepted:` line"),
+        "the missing line keeps its reason"
+    );
+    // The retry spent, the stop is not blocked again and nothing is recorded: the lane stops without a report.
+    let out = stop(&items, true);
+    assert!(out.decision.is_none(), "{out:?}");
+    assert!(!w.kinds().contains(&"lane.reported"));
+    let l = w
+        .lanes()
+        .into_iter()
+        .find(|l| l.agent_id.as_deref() == Some(LANE_AGENT))
+        .unwrap();
+    assert_eq!(l.state, "stopped");
+    assert!(w.hooks_log().contains("whose `Accepted:` is not yes, partly or no"));
+
+    // `Accepted: partly`, with words after it and a bold key, passes and is recorded as said.
+    w.record_lanes();
+    let partly = report(ID).replace("Accepted: yes", "**Accepted:** partly, 3 of 4 checks");
+    let out = stop(&partly, false);
+    assert!(out.decision.is_none(), "{out:?}");
+    let reported: Vec<_> = w
+        .ledger()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            Event::LaneReported(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert_eq!(reported[0].report.accepted, Accepted::Partly);
+}
+
 #[test]
 fn hook_subagent_stop_records_cost() {
     let w = World::new();
