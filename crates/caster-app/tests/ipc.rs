@@ -399,6 +399,7 @@ fn rust_type(a: &Arg) -> String {
         ArgType::App("SmokePage") => "SmokePage",
         ArgType::App("HistorySpan") => "HistorySpan",
         ArgType::App("QuestionNumber") => "u32",
+        ArgType::App("EvidenceEntry") => "u32",
         ArgType::App("FeedSequence") => "u64",
         ArgType::App("AdoptStepKind") => "crate::ipc::types::AdoptStepKind",
         ArgType::App("OwnerLanguage") => "crate::ipc::types::OwnerLanguage",

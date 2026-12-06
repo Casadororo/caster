@@ -474,8 +474,8 @@ pub struct ProofShowInput {
     pub id: String,
 }
 
-/// `evidence file <ID> <SHA> <RUN> <FILE>`: one file of a run's evidence, by its manifest entry only
-/// (docs/design/specialists.md §7.4, §9.3).
+/// `evidence file <ID> <SHA> <RUN> <FILE>`: one file of a run's evidence, by its manifest entry only, or one golden
+/// a rubric names at the receipt's integration head (docs/design/specialists.md §7.4, §9.3).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -486,10 +486,12 @@ pub struct EvidenceFileInput {
     /// The commit the run measured (a receipt's `subject`): 8 to 64 hex digits of it.
     #[arg(value_name = "SHA")]
     pub sha: String,
-    /// The run: its evidence directory's name, as `proof show` gives it (the item, then `@<key>=<value>` per value).
+    /// The run: its evidence directory's name, as `proof show` gives it (the item, then `@<key>=<value>` per value),
+    /// or `golden` for a golden of the receipt.
     #[arg(value_name = "RUN")]
     pub run: String,
-    /// The file, exactly as the run's manifest names it (`/`-separated).
+    /// The file, exactly as the run's manifest names it (`/`-separated); for `golden`, the golden's repository path
+    /// as `proof show` lists it.
     #[arg(value_name = "FILE")]
     pub file: String,
 }

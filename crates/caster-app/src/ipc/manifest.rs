@@ -80,6 +80,12 @@ pub enum Input {
     /// transport helpers), not starting with `-`, secret-linted; checked as `adopt::RemoteAddress` and handed to git
     /// after `--`.
     RemoteAddress,
+    /// A proof receipt's measured commit (`subject`), a full SHA of 40 or 64 lowercase hex digits that `proof show`
+    /// lists for the slice (SP15.e).
+    Subject,
+    /// A receipt run's evidence directory name as `proof show` lists it, or `golden`: at most 200 of
+    /// `A-Z a-z 0-9 . _ @ = -`, looked up in `proof show`'s list, never joined to a path by the app (SP15.e).
+    EvidenceRun,
 }
 
 impl Input {
@@ -106,6 +112,8 @@ impl Input {
             Input::CrashStack => "crash_stack",
             Input::GateCommand => "gate_command",
             Input::RemoteAddress => "remote_address",
+            Input::Subject => "subject",
+            Input::EvidenceRun => "evidence_run",
         }
     }
 
@@ -128,6 +136,8 @@ impl Input {
             Input::ProjectName => Some(crate::launcher::ProjectName::MAX),
             Input::GateCommand => Some(crate::adopt::GateCommand::MAX),
             Input::RemoteAddress => Some(crate::adopt::RemoteAddress::MAX),
+            Input::Subject => Some(64),
+            Input::EvidenceRun => Some(crate::reads::RUN_MAX),
             Input::ProjectId | Input::SliceId | Input::Date | Input::Gate | Input::CheckId => None,
         }
     }
@@ -750,6 +760,43 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         confirm: false,
         about: "A screen's crash, caught by its error boundary: capped, redacted and written to app.log.",
     },
+    CommandSpec {
+        name: "proof_show",
+        args: &[PROJECT, SLICE],
+        returns: Shape::Contract("caster.proof.show/1"),
+        confirm: false,
+        about: "A slice's proof receipts, newest first, with each run's evidence files and each receipt's goldens (registry op `proof.show`).",
+    },
+    CommandSpec {
+        name: "evidence_file",
+        args: &[
+            PROJECT,
+            SLICE,
+            Arg {
+                name: "receipt",
+                ty: ArgType::App("EvidenceEntry"),
+                optional: false,
+            },
+            Arg {
+                name: "subject",
+                ty: ArgType::Str(Input::Subject),
+                optional: false,
+            },
+            Arg {
+                name: "run",
+                ty: ArgType::Str(Input::EvidenceRun),
+                optional: false,
+            },
+            Arg {
+                name: "entry",
+                ty: ArgType::App("EvidenceEntry"),
+                optional: false,
+            },
+        ],
+        returns: Shape::Contract("caster.evidence.file/1"),
+        confirm: false,
+        about: "One evidence file or golden of a receipt, by the receipt's and the file's positions in `proof_show`'s lists; Rust takes the name from `proof show` and reads it through the manifest (registry op `evidence.file`).",
+    },
 ];
 
 /// The events.
@@ -865,6 +912,7 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("ActOutcomeEngineStart", output::<ActOutcome<EngineStartOutput>>()),
         ("ActOutcomeEngineStop", output::<ActOutcome<EngineStopOutput>>()),
         ("ActOutcomeAskRelease", output::<ActOutcome<AskRelease>>()),
+        ("EvidenceEntry", evidence_entry()),
     ]
 }
 
@@ -877,6 +925,19 @@ fn question_number() -> Value {
         "type": "integer",
         "format": "uint32",
         "minimum": 1
+    })
+}
+
+/// The schema of `evidence_file`'s `entry`: a position in one of `proof_show`'s lists (a run's files or a receipt's
+/// goldens), never a name.
+fn evidence_entry() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EvidenceEntry",
+        "description": "A position, from 0, in `proof_show`'s receipts, or in a run's files or a receipt's goldens as it lists them.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
     })
 }
 

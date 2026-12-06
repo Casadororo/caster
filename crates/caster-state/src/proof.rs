@@ -46,7 +46,9 @@ use crate::{SliceState, derive::sha7};
 use caster_contracts::config::{ProjectConfig, ProofSection};
 use caster_contracts::ledger::{Event, LedgerLine};
 use caster_contracts::proof::{EvidenceManifest, Exam, ItemResult, Receipt, ReceiptLabel};
-use caster_contracts::state::{EvidenceFileOutput, Flag, ProofShow, ProofShowItem, ProofShowReceipt, Stage};
+use caster_contracts::state::{
+    EvidenceFileOutput, Flag, ProofShow, ProofShowGolden, ProofShowItem, ProofShowReceipt, Stage,
+};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{Project, is_specialist_id};
 use caster_formats::exam::{EXAM_MAX_BYTES, exam_path};
@@ -911,6 +913,10 @@ pub const EVIDENCE_DIR: &str = "evidence";
 /// A run's manifest in its evidence directory (the engine's `caster_engine::proof::MANIFEST_FILE`).
 pub const MANIFEST_FILE: &str = "manifest.json";
 
+/// The `<RUN>` of `evidence file` that names a receipt's goldens rather than a run: never an evidence directory's
+/// name, which is an item's (`<specialist>.<name>`, with its dot) or `run-<n>`.
+pub const GOLDEN_RUN: &str = "golden";
+
 /// The most bytes of a manifest `evidence file` reads.
 const MANIFEST_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -940,7 +946,7 @@ fn run_dir(id: &str, subject: &str, evidence: &str) -> Option<String> {
         .strip_prefix('/')?
         .strip_prefix(subject)?
         .strip_prefix('/')?;
-    (plain_part(id) && full_sha(subject) && plain_part(rest)).then(|| rest.to_string())
+    (plain_part(id) && full_sha(subject) && plain_part(rest) && rest != GOLDEN_RUN).then(|| rest.to_string())
 }
 
 /// Whether one part of a manifest file path can name a file in the run's directory on every platform: not empty,
@@ -1036,16 +1042,129 @@ fn threshold_at(
     caster_core::proof::threshold_words(def, from_file).unwrap_or_default()
 }
 
-/// `caster proof show`: the receipts of slice `id` that count ([`Receipts::index`] over the ledger of `e` and the
-/// step records), newest first, each run with the threshold of the exam at its receipt's integration head and the
-/// name of its evidence directory. Git failing leaves the thresholds empty, never the receipts out.
-pub(crate) fn show(ctx: &Ctx, e: &Evidence, id: &str) -> Result<ProofShow, CasterError> {
+/// The manifest of the run `run` of receipt `r` (its line `it`), under the ops dir `ops`: every part from
+/// `@ops/evidence/` down to it a real directory or file ([`walk`]), parsing, and naming that receipt's slice, step,
+/// commit, item and values.
+fn manifest_of(
+    ops: &std::path::Path,
+    id: &str,
+    r: &caster_contracts::proof::Receipt,
+    it: &caster_contracts::proof::ReceiptItem,
+    run: &str,
+) -> Result<(std::path::PathBuf, EvidenceManifest), CasterError> {
+    let short = r.subject.get(..8).unwrap_or(&r.subject);
+    let denied = |why: String| evidence_refused(ErrorCode::PolicyDenied, why);
+    let bundle = walk(&ops.join(EVIDENCE_DIR), &format!("{id}/{}/{run}", r.subject), false)?;
+    let manifest_path = walk(&bundle, MANIFEST_FILE, true)?;
+    let text = read_capped(&manifest_path, MANIFEST_MAX_BYTES)?;
+    let m: EvidenceManifest = serde_json::from_slice(&text)
+        .map_err(|_| denied(format!("the manifest of run {run} at {short} does not parse")))?;
+    if m.id != id || m.subject != r.subject || m.step != r.step || m.item != it.item || m.args != it.args {
+        return Err(denied(format!(
+            "the manifest of run {run} at {short} is not the one step {} wrote for it",
+            r.step
+        )));
+    }
+    Ok((bundle, m))
+}
+
+/// The goldens the rubrics name at `integration` for each specialist with a run among `items` (specialists §7.4): the
+/// set the engine stages for the reviewer (`specialists/<id>/proof/rubric.toml`, a regular file of at most
+/// `RUBRIC_MAX_BYTES`, each `[[item]]`'s `golden` under `proof/`), each with the rubric item that names it and its
+/// question. A rubric that is not there or does not read gives none; `cache` keeps each (integration head,
+/// specialist)'s.
+fn goldens_at(
+    git: Option<&Git>,
+    cache: &mut BTreeMap<(String, String), Vec<ProofShowGolden>>,
+    integration: &str,
+    items: &[caster_contracts::proof::ReceiptItem],
+) -> Vec<ProofShowGolden> {
+    let Some(git) = git.filter(|_| full_sha(integration)) else {
+        return Vec::new();
+    };
+    let specialists: std::collections::BTreeSet<&str> = items
+        .iter()
+        .filter_map(|it| it.item.split_once('.').map(|(s, _)| s))
+        .filter(|s| is_specialist_id(s))
+        .collect();
+    let mut out = Vec::new();
+    for s in specialists {
+        let listed = cache
+            .entry((integration.to_string(), s.to_string()))
+            .or_insert_with(|| rubric_goldens(git, integration, s));
+        out.extend(listed.iter().cloned());
+    }
+    out
+}
+
+/// The goldens of specialist `s`'s rubric at `integration` ([`goldens_at`]).
+fn rubric_goldens(git: &Git, integration: &str, s: &str) -> Vec<ProofShowGolden> {
+    use caster_formats::rubric::{RUBRIC_MAX_BYTES, goldens, parse, rubric_path};
+    let proof = format!("{SPECIALISTS}/{s}/proof");
+    let path = rubric_path(s);
+    let regular = git.children(integration, &proof).ok().is_some_and(|entries| {
+        entries.iter().any(|e| {
+            e.path == path
+                && matches!(e.mode.as_str(), "100644" | "100755")
+                && e.size.is_some_and(|n| n <= RUBRIC_MAX_BYTES)
+        })
+    });
+    let Some(text) = regular
+        .then(|| git.show_file(integration, &path).ok().flatten())
+        .flatten()
+    else {
+        return Vec::new();
+    };
+    let Ok(names) = goldens(&text) else {
+        return Vec::new();
+    };
+    // The questions come from the strict reading; a rubric that reads only leniently still lists its goldens.
+    let items = parse(&text).map(|r| r.item).unwrap_or_default();
+    let mut out = Vec::new();
+    for g in names {
+        let mut named = items.iter().filter(|i| i.golden == g).peekable();
+        let repo = format!("{proof}/{g}");
+        if named.peek().is_none() {
+            let mut x = ProofShowGolden::default();
+            x.path = repo.clone();
+            out.push(x);
+        }
+        for i in named {
+            let mut x = ProofShowGolden::default();
+            x.item = i.id.clone();
+            x.question = i.question.clone();
+            x.path = repo.clone();
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// Whether the slice `s`'s class (its plan entry's) is a taste class of its specialist in `cfg` (§3.1, §6.4).
+fn taste_class(cfg: &ProjectConfig, s: &SliceState) -> bool {
+    let class = s.facts.planned.as_ref().map_or("", |p| p.class.trim());
+    !class.is_empty()
+        && caster_core::config::specialist_of(cfg, &s.id.raw)
+            .and_then(|sp| cfg.specialists.get(sp))
+            .and_then(|sec| sec.classes.get(class))
+            .is_some_and(|c| c.taste)
+}
+
+/// `caster proof show`: the receipts of slice `s` that count ([`Receipts::index`] over the ledger of `e` and the
+/// step records), newest first, each run with the threshold of the exam at its receipt's integration head, the name
+/// of its evidence directory and the files its manifest lists ([`manifest_of`]), and each receipt with the goldens
+/// its rubrics name there ([`goldens_at`]). Git failing leaves the thresholds and goldens empty, and a manifest
+/// that does not read the files, never the receipts out.
+pub(crate) fn show(ctx: &Ctx, e: &Evidence, s: &SliceState) -> Result<ProofShow, CasterError> {
     let p = ctx.project()?;
+    let id = s.id.raw.as_str();
     let receipts = Receipts::index(&e.ledger, &crate::engine::read_steps(&p.ops_dir));
     let git = Git::open_with(&integration_dir(p), git_env(&ctx.env)).ok();
     let mut exams = BTreeMap::new();
+    let mut rubrics = BTreeMap::new();
     let mut out = ProofShow::default();
     out.id = id.to_string();
+    out.taste = taste_class(&p.config, s);
     for (ts, r) in receipts.of_slice(id) {
         let mut v = ProofShowReceipt::default();
         v.ts = ts;
@@ -1065,8 +1184,15 @@ pub(crate) fn show(ctx: &Ctx, e: &Evidence, id: &str) -> Result<ProofShow, Caste
             i.threshold = threshold_at(git.as_ref(), &mut exams, &r.integration, &it.item);
             i.run = run_dir(id, &r.subject, &it.evidence).unwrap_or_default();
             i.note = it.note.clone();
+            if !i.run.is_empty()
+                && let Ok((_, m)) = manifest_of(&p.ops_dir, id, r, it, &i.run)
+            {
+                i.over_cap = m.over_cap;
+                i.files = m.files;
+            }
             v.items.push(i);
         }
+        v.goldens = goldens_at(git.as_ref(), &mut rubrics, &r.integration, &r.items);
         out.receipts.push(v);
     }
     Ok(out)
@@ -1079,6 +1205,8 @@ pub(crate) fn show(ctx: &Ctx, e: &Evidence, id: &str) -> Result<ProofShow, Caste
 /// (its files not kept); every part from `@ops/evidence/` down to the file must be a real directory or file, never
 /// a link or reparse point; the file's size must be the manifest's (and within `[proof] evidence_cap_mb`) and its
 /// SHA-256 the manifest's. Returns the bytes and, for the text form, the file as text when it is UTF-8 without NUL.
+/// With `run` [`GOLDEN_RUN`], `file` must be exactly a golden the rubrics of a receipt of that commit name
+/// ([`golden_file`]).
 ///
 /// What it guards against is a name or a path that reads outside the run's kept files. The ops dir itself is
 /// trusted: nothing records a digest of a manifest, so whoever can write the ops dir can write a manifest and the
@@ -1125,6 +1253,14 @@ pub(crate) fn evidence_file(
         }
     };
     let short = &subject[..8];
+    if run == GOLDEN_RUN {
+        let of_subject: Vec<&caster_contracts::proof::Receipt> = all
+            .iter()
+            .filter(|(_, r)| r.subject == subject)
+            .map(|(_, r)| *r)
+            .collect();
+        return golden_file(ctx, id, &of_subject, file);
+    }
     let Some((r, it)) = all.iter().filter(|(_, r)| r.subject == subject).find_map(|(_, r)| {
         r.items
             .iter()
@@ -1137,17 +1273,7 @@ pub(crate) fn evidence_file(
         ));
     };
     let denied = |why: String| evidence_refused(ErrorCode::PolicyDenied, why);
-    let bundle = walk(&p.ops_dir.join(EVIDENCE_DIR), &format!("{id}/{subject}/{run}"), false)?;
-    let manifest_path = walk(&bundle, MANIFEST_FILE, true)?;
-    let text = read_capped(&manifest_path, MANIFEST_MAX_BYTES)?;
-    let m: EvidenceManifest = serde_json::from_slice(&text)
-        .map_err(|_| denied(format!("the manifest of run {run} at {short} does not parse")))?;
-    if m.id != id || m.subject != subject || m.step != r.step || m.item != it.item || m.args != it.args {
-        return Err(denied(format!(
-            "the manifest of run {run} at {short} is not the one step {} wrote for it",
-            r.step
-        )));
-    }
+    let (bundle, m) = manifest_of(&p.ops_dir, id, r, it, run)?;
     if m.over_cap {
         return Err(evidence_refused(
             ErrorCode::NotFound,
@@ -1196,6 +1322,131 @@ pub(crate) fn evidence_file(
     out.content_base64 = base64(&bytes);
     let as_text = String::from_utf8(bytes).ok().filter(|t| !t.contains('\0'));
     Ok((out, as_text))
+}
+
+/// One golden of a receipt among `receipts` (one commit's, newest first) (§7.4): `file` must be exactly a repository
+/// path [`goldens_at`] lists for one of them (a golden its rubrics name at its integration head; the newest such
+/// receipt is the one read), a regular file in that commit's tree within `[proof] evidence_cap_mb`, read from git
+/// there (`git cat-file blob`), never from a work tree; a Git LFS pointer is read from the repository's LFS store and
+/// must hash to its oid, as the engine stages it for the reviewer. Its SHA-256 is the bytes'.
+fn golden_file(
+    ctx: &Ctx,
+    id: &str,
+    receipts: &[&caster_contracts::proof::Receipt],
+    file: &str,
+) -> Result<(EvidenceFileOutput, Option<String>), CasterError> {
+    let p = ctx.project()?;
+    let git = Git::open_with(&integration_dir(p), git_env(&ctx.env))?;
+    let mut cache = BTreeMap::new();
+    let found = receipts.iter().find_map(|r| {
+        goldens_at(Some(&git), &mut cache, &r.integration, &r.items)
+            .into_iter()
+            .find(|g| g.path == file)
+            .map(|g| (*r, g))
+    });
+    let Some((r, g)) = found else {
+        return Err(evidence_refused(
+            ErrorCode::NotFound,
+            format!("{file:?} is no golden the rubrics of {id}'s receipts name: `caster proof show {id}` lists them"),
+        ));
+    };
+    let at = r.integration.get(..8).unwrap_or(&r.integration);
+    let denied = |why: String| evidence_refused(ErrorCode::PolicyDenied, why);
+    let cap = u64::from(p.config.proof.evidence_cap_mb.max(1)) * 1024 * 1024;
+    let parent = file.rsplit_once('/').map_or("", |(d, _)| d);
+    let size = git
+        .children(&r.integration, parent)?
+        .into_iter()
+        .find(|e| e.path == file && matches!(e.mode.as_str(), "100644" | "100755"))
+        .map(|e| e.size.unwrap_or(u64::MAX));
+    let bytes = match size {
+        None => None,
+        Some(n) if n > cap => {
+            return Err(denied(format!(
+                "the golden {file} is over the {} MB evidence cap",
+                p.config.proof.evidence_cap_mb
+            )));
+        }
+        Some(_) => git.show_bytes(&r.integration, file)?,
+    };
+    let Some(bytes) = bytes else {
+        return Err(evidence_refused(
+            ErrorCode::NotFound,
+            format!("the golden {file} is no file at {at}"),
+        ));
+    };
+    let bytes = match lfs_oid(&bytes) {
+        Some(oid) => lfs_object(&git, &oid, file, cap)?,
+        None => bytes,
+    };
+    let mut out = EvidenceFileOutput::default();
+    out.id = id.to_string();
+    out.subject = r.subject.clone();
+    out.run = GOLDEN_RUN.to_string();
+    out.item = g.item.clone();
+    out.path = g.path.clone();
+    out.sha256 = caster_io::fsx::sha256_hex(&bytes);
+    out.bytes = bytes.len() as u64;
+    out.content_base64 = base64(&bytes);
+    let as_text = String::from_utf8(bytes).ok().filter(|t| !t.contains('\0'));
+    Ok((out, as_text))
+}
+
+/// The SHA-256 a Git LFS pointer names, when the bytes are one: a spec line, then an `oid sha256:` line (the
+/// engine's reading, `caster_engine::evidence`).
+fn lfs_oid(bytes: &[u8]) -> Option<String> {
+    const HEADS: [&str; 2] = [
+        "version https://git-lfs.github.com/spec/",
+        "version https://hawser.github.com/spec/",
+    ];
+    if bytes.len() > 1024 {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !HEADS.iter().any(|h| text.starts_with(h)) {
+        return None;
+    }
+    text.lines()
+        .find_map(|l| l.strip_prefix("oid sha256:"))
+        .map(str::trim)
+        .filter(|o| o.len() == 64 && o.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .map(str::to_string)
+}
+
+/// A Git LFS object from the repository's store (`<git common dir>/lfs/objects/`): a regular file, never a link, of
+/// at most `cap` bytes that hashes to its oid. One not fetched is not found.
+fn lfs_object(git: &Git, oid: &str, golden: &str, cap: u64) -> Result<Vec<u8>, CasterError> {
+    let path = git
+        .common_dir()?
+        .join("lfs")
+        .join("objects")
+        .join(&oid[..2])
+        .join(&oid[2..4])
+        .join(oid);
+    let size = std::fs::symlink_metadata(&path)
+        .ok()
+        .filter(|m| m.is_file() && !caster_io::fsx::is_link(m))
+        .map(|m| m.len());
+    let Some(size) = size else {
+        return Err(evidence_refused(
+            ErrorCode::NotFound,
+            format!("the golden {golden} is a Git LFS object this repository has not fetched"),
+        ));
+    };
+    if size > cap {
+        return Err(evidence_refused(
+            ErrorCode::PolicyDenied,
+            format!("the golden {golden} is over {cap} bytes"),
+        ));
+    }
+    let bytes = read_capped(&path, cap)?;
+    if caster_io::fsx::sha256_hex(&bytes) != oid {
+        return Err(evidence_refused(
+            ErrorCode::PolicyDenied,
+            format!("the Git LFS object of the golden {golden} does not hash to its oid"),
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The bytes of the file at `path`, of at most `max` bytes: a larger one is refused (`POLICY_DENIED`) before it is

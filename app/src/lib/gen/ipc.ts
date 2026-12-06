@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { ActOutcomeAskAnswer, ActOutcomeAskRelease, ActOutcomeEngineStart, ActOutcomeEngineStop, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, Diagnostics, EngineStatus, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeAskRelease, ActOutcomeEngineStart, ActOutcomeEngineStop, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, Diagnostics, EngineStatus, EvidenceEntry, EvidenceFileOutput, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, ProofShow, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -282,6 +282,16 @@ export function actGoRequest(project: string, request: string): Promise<ActOutco
 /** A screen's crash, caught by its error boundary: capped, redacted and written to app.log. */
 export function frontendError(screen: string, name: string, message: string, stack: string, components: string): Promise<void> {
   return ipc().invoke<void>('frontend_error', { screen, name, message, stack, components });
+}
+
+/** A slice's proof receipts, newest first, with each run's evidence files and each receipt's goldens (registry op `proof.show`). */
+export function proofShow(project: string, id: string): Promise<ProofShow> {
+  return ipc().invoke<ProofShow>('proof_show', { project, id });
+}
+
+/** One evidence file or golden of a receipt, by the receipt's and the file's positions in `proof_show`'s lists; Rust takes the name from `proof show` and reads it through the manifest (registry op `evidence.file`). */
+export function evidenceFile(project: string, id: string, receipt: EvidenceEntry, subject: string, run: string, entry: EvidenceEntry): Promise<EvidenceFileOutput> {
+  return ipc().invoke<EvidenceFileOutput>('evidence_file', { project, id, receipt, subject, run, entry });
 }
 
 /** A project's card changed. */

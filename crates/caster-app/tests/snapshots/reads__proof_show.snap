@@ -1,0 +1,50 @@
+---
+source: tests/reads.rs
+expression: "redact(v, scratch)"
+---
+{
+  "id": "G1-S1",
+  "receipts": [
+    {
+      "ts": "[time]",
+      "step": "20260101-0001-proof-G1-S1",
+      "lane_head": "a7343d9f8edca2223367bfbc53728bddddc70cb6",
+      "integration": "8f10fc9c723f7ed971f1aa20876a24b99f817a2e",
+      "subject": "11111111abababababababababababababababab",
+      "label": "passed",
+      "items": [
+        {
+          "item": "alpha.check",
+          "args": {},
+          "result": "pass",
+          "value": 0.5,
+          "run": "alpha.check",
+          "files": [
+            {
+              "path": "shot.txt",
+              "sha256": "cf8ef05087b7a6113e6e6a3a9ce969052dd7f3a7ae08ef5a8f23755db78ef59d",
+              "bytes": 10
+            },
+            {
+              "path": "tone.bin",
+              "sha256": "f6c8712d91c9764688fd509fb0c78f0111e5daf054d3418c96250b52fce1f1d1",
+              "bytes": 3
+            }
+          ]
+        }
+      ],
+      "goldens": [
+        {
+          "item": "alpha.check",
+          "question": "Is the outline visible on the dark floor?",
+          "path": "specialists/alpha/proof/golden/g1.txt"
+        }
+      ],
+      "variation": {},
+      "fingerprint": {
+        "os": "",
+        "commands": []
+      }
+    }
+  ]
+}

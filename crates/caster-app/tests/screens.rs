@@ -251,7 +251,7 @@ fn app_dump_holds_every_d2_read() {
         assert!(d[key]["demo"].is_object(), "{key}: {}", d[key]);
         assert!(d[key]["demo"].get("error").is_none(), "{key}: {}", d[key]["demo"]);
     }
-    for key in ["slice_show", "slice_explain", "review_show"] {
+    for key in ["slice_show", "slice_explain", "review_show", "proof_show"] {
         let by_id = d[key]["demo"].as_object().unwrap_or_else(|| panic!("{key}"));
         for id in ["G1-S1", "G1-S2", "G2-S1"] {
             assert!(by_id.contains_key(id), "{key} {id}");

@@ -6,7 +6,7 @@ use crate::economy::{Usage, Verdict};
 use crate::flow::{GateRecord, PlannedSlice};
 use crate::ledger::OwnerAct;
 use crate::owner::Question;
-use crate::proof::{Fingerprint, ItemResult, ProofVariation, ReceiptLabel};
+use crate::proof::{EvidenceFile, Fingerprint, ItemResult, ProofVariation, ReceiptLabel};
 use crate::report::LaneReport;
 use crate::review::Review;
 use crate::session::SessionInfo;
@@ -580,6 +580,10 @@ pub struct SpecialistDetail {
 pub struct ProofShow {
     /// The slice.
     pub id: String,
+    /// The slice's class (its plan entry's) is a taste class of its specialist in the project's config (`taste =
+    /// true`, specialists §3.1, §6.4): a passed receipt reads `medido` to the owner, not `provisório` (§7.1).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub taste: bool,
     pub receipts: Vec<ProofShowReceipt>,
 }
 
@@ -602,8 +606,27 @@ pub struct ProofShowReceipt {
     pub label: ReceiptLabel,
     /// Each run, in the receipt's order.
     pub items: Vec<ProofShowItem>,
+    /// The goldens the rubrics name at the integration head, of each specialist with a run in the receipt
+    /// (specialists §7.4): the ones the reviewer's copy holds. Empty when no rubric there names one, or a rubric does
+    /// not read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub goldens: Vec<ProofShowGolden>,
     pub variation: ProofVariation,
     pub fingerprint: Fingerprint,
+}
+
+/// A golden of a `proof show` receipt: a rubric item's, at the receipt's integration head.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProofShowGolden {
+    /// The rubric item that names it, `<specialist>.<name>` (an exam item's name when the question is about its runs).
+    pub item: String,
+    /// The rubric item's question.
+    pub question: String,
+    /// The golden, a repository path (`specialists/<id>/proof/golden/g1.png`): `evidence file` takes it as `<FILE>`
+    /// with the `<RUN>` `golden`.
+    pub path: String,
 }
 
 /// One run of a `proof show` receipt.
@@ -629,11 +652,19 @@ pub struct ProofShowItem {
     /// Why it did not pass, in one line, when the engine knows.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// The files its manifest lists, by path, SHA-256 and size: `evidence file` takes a path as `<FILE>`. Empty when
+    /// it kept no evidence, its evidence is no longer there, or its manifest is not the one its step wrote (a later
+    /// receipt of the same commit wrote over it).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<EvidenceFile>,
+    /// Its files were over `[proof] evidence_cap_mb`: the manifest lists them and none was kept.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub over_cap: bool,
 }
 
 /// `evidence file` (`caster.evidence.file/1`, docs/design/specialists.md §7.4, §9.3): one file of a run's evidence,
 /// read by its manifest entry only, from the evidence directory a receipt that counts names, its hash checked
-/// against the manifest's.
+/// against the manifest's; or one golden a rubric names at that receipt's integration head, read from git there.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -642,11 +673,12 @@ pub struct EvidenceFileOutput {
     pub id: String,
     /// The commit the run measured, a full SHA.
     pub subject: String,
-    /// The run's evidence directory's name.
+    /// The run's evidence directory's name, or `golden` for a golden.
     pub run: String,
-    /// The item, `<specialist>.<name>`.
+    /// The item, `<specialist>.<name>`; for a golden, the rubric item that names it.
     pub item: String,
-    /// The file, `/`-separated under the run's directory, as the manifest names it.
+    /// The file, `/`-separated under the run's directory, as the manifest names it; for a golden, its repository
+    /// path.
     pub path: String,
     pub sha256: String,
     pub bytes: u64,

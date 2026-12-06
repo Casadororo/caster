@@ -53,6 +53,11 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
     slice_show: forSlice('slice_show'),
     slice_explain: forSlice('slice_explain'),
     review_show: forSlice('review_show'),
+    proof_show: forSlice('proof_show'),
+    evidence_file: (a: Record<string, unknown>) => {
+      if (a.id !== 'G1-S1') throw { code: 'USAGE', category: 'usage', message: `"${String(a.id)}" is not a known slice`, retryable: false };
+      return answerOf(a.run === 'golden' ? 'evidence_golden' : 'evidence_file');
+    },
     app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.2.0' },
     app_mode: snapshot('app_mode'),
     launcher_list: () => launcherList(),

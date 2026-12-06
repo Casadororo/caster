@@ -441,6 +441,41 @@ export type EngineWord = 'stopped' | 'running' | 'held' | 'waiting' | 'limited';
  */
 export type ErrorCode = 'USAGE' | 'CONTRACT_UNSUPPORTED' | 'CONFIG_MISSING' | 'CONFIG_INVALID' | 'CONFIG_SCOPE' | 'CONFIG_SCHEMA_NEWER' | 'POLICY_DENIED' | 'CAPABILITY_DENIED' | 'SECRET_DETECTED' | 'OWNER_ONLY' | 'OWNER_ANSWER_REQUIRED' | 'PROTECTED_PATH_TOUCHED' | 'CHARTER_SCOPE' | 'FOREIGN_HANDOFF' | 'EXAM_INVALID' | 'RATCHET' | 'REBASELINE_PENDING' | 'GIT_FAILED' | 'DIRTY_TREE' | 'MERGE_CONFLICT' | 'NOT_FAST_FORWARD' | 'PUSH_REMOTE' | 'NOT_PRIVATE' | 'GATE_FAILED' | 'GATE_MISSING' | 'GATE_RUNNING' | 'REGEN_DIRTY' | 'PROOF_MISSING' | 'PROOF_STALE' | 'REVIEW_MISSING' | 'REVIEW_UNDECIDED' | 'REVIEW_INVALID' | 'REVIEW_STALE' | 'NOT_FOUND' | 'BRIEF_LINT' | 'BRIEF_UNCOMMITTED' | 'ACCEPTANCE_FAILED' | 'HOLD_ACTIVE' | 'BUDGET_HOLD' | 'RUN_ACTIVE' | 'REPORT_INVALID' | 'EVIDENCE_TOO_LARGE' | 'PROVIDER_UNAVAILABLE' | 'PROVIDER_AUTH' | 'EXECUTOR_FAILED' | 'IO' | 'TXN_FAILED' | 'TXN_CONFLICT' | 'LOCK_TIMEOUT' | 'INTERNAL' | 'VERSION_SKEW';
 
+/** A position, from 0, in `proof_show`'s receipts, or in a run's files or a receipt's goldens as it lists them. */
+export type EvidenceEntry = number;
+
+/** One evidence file of a [`EvidenceManifest`]. */
+export interface EvidenceFile {
+  path: string;
+  sha256: string;
+  bytes: number;
+}
+
+/**
+ * `evidence file` (`caster.evidence.file/1`, docs/design/specialists.md §7.4, §9.3): one file of a run's evidence,
+ * read by its manifest entry only, from the evidence directory a receipt that counts names, its hash checked
+ * against the manifest's; or one golden a rubric names at that receipt's integration head, read from git there.
+ */
+export interface EvidenceFileOutput {
+  /** The slice. */
+  id: string;
+  /** The commit the run measured, a full SHA. */
+  subject: string;
+  /** The run's evidence directory's name, or `golden` for a golden. */
+  run: string;
+  /** The item, `<specialist>.<name>`; for a golden, the rubric item that names it. */
+  item: string;
+  /**
+   * The file, `/`-separated under the run's directory, as the manifest names it; for a golden, its repository
+   * path.
+   */
+  path: string;
+  sha256: string;
+  bytes: number;
+  /** The file's bytes, in standard base64 with padding. */
+  content_base64: string;
+}
+
 /** One piece of evidence behind a stage. */
 export interface EvidenceItem {
   stage: Stage;
@@ -503,6 +538,27 @@ export interface Finding {
    * a reviewer's finding that carries one, and a reviewer's schema leaves it out.
    */
   source?: string;
+}
+
+/**
+ * The environment a receipt was measured in (§7.3 step 6): the OS build and each `[proof] fingerprint` command's
+ * output. `caster_flow::proof::ProofTrees::fingerprint` records it.
+ */
+export interface Fingerprint {
+  /** The OS name, kernel version and architecture (`caster_io::proc::os_build`). */
+  os: string;
+  /** Each command, in the config's order. */
+  commands: FingerprintLine[];
+}
+
+/**
+ * One `[proof] fingerprint` command and what it gave: its output (stdout and stderr, trimmed, secrets redacted, at
+ * most 1,000 characters), after `exit <n>: ` when it did not exit 0; `timed out`, or `not found on the proof PATH`.
+ */
+export interface FingerprintLine {
+  /** The command as the config writes it. */
+  command: string;
+  output: string;
 }
 
 /** A flag shown next to the stage. */
@@ -578,6 +634,9 @@ export interface Integration {
   behind: number;
   dirty: number;
 }
+
+/** How a run ended (§7.1): only `pass` passes; a timeout, crash, missing result or unarmed item is a failure. */
+export type ItemResult = 'pass' | 'fail' | 'timeout' | 'crash' | 'missing' | 'not_armed';
 
 /** A reviewer's verdict on one rubric item of its review packet (docs/design/specialists.md §7.8). */
 export interface ItemVerdict {
@@ -927,6 +986,100 @@ export interface ProjectsView {
 }
 
 /**
+ * `proof show` (`caster.proof.show/1`, docs/design/specialists.md §9.3): a slice's proof receipts that count, newest
+ * first. A `proof.ran` line counts only when a done proof step record of the slice holds its digest
+ * (`caster_io::receipts::Receipts::index`), so a line lane code appended is not listed.
+ */
+export interface ProofShow {
+  /** The slice. */
+  id: string;
+  /**
+   * The slice's class (its plan entry's) is a taste class of its specialist in the project's config (`taste =
+   * true`, specialists §3.1, §6.4): a passed receipt reads `medido` to the owner, not `provisório` (§7.1).
+   */
+  taste?: boolean;
+  receipts: ProofShowReceipt[];
+}
+
+/** A golden of a `proof show` receipt: a rubric item's, at the receipt's integration head. */
+export interface ProofShowGolden {
+  /** The rubric item that names it, `<specialist>.<name>` (an exam item's name when the question is about its runs). */
+  item: string;
+  /** The rubric item's question. */
+  question: string;
+  /**
+   * The golden, a repository path (`specialists/<id>/proof/golden/g1.png`): `evidence file` takes it as `<FILE>`
+   * with the `<RUN>` `golden`.
+   */
+  path: string;
+}
+
+/** One run of a `proof show` receipt. */
+export interface ProofShowItem {
+  /** The item, `<specialist>.<name>`. */
+  item: string;
+  /** The value each settable placeholder took (`scene`), by key. */
+  args: Record<string, string>;
+  result: ItemResult;
+  /** The value its `result.json` gave, when one was read. */
+  value?: number | null;
+  /**
+   * Its pass condition in words (`palette_de at most 2`), from the exam and any `threshold_from` file at the
+   * receipt's integration head, as the engine judged it; empty when it does not read there.
+   */
+  threshold?: string;
+  /** Its evidence directory's name, which `evidence file` takes as `<RUN>`; empty when it kept none. */
+  run?: string;
+  /** Why it did not pass, in one line, when the engine knows. */
+  note?: string;
+  /**
+   * The files its manifest lists, by path, SHA-256 and size: `evidence file` takes a path as `<FILE>`. Empty when
+   * it kept no evidence, its evidence is no longer there, or its manifest is not the one its step wrote (a later
+   * receipt of the same commit wrote over it).
+   */
+  files?: EvidenceFile[];
+  /** Its files were over `[proof] evidence_cap_mb`: the manifest lists them and none was kept. */
+  over_cap?: boolean;
+}
+
+/**
+ * One receipt of `proof show`: the `proof.ran` line's (`caster.receipt/1`) with each run's threshold and evidence
+ * directory.
+ */
+export interface ProofShowReceipt {
+  /** When the engine recorded it. */
+  ts: string;
+  /** The proof step that ran it. */
+  step: string;
+  /** The lane head measured, a full SHA. */
+  lane_head: string;
+  /** The integration head the items were read at, a full SHA. */
+  integration: string;
+  /** The would-be merge commit the items ran on, a full SHA: `evidence file` takes it as `<SHA>`. */
+  subject: string;
+  label: ReceiptLabel;
+  /** Each run, in the receipt's order. */
+  items: ProofShowItem[];
+  /**
+   * The goldens the rubrics name at the integration head, of each specialist with a run in the receipt
+   * (specialists §7.4): the ones the reviewer's copy holds. Empty when no rubric there names one, or a rubric does
+   * not read.
+   */
+  goldens?: ProofShowGolden[];
+  variation: ProofVariation;
+  fingerprint: Fingerprint;
+}
+
+/**
+ * What the engine drew for a proof step from OS randomness and recorded (§7.3 step 6). No exam field gives a range,
+ * so there is no camera jitter: an item opts in to variation with a `{seed}` placeholder.
+ */
+export interface ProofVariation {
+  /** The seed every run whose `args` take `{seed}` got; absent when none does. */
+  seed?: number | null;
+}
+
+/**
  * A protected request: a `merge.refused` for protected paths with no later `allow_protected` act for the slice
  * covering those paths and no later `merged` event for it.
  */
@@ -1036,6 +1189,9 @@ export interface ReadySets {
   /** Commits owed to the remote. */
   push: number;
 }
+
+/** A receipt's label (§7.1). */
+export type ReceiptLabel = 'passed' | 'failed' | 'claimed';
 
 /** A machine-actionable way to recover from an error. */
 export type Recovery = {

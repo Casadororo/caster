@@ -1,0 +1,14 @@
+---
+source: tests/reads.rs
+expression: "redact(v, scratch)"
+---
+{
+  "id": "G1-S1",
+  "subject": "11111111abababababababababababababababab",
+  "run": "golden",
+  "item": "alpha.check",
+  "path": "specialists/alpha/proof/golden/g1.txt",
+  "sha256": "5cb7d44185298578482a25d79530fe67aef139e3bb5d2a952f2a86ab446354f3",
+  "bytes": 11,
+  "content_base64": "Z29sZGVuIG9uZQo="
+}

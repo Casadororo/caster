@@ -1171,7 +1171,7 @@ Commands: file
 Usage: caster evidence [OPTIONS] <COMMAND>
 
 Commands:
-  file  Read one file of a run's proof evidence, by its manifest entry only
+  file  Read one file of a run's proof evidence by its manifest entry, or a golden of its receipt
   help  Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1192,7 +1192,7 @@ Global options:
 ## `caster evidence file`
 
 ```text
-Read one file of a run's proof evidence, by its manifest entry only
+Read one file of a run's proof evidence by its manifest entry, or a golden of its receipt
 
 Usage: caster evidence file [OPTIONS] <ID> <SHA> <RUN> <FILE>
 
@@ -1200,8 +1200,9 @@ Arguments:
   <ID>    The slice
   <SHA>   The commit the run measured (a receipt's `subject`): 8 to 64 hex digits of it
   <RUN>   The run: its evidence directory's name, as `proof show` gives it (the item, then
-          `@<key>=<value>` per value)
-  <FILE>  The file, exactly as the run's manifest names it (`/`-separated)
+          `@<key>=<value>` per value), or `golden` for a golden of the receipt
+  <FILE>  The file, exactly as the run's manifest names it (`/`-separated); for `golden`, the
+          golden's repository path as `proof show` lists it
 
 Options:
   -h, --help  Print help

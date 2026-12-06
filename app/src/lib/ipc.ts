@@ -88,6 +88,8 @@ export interface Dump {
   slice_show?: Record<string, PerProject>;
   slice_explain?: Record<string, PerProject>;
   review_show?: Record<string, PerProject>;
+  /** The evidence viewer's receipts (SP15.e). */
+  proof_show?: Record<string, PerProject>;
 }
 
 /**
@@ -153,6 +155,8 @@ export function fixtureIpc(dump: Dump, mode?: unknown): TestIpc {
     slice_show: bySlice(dump.slice_show, 'slice_show'),
     slice_explain: bySlice(dump.slice_explain, 'slice_explain'),
     review_show: bySlice(dump.review_show, 'review_show'),
+    proof_show: bySlice(dump.proof_show, 'proof_show'),
+    evidence_file: (a: Record<string, unknown>) => answered(undefined, `evidence_file ${String(a.run)}`),
   });
 }
 

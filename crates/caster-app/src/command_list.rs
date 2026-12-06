@@ -59,4 +59,6 @@ pub const COMMANDS: &[&str] = &[
     "act_cancel",
     "act_go_request",
     "frontend_error",
+    "proof_show",
+    "evidence_file",
 ];

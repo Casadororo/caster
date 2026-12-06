@@ -5,6 +5,7 @@ import type {
   DecisionList,
   NextOutput,
   OwnerState,
+  ProofShow,
   QueueShow,
   QuotaOutput,
   ReviewShow,
@@ -103,6 +104,21 @@ function rowKey(s: StatusSnapshot | null): string {
 export const sliceDetail = cell<SliceDetail>('slice_show', rowKey, (p) => api.sliceShow(p, selected.getState() ?? ''));
 export const sliceExplain = cell<StageExplain>('slice_explain', rowKey, (p) => api.sliceExplain(p, selected.getState() ?? ''));
 export const reviewShow = cell<ReviewShow>('review_show', rowKey, (p) => api.reviewShow(p, selected.getState() ?? ''));
+/** `proof_show`'s answer with the project and the slice it was read for. */
+export interface ProofShown {
+  project: string;
+  id: string;
+  shown: ProofShow;
+}
+/** The evidence viewer's receipts (SP15.e): read again when the slice's row or the integration head moves. */
+export const proofShow = cell<ProofShown>(
+  'proof_show',
+  (s) => `${rowKey(s)}|${s?.card.integration.head ?? ''}`,
+  async (p) => {
+    const id = selected.getState() ?? '';
+    return { project: p, id, shown: await api.proofShow(p, id) };
+  },
+);
 
 const ALL: Cell<unknown>[] = [
   ownerState,
@@ -115,6 +131,7 @@ const ALL: Cell<unknown>[] = [
   sliceDetail,
   sliceExplain,
   reviewShow,
+  proofShow,
 ] as Cell<unknown>[];
 
 export function resetReads(): void {

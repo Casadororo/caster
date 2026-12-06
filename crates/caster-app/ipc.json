@@ -1179,6 +1179,98 @@
         "nothing": true
       },
       "confirm": false
+    },
+    {
+      "name": "proof_show",
+      "about": "A slice's proof receipts, newest first, with each run's evidence files and each receipt's goldens (registry op `proof.show`).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "id",
+          "ts": "id",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "slice_id"
+          }
+        }
+      ],
+      "returns": {
+        "contract": "caster.proof.show/1"
+      },
+      "confirm": false
+    },
+    {
+      "name": "evidence_file",
+      "about": "One evidence file or golden of a receipt, by the receipt's and the file's positions in `proof_show`'s lists; Rust takes the name from `proof show` and reads it through the manifest (registry op `evidence.file`).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "id",
+          "ts": "id",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "slice_id"
+          }
+        },
+        {
+          "name": "receipt",
+          "ts": "receipt",
+          "optional": false,
+          "schema": {
+            "$ref": "#/schemas/EvidenceEntry"
+          }
+        },
+        {
+          "name": "subject",
+          "ts": "subject",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "subject",
+            "maxLength": 64
+          }
+        },
+        {
+          "name": "run",
+          "ts": "run",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "evidence_run",
+            "maxLength": 200
+          }
+        },
+        {
+          "name": "entry",
+          "ts": "entry",
+          "optional": false,
+          "schema": {
+            "$ref": "#/schemas/EvidenceEntry"
+          }
+        }
+      ],
+      "returns": {
+        "contract": "caster.evidence.file/1"
+      },
+      "confirm": false
     }
   ],
   "events": [
@@ -8780,6 +8872,14 @@
           "type": "object"
         }
       }
+    },
+    "EvidenceEntry": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "EvidenceEntry",
+      "description": "A position, from 0, in `proof_show`'s receipts, or in a run's files or a receipt's goldens as it lists them.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
     }
   }
 }

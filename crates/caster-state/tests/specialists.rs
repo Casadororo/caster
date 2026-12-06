@@ -867,3 +867,222 @@ fn evidence_file_refuses_links_and_paths_out_of_the_bundle() {
     let err = evidence_refusal(&w, &a, "alpha.check", "shot.txt");
     assert_eq!(err.code, ErrorCode::NotFound, "{err}");
 }
+
+/// SP15.e (specialists §7.4): what the app's evidence viewer reads. `proof show` lists each run's manifest files,
+/// over-cap runs, and each receipt's goldens (the rubric's at its integration head, with the rubric item and its
+/// question); `evidence file` reads a golden by the run `golden` and its exact repository path, from git at that
+/// head, never from the work tree; a path the rubric does not name, a run's file asked as a golden, and another
+/// spelling are not found. A slice whose class is a taste class reads `taste`.
+#[test]
+fn evidence_file_serves_rubric_goldens_from_the_integration_head() {
+    let w = proof_world();
+    w.repo.write(
+        "specialists/alpha/proof/rubric.toml",
+        "[[item]]\nid = \"alpha.check\"\nquestion = \"Is the outline visible on the dark floor?\"\nseverity = \"must\"\n\
+         golden = \"golden/g1.txt\"\n",
+    );
+    w.repo.write("specialists/alpha/proof/golden/g1.txt", "golden one\n");
+    w.repo
+        .write("specialists/alpha/proof/golden/other.txt", "named by no rubric item\n");
+    w.repo.git(&["add", "--", "specialists"]);
+    w.repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-02: alpha's rubric\n\nCaster-Stage: owner",
+    ]);
+    let a = subject(1);
+    let mut capped = proof_run(
+        "alpha.check",
+        3.0,
+        ItemResult::Fail,
+        &format!("evidence/{PROVED}/{a}/alpha.check@scene=far"),
+    );
+    capped.args.insert("scene".into(), "far".into());
+    let r = proof_receipt(
+        &w,
+        "20260101-0001-proof-G1-S1",
+        &a,
+        ReceiptLabel::Failed,
+        vec![
+            proof_run(
+                "alpha.check",
+                0.5,
+                ItemResult::Pass,
+                &format!("evidence/{PROVED}/{a}/alpha.check"),
+            ),
+            capped,
+        ],
+    );
+    recorded(&w, 1, &r);
+    kept(&run_path(&w, &r, "alpha.check"), &r, &[("shot.txt", b"frame one\n")]);
+    let far = run_path(&w, &r, "alpha.check@scene=far");
+    std::fs::create_dir_all(&far).unwrap();
+    let mut over = r.clone();
+    over.items.remove(0);
+    kept(&far, &over, &[]);
+    let path = far.join("manifest.json");
+    let mut m: EvidenceManifest = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    m.over_cap = true;
+    let mut f = EvidenceFile::default();
+    f.path = "big.bin".into();
+    f.sha256 = "ab".repeat(32);
+    f.bytes = 1 << 30;
+    m.files = vec![f];
+    std::fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
+
+    let (data, text) = run(&w, "proof.show", json!({"id": PROVED}));
+    assert!(data.get("taste").is_none(), "no class, no taste: {data:#}");
+    let receipt = &data["receipts"][0];
+    assert_eq!(
+        receipt["items"][0]["files"],
+        json!([{"path": "shot.txt", "sha256": caster_io::fsx::sha256_hex(b"frame one\n"), "bytes": 10}])
+    );
+    assert_eq!(receipt["items"][1]["over_cap"], true, "{receipt:#}");
+    assert_eq!(receipt["items"][1]["files"][0]["path"], "big.bin");
+    assert_eq!(
+        receipt["goldens"],
+        json!([{"item": "alpha.check", "question": "Is the outline visible on the dark floor?",
+                "path": "specialists/alpha/proof/golden/g1.txt"}])
+    );
+    assert!(text.contains("[run alpha.check, 1 file]"), "{text}");
+    assert!(text.contains("[run alpha.check@scene=far, over the cap]"), "{text}");
+    assert!(
+        text.contains("  golden    alpha.check specialists/alpha/proof/golden/g1.txt\n"),
+        "{text}"
+    );
+
+    // From git at the receipt's integration head: the work tree's copy is not what is read.
+    w.repo
+        .write("specialists/alpha/proof/golden/g1.txt", "changed in the work tree\n");
+    let golden = "specialists/alpha/proof/golden/g1.txt";
+    let (data, text) = run(
+        &w,
+        "evidence.file",
+        json!({"id": PROVED, "sha": &a[..8], "run": "golden", "file": golden}),
+    );
+    assert_eq!(text, "golden one\n");
+    assert_eq!(data["run"], "golden");
+    assert_eq!(data["item"], "alpha.check");
+    assert_eq!(data["path"], golden);
+    assert_eq!(data["subject"], a.as_str());
+    assert_eq!(data["sha256"], caster_io::fsx::sha256_hex(b"golden one\n"));
+    assert_eq!(data["bytes"], 11);
+    for file in [
+        "specialists/alpha/proof/golden/other.txt",
+        "golden/g1.txt",
+        "./specialists/alpha/proof/golden/g1.txt",
+        "specialists/alpha/proof/rubric.toml",
+        "shot.txt",
+    ] {
+        let err = evidence_refusal(&w, &a, "golden", file);
+        assert_eq!(err.code, ErrorCode::NotFound, "{file:?}: {err}");
+    }
+    // A golden is never a run's file.
+    let err = evidence_refusal(&w, &a, "alpha.check", golden);
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
+
+    // A newer receipt of the same commit whose runs no rubric covers lists no golden; the older one's still reads.
+    let newer = proof_receipt(
+        &w,
+        "20260101-0002-proof-G1-S1",
+        &a,
+        ReceiptLabel::Passed,
+        vec![proof_run(
+            "beta.check",
+            0.5,
+            ItemResult::Pass,
+            &format!("evidence/{PROVED}/{a}/beta.check"),
+        )],
+    );
+    recorded(&w, 2, &newer);
+    let (data, _) = run(&w, "proof.show", json!({"id": PROVED}));
+    assert_eq!(data["receipts"][0]["step"], "20260101-0002-proof-G1-S1", "{data:#}");
+    assert!(data["receipts"][0].get("goldens").is_none(), "{data:#}");
+    assert_eq!(data["receipts"][1]["goldens"][0]["path"], golden, "{data:#}");
+    let (data, text) = run(
+        &w,
+        "evidence.file",
+        json!({"id": PROVED, "sha": &a[..8], "run": "golden", "file": golden}),
+    );
+    assert_eq!(text, "golden one\n");
+    assert_eq!(data["item"], "alpha.check");
+
+    // A golden kept in Git LFS: read from the repository's store and hashed against its oid; one not fetched is not
+    // found, and one whose bytes are not its oid's is refused.
+    let image: Vec<u8> = (0u8..=255).collect();
+    let oid = caster_io::fsx::sha256_hex(&image);
+    w.repo.write(
+        "specialists/alpha/proof/rubric.toml",
+        "[[item]]\nid = \"alpha.check\"\nquestion = \"Is the outline visible on the dark floor?\"\nseverity = \"must\"\n\
+         golden = \"golden/g1.txt\"\n\n[[item]]\nid = \"alpha.look\"\nquestion = \"Is it calm?\"\n\
+         severity = \"should\"\ngolden = \"golden/look.png\"\n",
+    );
+    w.repo.write(
+        "specialists/alpha/proof/golden/look.png",
+        &format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
+            image.len()
+        ),
+    );
+    w.repo.git(&[
+        "add",
+        "--",
+        "specialists/alpha/proof/rubric.toml",
+        "specialists/alpha/proof/golden/look.png",
+    ]);
+    w.repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-03: a look golden\n\nCaster-Stage: owner",
+    ]);
+    let b = subject(2);
+    let looked = proof_receipt(
+        &w,
+        "20260101-0003-proof-G1-S1",
+        &b,
+        ReceiptLabel::Passed,
+        vec![proof_run(
+            "alpha.check",
+            0.5,
+            ItemResult::Pass,
+            &format!("evidence/{PROVED}/{b}/alpha.check"),
+        )],
+    );
+    recorded(&w, 3, &looked);
+    let look = "specialists/alpha/proof/golden/look.png";
+    let err = evidence_refusal(&w, &b, "golden", look);
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
+    assert!(err.message.contains("not fetched"), "{err}");
+    let store = w.repo.root().join(".git/lfs/objects").join(&oid[..2]).join(&oid[2..4]);
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join(&oid), &image).unwrap();
+    let (data, _) = run(
+        &w,
+        "evidence.file",
+        json!({"id": PROVED, "sha": &b[..8], "run": "golden", "file": look}),
+    );
+    assert_eq!(data["item"], "alpha.look");
+    assert_eq!(data["sha256"], oid.as_str());
+    assert_eq!(data["bytes"], 256);
+    std::fs::write(store.join(&oid), &image[1..]).unwrap();
+    let err = evidence_refusal(&w, &b, "golden", look);
+    assert_eq!(err.code, ErrorCode::PolicyDenied, "{err}");
+    assert!(err.message.contains("does not hash to its oid"), "{err}");
+
+    // A slice planned in a taste class of its specialist reads `taste`.
+    let team = "[specialists.head]\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\nowns = [\"src/core/**\"]\n\n\
+                [specialists.alpha]\nslices = [\"G*\"]\ncharter = \"G0\"\nowns = [\"src/g/**\"]\n\n\
+                [specialists.alpha.classes]\nlook = { taste = true, paths = [\"src/g/**\"] }\n";
+    let cfg = config(team).replacen("schema = 1", "schema = 2", 1);
+    let repo = caster_testkit::FixtureRepo::new("main").config(&cfg).brief(PROVED);
+    repo.write(
+        "docs/process/plan.toml",
+        &format!("[[slice]]\nid = \"{PROVED}\"\ntitle = \"Fixture slice {PROVED}\"\nclass = \"look\"\n"),
+    );
+    repo.git(&["add", "--", "docs/process/plan.toml"]);
+    let tasted = World::new(repo.commit("Owner 2026-01-01: the plan", &[("Caster-Stage", "owner")]));
+    let (data, _) = run(&tasted, "proof.show", json!({"id": PROVED}));
+    assert_eq!(data["taste"], true, "{data:#}");
+}

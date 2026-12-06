@@ -397,3 +397,219 @@ fn app_second_instance_never_acts() {
     after.retain(|p, _| p != &core.paths.launcher());
     assert_eq!(after, app_data_before, "no app data file write but the recent list");
 }
+
+/// The engine's proof step for G1-S1 on the demo world, as it leaves it for the viewer: a receipt (its done step
+/// record holding the line's digest, and the `proof.ran` line) whose run `alpha.check` measured `subject` and kept
+/// `files` with their manifest, and an owner's rubric at the integration head naming a golden of the item. The
+/// run's directory.
+fn proved(app: &App, subject: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::ledger::{Event, Role, Source};
+    use caster_contracts::proof::{EvidenceFile, EvidenceManifest, ItemResult, Receipt, ReceiptItem, ReceiptLabel};
+    let repo = &app.world.repo;
+    repo.write(
+        "specialists/alpha/proof/rubric.toml",
+        "[[item]]\nid = \"alpha.check\"\nquestion = \"Is the outline visible on the dark floor?\"\nseverity = \"must\"\n\
+         golden = \"golden/g1.txt\"\n",
+    );
+    repo.write("specialists/alpha/proof/golden/g1.txt", "golden one\n");
+    repo.git(&["add", "--", "specialists"]);
+    repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-02: alpha's rubric\n\nCaster-Stage: owner",
+    ]);
+    let ctx = app.core.slot("demo").unwrap().factory().unwrap()().unwrap();
+    let ops = ctx.project().unwrap().ops_dir.clone();
+    let mut it = ReceiptItem::default();
+    it.item = "alpha.check".into();
+    it.value = Some(0.5);
+    it.result = ItemResult::Pass;
+    it.evidence = format!("evidence/G1-S1/{subject}/alpha.check");
+    let mut r = Receipt::default();
+    r.id = "G1-S1".into();
+    r.step = "20260101-0001-proof-G1-S1".into();
+    r.lane_head = repo.lane_head("G1-S1").unwrap().to_string();
+    r.integration = repo.head();
+    r.subject = subject.into();
+    r.label = ReceiptLabel::Passed;
+    r.items = vec![it];
+    let mut pair = StepProof::default();
+    pair.lane_head = r.lane_head.clone();
+    pair.integration = r.integration.clone();
+    pair.receipt = caster_state::proof::receipt_digest(&r);
+    let mut rec = StepRecord::default();
+    rec.step = r.step.clone();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some(r.id.clone());
+    rec.state = StepState::Done;
+    rec.proof = Some(pair);
+    let path = caster_state::engine::step_path(&ops, &rec.step);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
+    caster_io::ledger::Ledger::open(&ops)
+        .unwrap()
+        .append_at(
+            chrono::Utc::now(),
+            Event::ProofRan(r.clone()),
+            Source::cli("test", Role::Orchestrator),
+        )
+        .unwrap();
+    let dir = ops.join("evidence").join("G1-S1").join(subject).join("alpha.check");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut m = EvidenceManifest::default();
+    m.id = r.id.clone();
+    m.step = r.step.clone();
+    m.subject = r.subject.clone();
+    m.item = "alpha.check".into();
+    for (name, data) in files {
+        std::fs::write(dir.join(name), data).unwrap();
+        let mut f = EvidenceFile::default();
+        f.path = (*name).to_string();
+        f.sha256 = caster_io::fsx::sha256_hex(data);
+        f.bytes = data.len() as u64;
+        m.bytes += f.bytes;
+        m.files.push(f);
+    }
+    std::fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    dir
+}
+
+/// SP15.e (specialists §7.4): the evidence viewer reads a receipt's files and goldens only by their positions in
+/// `proof show`'s lists. Rust takes each name from `proof show` and reads it with `evidence file`, which checks it
+/// against the run's manifest (or the receipt's rubrics) once more: a file of the run's directory the manifest does
+/// not list has no position and is never read; a receipt, a run, a commit or a position `proof show` does not list
+/// (or a receipt that did not measure the commit) is refused before any file is read; a listed file changed since the
+/// engine hashed it is refused by the op; one larger than the viewer shows is refused before it is read.
+#[test]
+fn app_evidence_read_goes_through_the_manifest() {
+    let app = App::new();
+    let core = &app.core;
+    let scratch = app.world.scratch();
+    let subject = format!("{}{}", "1".repeat(8), "ab".repeat(16));
+    let dir = proved(
+        &app,
+        &subject,
+        &[("shot.txt", b"frame one\n"), ("tone.bin", &[0, 159, 255])],
+    );
+    std::fs::write(dir.join("stray.txt"), "not in the manifest\n").unwrap();
+
+    let shown = reads::proof_show(core, "demo", "G1-S1").unwrap();
+    snap("proof_show", &shown, scratch);
+    let files = shown["receipts"][0]["items"][0]["files"].as_array().unwrap().clone();
+    let names: Vec<&str> = files.iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert_eq!(names, ["shot.txt", "tone.bin"], "the manifest's files only");
+    // Each listed file by its position, with the manifest's hash.
+    for (n, f) in files.iter().enumerate() {
+        let got = reads::evidence_file(core, "demo", "G1-S1", 0, &subject, "alpha.check", n as u32).unwrap();
+        assert_eq!((&got["path"], &got["sha256"]), (&f["path"], &f["sha256"]));
+    }
+    let first = reads::evidence_file(core, "demo", "G1-S1", 0, &subject, "alpha.check", 0).unwrap();
+    assert_eq!(first["content_base64"], "ZnJhbWUgb25lCg==");
+    snap("evidence_file", &first, scratch);
+    // The golden from git at the receipt's integration head, by its position in the receipt's goldens.
+    let golden = reads::evidence_file(core, "demo", "G1-S1", 0, &subject, "golden", 0).unwrap();
+    assert_eq!(golden["path"], "specialists/alpha/proof/golden/g1.txt");
+    assert_eq!(golden["sha256"], caster_io::fsx::sha256_hex(b"golden one\n"));
+    snap("evidence_golden", &golden, scratch);
+
+    let code = |r: Result<Value, caster_contracts::CasterError>| r.unwrap_err().code;
+    // No position past the lists: the stray file has none.
+    assert_eq!(
+        code(reads::evidence_file(
+            core,
+            "demo",
+            "G1-S1",
+            0,
+            &subject,
+            "alpha.check",
+            2
+        )),
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        code(reads::evidence_file(core, "demo", "G1-S1", 0, &subject, "golden", 1)),
+        ErrorCode::NotFound
+    );
+    // A receipt past the list is refused too.
+    for receipt in [1, u32::MAX] {
+        assert_eq!(
+            code(reads::evidence_file(
+                core,
+                "demo",
+                "G1-S1",
+                receipt,
+                &subject,
+                "alpha.check",
+                0
+            )),
+            ErrorCode::NotFound,
+            "{receipt}"
+        );
+    }
+    // A run or a commit `proof show` does not list, or one of another form: refused before any read.
+    for run in ["alpha.other", "stray.txt", "manifest.json"] {
+        assert_eq!(
+            code(reads::evidence_file(core, "demo", "G1-S1", 0, &subject, run, 0)),
+            ErrorCode::NotFound,
+            "{run}"
+        );
+    }
+    let long = "a".repeat(201);
+    for run in [
+        "../alpha.check",
+        "alpha.check/shot.txt",
+        "",
+        ".hidden",
+        "C:\\x",
+        long.as_str(),
+    ] {
+        assert_eq!(
+            code(reads::evidence_file(core, "demo", "G1-S1", 0, &subject, run, 0)),
+            ErrorCode::Usage,
+            "{run}"
+        );
+    }
+    let other = format!("{}{}", "2".repeat(8), "ab".repeat(16));
+    assert_eq!(
+        code(reads::evidence_file(core, "demo", "G1-S1", 0, &other, "alpha.check", 0)),
+        ErrorCode::NotFound
+    );
+    for sha in [&subject[..8], &subject.to_uppercase(), "zz", ""] {
+        assert_eq!(
+            code(reads::evidence_file(core, "demo", "G1-S1", 0, sha, "alpha.check", 0)),
+            ErrorCode::Usage,
+            "{sha}"
+        );
+    }
+    for (project, id) in [("demo", "G9-S9"), ("demo", "../G1-S1"), ("nope", "G1-S1")] {
+        assert_eq!(
+            code(reads::evidence_file(core, project, id, 0, &subject, "alpha.check", 0)),
+            ErrorCode::Usage,
+            "{project} {id}"
+        );
+    }
+    // A listed file changed since the engine hashed it is the op's refusal.
+    std::fs::write(dir.join("shot.txt"), "frame two\n").unwrap();
+    assert_eq!(
+        code(reads::evidence_file(
+            core,
+            "demo",
+            "G1-S1",
+            0,
+            &subject,
+            "alpha.check",
+            0
+        )),
+        ErrorCode::PolicyDenied
+    );
+    // A manifest entry larger than the viewer shows is refused before it is read.
+    let path = dir.join("manifest.json");
+    let mut m: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    m["files"][1]["bytes"] = json!(reads::EVIDENCE_VIEW_MAX + 1);
+    std::fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
+    let err = reads::evidence_file(core, "demo", "G1-S1", 0, &subject, "alpha.check", 1).unwrap_err();
+    assert_eq!(err.code, ErrorCode::EvidenceTooLarge, "{err}");
+    assert!(err.message.contains("caster evidence file"), "{err}");
+}

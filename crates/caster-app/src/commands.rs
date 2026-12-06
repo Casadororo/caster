@@ -454,3 +454,23 @@ pub async fn frontend_error(
     };
     blocking(move || crate::diagnostics::frontend_error(&core, &report)).await
 }
+
+#[tauri::command]
+pub async fn proof_show(core: State<'_, Shared>, project: String, id: String) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::proof_show(&core, &project, &id)).await
+}
+
+#[tauri::command]
+pub async fn evidence_file(
+    core: State<'_, Shared>,
+    project: String,
+    id: String,
+    receipt: u32,
+    subject: String,
+    run: String,
+    entry: u32,
+) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::evidence_file(&core, &project, &id, receipt, &subject, &run, entry)).await
+}

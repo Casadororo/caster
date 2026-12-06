@@ -18,8 +18,9 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// The registry ops the app may run, all `Effect::Read`: the quota tick's, the read screens' (D2), and the Engine
-/// panel's and the Agents screen's `engine.status` (E4).
+/// The registry ops the app may run, all `Effect::Read`: the quota tick's, the read screens' (D2), the Engine
+/// panel's and the Agents screen's `engine.status` (E4), and the evidence viewer's `proof.show` and `evidence.file`
+/// (SP15.e).
 pub const READ_OPS: &[&str] = &[
     "quota",
     "owner.state",
@@ -32,7 +33,16 @@ pub const READ_OPS: &[&str] = &[
     "queue.show",
     "next",
     "engine.status",
+    "proof.show",
+    "evidence.file",
 ];
+
+/// The largest evidence file or golden the viewer reads (32 MiB): its bytes cross the IPC as base64. A larger one is
+/// listed with its hash, and `caster evidence file` reads it.
+pub const EVIDENCE_VIEW_MAX: u64 = 32 * 1024 * 1024;
+
+/// The longest evidence run name `evidence_file` takes (an evidence directory's name, at most 200 characters).
+pub const RUN_MAX: usize = 200;
 
 /// How many questions `questions` lists.
 const QUESTIONS_LIMIT: u32 = 200;
@@ -132,6 +142,111 @@ pub fn slice_explain(core: &AppCore, project: &str, id: &str) -> Result<Value, C
 pub fn review_show(core: &AppCore, project: &str, id: &str) -> Result<Value, CasterError> {
     let ctx = slice_ctx(core, project, id)?;
     run_read(core, &ctx, "review.show", json!({"id": id}))
+}
+
+/// `proof_show`: a slice's proof receipts that count, newest first, each run with its manifest's files and each
+/// receipt with its rubrics' goldens, `caster.proof.show/1` (the evidence viewer, SP15.e).
+pub fn proof_show(core: &AppCore, project: &str, id: &str) -> Result<Value, CasterError> {
+    let ctx = slice_ctx(core, project, id)?;
+    run_read(core, &ctx, "proof.show", json!({"id": id}))
+}
+
+/// `evidence_file`: one file of a receipt's evidence, `caster.evidence.file/1`, named by position, never by a name
+/// from the webview: `receipt` is an index into the receipts `proof show` lists, which must have measured `subject`,
+/// and `entry` an index into the files it lists for its run `run`, or into its goldens when `run` is `golden`. Rust
+/// reads `proof show` again, takes the path from it and runs `evidence file` with it, which checks it against the
+/// run's manifest (or the rubrics of the commit's receipts) once more, with every path check of its own. A file over
+/// [`EVIDENCE_VIEW_MAX`] is refused (`EVIDENCE_TOO_LARGE`) and stays the CLI's.
+pub fn evidence_file(
+    core: &AppCore,
+    project: &str,
+    id: &str,
+    receipt: u32,
+    subject: &str,
+    run: &str,
+    entry: u32,
+) -> Result<Value, CasterError> {
+    use caster_contracts::state::ProofShow;
+    use caster_state::proof::GOLDEN_RUN;
+    core.require_slot(project)?;
+    let usage = |why: String| CasterError::new(ErrorCode::Usage, why);
+    let clip = |s: &str| s.chars().take(ID_MAX).collect::<String>();
+    let full = matches!(subject.len(), 40 | 64)
+        && subject
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !full {
+        return Err(usage(format!(
+            "{:?} is not a commit a receipt measured: give its full SHA",
+            clip(subject)
+        )));
+    }
+    let plain = !run.is_empty()
+        && run.len() <= RUN_MAX
+        && run.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && run
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b'=' | b'-'));
+    if !plain {
+        return Err(usage(format!("{:?} is not a run of a receipt", clip(run))));
+    }
+    let ctx = slice_ctx(core, project, id)?;
+    let shown: ProofShow = serde_json::from_value(run_read(core, &ctx, "proof.show", json!({"id": id}))?)
+        .map_err(|e| CasterError::new(ErrorCode::Internal, format!("proof show did not read: {e}")))?;
+    let short = &subject[..8];
+    let not_found = |why: String| CasterError::new(ErrorCode::NotFound, why);
+    let at = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
+    let Some(r) = shown.receipts.get(at(receipt)).filter(|r| r.subject == subject) else {
+        return Err(not_found(format!(
+            "receipt {receipt} of {id} did not measure {short}: the receipts changed, read them again"
+        )));
+    };
+    let (file, size) = if run == GOLDEN_RUN {
+        let g = r
+            .goldens
+            .get(at(entry))
+            .ok_or_else(|| not_found(format!("the receipt of {id} at {short} lists no golden {entry}")))?;
+        (g.path.clone(), None)
+    } else {
+        let item = r
+            .items
+            .iter()
+            .find(|i| i.run == run)
+            .ok_or_else(|| not_found(format!("the receipt of {id} at {short} has no run {run}")))?;
+        if item.over_cap {
+            return Err(not_found(format!(
+                "run {run} at {short} was over the evidence cap: only its manifest was kept"
+            )));
+        }
+        let f = item
+            .files
+            .get(at(entry))
+            .ok_or_else(|| not_found(format!("the manifest of run {run} at {short} lists no file {entry}")))?;
+        (f.path.clone(), Some(f.bytes))
+    };
+    let too_large = |bytes: u64| {
+        CasterError::new(
+            ErrorCode::EvidenceTooLarge,
+            format!(
+                "{file} is {bytes} bytes, more than the app shows ({} MiB): `caster evidence file {id} {short} {run} \
+                 <FILE>` reads it",
+                EVIDENCE_VIEW_MAX / (1024 * 1024)
+            ),
+        )
+    };
+    if let Some(bytes) = size.filter(|b| *b > EVIDENCE_VIEW_MAX) {
+        return Err(too_large(bytes));
+    }
+    let out = run_read(
+        core,
+        &ctx,
+        "evidence.file",
+        json!({"id": id, "sha": subject, "run": run, "file": file}),
+    )?;
+    if let Some(bytes) = out["bytes"].as_u64().filter(|b| *b > EVIDENCE_VIEW_MAX) {
+        return Err(too_large(bytes));
+    }
+    Ok(out)
 }
 
 /// `budget`: the verdict, the pace and the calibration, `caster.budget/1`.
@@ -377,6 +492,7 @@ pub fn dump(core: &AppCore) -> Value {
             ),
             ("slice_explain", slice_explain),
             ("review_show", review_show),
+            ("proof_show", proof_show),
         ] {
             let by_id: Map<String, Value> = slices.iter().map(|x| (x.clone(), kept(f(core, id, x)))).collect();
             put(cmd, Value::Object(by_id));

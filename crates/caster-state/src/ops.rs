@@ -450,7 +450,8 @@ impl Op for SpecialistShowOp {
 }
 
 /// `caster proof show` (reads): a slice's proof receipts that count, newest first, each run with its result, value,
-/// threshold and evidence directory (specialists §9.3). No MCP tool, and off the reviewer's allowlist
+/// threshold, evidence directory and the files its manifest lists, and each receipt with the goldens its rubrics name
+/// (specialists §7.4, §9.3). No MCP tool, and off the reviewer's allowlist
 /// (`caster_hooks::REVIEWER_WITHHELD`): a review is blind to receipts and to the ops dir (R-REV-01, R-REV-02).
 pub struct ProofShowOp;
 
@@ -466,13 +467,14 @@ impl Op for ProofShowOp {
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
         let (e, s) = find_slice(ctx, &input.id)?;
-        crate::proof::show(ctx, &e, &s.id.raw).map(Into::into)
+        crate::proof::show(ctx, &e, &s).map(Into::into)
     }
 }
 
 /// `caster evidence file` (reads): one file of a run's evidence, by its manifest entry only (specialists §7.4,
 /// §9.3): a name the manifest does not list, a path that leaves the run's directory, or a link or reparse point on
-/// the way is refused. No MCP tool, and off the reviewer's allowlist, like `proof show`.
+/// the way is refused. With the run `golden`, one golden the receipt's rubrics name, read from git at its integration
+/// head. No MCP tool, and off the reviewer's allowlist, like `proof show`.
 pub struct EvidenceFileOp;
 
 /// `evidence file`'s output: the `caster.evidence.file/1` data and, for the text, the file as text when it is one.
@@ -483,7 +485,8 @@ impl Op for EvidenceFileOp {
     const CLI: &'static [&'static str] = &["evidence", "file"];
     const FAMILY: Family = Family::State;
     const EFFECT: Effect = Effect::Read;
-    const ABOUT: &'static str = "Read one file of a run's proof evidence, by its manifest entry only";
+    const ABOUT: &'static str =
+        "Read one file of a run's proof evidence by its manifest entry, or a golden of its receipt";
     const DATA_CONTRACT: &'static str = "caster.evidence.file/1";
     type Input = EvidenceFileInput;
     type Output = EvidenceFileOut;
@@ -1896,13 +1899,23 @@ impl RenderText for Out<ProofShow> {
                     let _ = write!(line, " ({})", i.threshold);
                 }
                 if !i.run.is_empty() {
-                    let _ = write!(line, " {}", opts.dim(&format!("[run {}]", i.run)));
+                    let kept = match i.files.len() {
+                        _ if i.over_cap => ", over the cap".to_string(),
+                        0 => String::new(),
+                        1 => ", 1 file".to_string(),
+                        n => format!(", {n} files"),
+                    };
+                    let _ = write!(line, " {}", opts.dim(&format!("[run {}{kept}]", i.run)));
                 }
                 if !i.note.is_empty() {
                     let _ = write!(line, ": {}", i.note);
                 }
                 out.push_str(&line);
                 out.push('\n');
+            }
+            for g in &r.goldens {
+                let item = if g.item.is_empty() { "-" } else { g.item.as_str() };
+                let _ = writeln!(out, "  {:<9} {item} {}", "golden", g.path);
             }
         }
     }

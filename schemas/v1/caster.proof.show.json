@@ -9,6 +9,10 @@
       "type": "string",
       "default": ""
     },
+    "taste": {
+      "description": "The slice's class (its plan entry's) is a taste class of its specialist in the project's config (`taste =\ntrue`, specialists §3.1, §6.4): a passed receipt reads `medido` to the owner, not `provisório` (§7.1).",
+      "type": "boolean"
+    },
     "receipts": {
       "type": "array",
       "items": {
@@ -63,6 +67,13 @@
             "$ref": "#/$defs/ProofShowItem"
           },
           "default": []
+        },
+        "goldens": {
+          "description": "The goldens the rubrics name at the integration head, of each specialist with a run in the receipt\n(specialists §7.4): the ones the reviewer's copy holds. Empty when no rubric there names one, or a rubric does\nnot read.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProofShowGolden"
+          }
         },
         "variation": {
           "$ref": "#/$defs/ProofVariation",
@@ -148,6 +159,17 @@
         "note": {
           "description": "Why it did not pass, in one line, when the engine knows.",
           "type": "string"
+        },
+        "files": {
+          "description": "The files its manifest lists, by path, SHA-256 and size: `evidence file` takes a path as `<FILE>`. Empty when\nit kept no evidence, its evidence is no longer there, or its manifest is not the one its step wrote (a later\nreceipt of the same commit wrote over it).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceFile"
+          }
+        },
+        "over_cap": {
+          "description": "Its files were over `[proof] evidence_cap_mb`: the manifest lists them and none was kept.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -189,6 +211,57 @@
           "type": "string",
           "const": "not_armed"
         }
+      ]
+    },
+    "EvidenceFile": {
+      "description": "One evidence file of a [`EvidenceManifest`].",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "default": ""
+        },
+        "sha256": {
+          "type": "string",
+          "default": ""
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "bytes"
+      ]
+    },
+    "ProofShowGolden": {
+      "description": "A golden of a `proof show` receipt: a rubric item's, at the receipt's integration head.",
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "The rubric item that names it, `<specialist>.<name>` (an exam item's name when the question is about its runs).",
+          "type": "string",
+          "default": ""
+        },
+        "question": {
+          "description": "The rubric item's question.",
+          "type": "string",
+          "default": ""
+        },
+        "path": {
+          "description": "The golden, a repository path (`specialists/<id>/proof/golden/g1.png`): `evidence file` takes it as `<FILE>`\nwith the `<RUN>` `golden`.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "item",
+        "question",
+        "path"
       ]
     },
     "ProofVariation": {

@@ -1,0 +1,14 @@
+---
+source: tests/reads.rs
+expression: "redact(v, scratch)"
+---
+{
+  "id": "G1-S1",
+  "subject": "11111111abababababababababababababababab",
+  "run": "alpha.check",
+  "item": "alpha.check",
+  "path": "shot.txt",
+  "sha256": "cf8ef05087b7a6113e6e6a3a9ce969052dd7f3a7ae08ef5a8f23755db78ef59d",
+  "bytes": 10,
+  "content_base64": "ZnJhbWUgb25lCg=="
+}

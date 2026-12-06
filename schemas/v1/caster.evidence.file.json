@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "EvidenceFileOutput",
-  "description": "`evidence file` (`caster.evidence.file/1`, docs/design/specialists.md §7.4, §9.3): one file of a run's evidence,\nread by its manifest entry only, from the evidence directory a receipt that counts names, its hash checked\nagainst the manifest's.",
+  "description": "`evidence file` (`caster.evidence.file/1`, docs/design/specialists.md §7.4, §9.3): one file of a run's evidence,\nread by its manifest entry only, from the evidence directory a receipt that counts names, its hash checked\nagainst the manifest's; or one golden a rubric names at that receipt's integration head, read from git there.",
   "type": "object",
   "properties": {
     "id": {
@@ -15,17 +15,17 @@
       "default": ""
     },
     "run": {
-      "description": "The run's evidence directory's name.",
+      "description": "The run's evidence directory's name, or `golden` for a golden.",
       "type": "string",
       "default": ""
     },
     "item": {
-      "description": "The item, `<specialist>.<name>`.",
+      "description": "The item, `<specialist>.<name>`; for a golden, the rubric item that names it.",
       "type": "string",
       "default": ""
     },
     "path": {
-      "description": "The file, `/`-separated under the run's directory, as the manifest names it.",
+      "description": "The file, `/`-separated under the run's directory, as the manifest names it; for a golden, its repository\npath.",
       "type": "string",
       "default": ""
     },

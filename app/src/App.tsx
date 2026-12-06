@@ -17,6 +17,7 @@ import { Budget } from './screens/Budget';
 import { Decisions } from './screens/Decisions';
 import { Settings } from './screens/Settings';
 import { Diagnostics } from './screens/Diagnostics';
+import { Evidence } from './screens/Evidence';
 import { SetupFlow } from './components/SetupFlow';
 
 export function App() {
@@ -116,7 +117,7 @@ export function App() {
   else if (mode.mode === 'launcher') content = <ErrorBoundary screen="launcher"><Launcher note={mode.note}/></ErrorBoundary>;
   else if (mode.mode === 'setup' && mode.setup) content = <ErrorBoundary screen="setup"><SetupFlow view={mode.setup}/></ErrorBoundary>;
   else {
-    const pages: Record<string, React.ReactNode> = { project: <Overview/>, needs: <NeedsYou/>, agents: <Agents/>, work: <WorkMap/>, budget: <Budget/>, decisions: <Decisions/>, settings: <Settings/>, diagnostics: <Diagnostics/> };
+    const pages: Record<string, React.ReactNode> = { project: <Overview/>, needs: <NeedsYou/>, agents: <Agents/>, work: <WorkMap/>, budget: <Budget/>, decisions: <Decisions/>, settings: <Settings/>, diagnostics: <Diagnostics/>, evidence: <Evidence/> };
     content = <AppFrame><ErrorBoundary key={screen} screen={screen}>{pages[screen] ?? <Overview/>}</ErrorBoundary></AppFrame>;
   }
   return <ErrorBoundary>{content}{devtoolsMessage && <div className="devtools-notice" role="status" data-testid="devtools-status" onClick={() => setDevtoolsMessage(null)}>{devtoolsMessage}</div>}{helpOpen && <Help onClose={() => useAppStore.setState({ helpOpen: false })}/>} {paletteOpen && mode?.mode === 'project' && <CommandPalette onClose={() => useAppStore.setState({ paletteOpen: false })}/>}</ErrorBoundary>;

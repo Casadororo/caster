@@ -124,6 +124,8 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
                 act_cancel(core, project, request),
                 act_go_request(core, project, request),
                 frontend_error(core, screen, name, message, stack, components),
+                proof_show(core, project, id),
+                evidence_file(core, project, id, receipt, subject, run, entry),
             ],
         ))
 }

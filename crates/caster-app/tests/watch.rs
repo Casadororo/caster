@@ -75,7 +75,7 @@ fn app_read_ops_do_not_mark_dirty() {
         let ctx = (core.slot("demo").unwrap().factory().unwrap())().unwrap();
         for op in READ_OPS {
             // The slice reads need an ID; the rest take their defaults.
-            let input = if op.starts_with("slice.") || *op == "review.show" {
+            let input = if op.starts_with("slice.") || *op == "review.show" || *op == "proof.show" {
                 json!({"id": "G1-S1"})
             } else {
                 json!({})
@@ -95,6 +95,9 @@ fn app_read_ops_do_not_mark_dirty() {
         reads::queue_show(&core, "demo", None).unwrap();
         reads::queue_show(&core, "demo", Some("2026-01-02")).unwrap();
         reads::next_actions(&core, "demo").unwrap();
+        // The evidence viewer's (SP15.e): G1-S1 has no receipt, so its file read is NOT_FOUND; it still reads only.
+        reads::proof_show(&core, "demo", "G1-S1").unwrap();
+        let _ = reads::evidence_file(&core, "demo", "G1-S1", 0, &"ab".repeat(20), "golden", 0);
         core.slot("demo").unwrap().round(true).unwrap();
         reads::dump(&core);
     }
