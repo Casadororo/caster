@@ -11,7 +11,7 @@ use crate::site::{
     Site, TAIL_LINES, git_raw, git_text, run_sh, sh_env, sh_program, short, slash, status_word, tail, usage,
     verify_command,
 };
-use caster_contracts::config::LaneKind;
+use caster_contracts::config::{LaneKind, ProjectConfig};
 use caster_contracts::flow::{LaneCleanOutput, LaneCommitOutput, LanePlan, LaneSetupOutput, StepTiming};
 use caster_contracts::ids::SliceId;
 use caster_contracts::input::{
@@ -230,7 +230,7 @@ pub(crate) fn plan_op(ctx: &Ctx, input: LanePlanInput) -> Result<LanePlan, Caste
     }
     // An inline lane is a general-purpose subagent, which the exemption never covers.
     if !input.inline
-        && let Some(line) = charter_writes(&site, &id.raw)
+        && let Some(line) = charter_writes(&site.cfg, &id.raw)
     {
         prompt.push_str(&line);
     }
@@ -255,8 +255,10 @@ pub(crate) fn plan_op(ctx: &Ctx, input: LanePlanInput) -> Result<LanePlan, Caste
 /// The prompt's line for a charter slice (specialists §9.3): the protected globs its engine step may write once the
 /// owner opened the charter, and the shapes the hooks lift R-LANE-04 from, so neither a brief nor a lane reads the
 /// refusal of another shape as a stop. `None` for every other slice ([`caster_core::config::charter_exempt`]).
-fn charter_writes(site: &Site, id: &str) -> Option<String> {
-    let (_, globs) = caster_core::config::charter_exempt(&site.cfg, id)?;
+/// `lane plan` appends it to a build step's prompt, and the engine to a fix step's: the hooks exempt the lane and
+/// the fixer alike.
+pub fn charter_writes(cfg: &ProjectConfig, id: &str) -> Option<String> {
+    let (_, globs) = caster_core::config::charter_exempt(cfg, id)?;
     let may: Vec<String> = globs
         .iter()
         .filter(|g| !g.starts_with('!'))

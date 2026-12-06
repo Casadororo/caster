@@ -4,9 +4,10 @@
 //! without depending on this crate. The signatures are frozen by the bootstrap (build plan §1.2).
 //!
 //! - `brief`: skeletons, lint, show (also from a transcript), and the brief commit on the integration branch.
-//! - `lane`: the launch prompt and contract (`lane plan`), the worktree setup (and its commands for the engine,
-//!   which runs them as a job: [`lane_setup_commands`]), the gated lane commit, the report,
-//!   and the bookkeeping in `lanes.json`.
+//! - `lane`: the launch prompt and contract (`lane plan`; a charter slice's line on its protected writes, which the
+//!   engine's fix step sends too: [`charter_writes`]), the worktree setup (and its commands for the engine, which
+//!   runs them as a job: [`lane_setup_commands`]), the gated lane commit, the report, and the bookkeeping in
+//!   `lanes.json`.
 //! - `gate`: the verify command, resumable across foreground calls of [`STEP_BUDGET`] each, or detached with
 //!   `gate wait`; a pass is recorded in `gate.log` only for a worktree that matches its index. `gate install`
 //!   writes the hooks: the generated `pre-commit` runs the same verify and writes the same `gate.log` line.
@@ -33,7 +34,7 @@ mod workflow;
 pub use brief::{PARSE_RULE, PLACEHOLDER_RULE, SECRET_RULE};
 pub use gate::STEP_BUDGET;
 pub use hooks::LFS_HOOKS;
-pub use lane::{LANES_FILE, SetupCommand, lane_setup_commands};
+pub use lane::{LANES_FILE, SetupCommand, charter_writes, lane_setup_commands};
 pub use ops::*;
 pub use site::verify_command;
 pub use workflow::{FORBIDDEN_STEPS, forbidden_steps};

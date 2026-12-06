@@ -1420,7 +1420,8 @@ fn decide_prompt(id: &str, sha: &str, review: &Value, briefs: &str) -> String {
 
 /// The prompt of a fix step (E3): the integration branch to merge into the lane, why the merge stopped (a conflict),
 /// the FIX items of the slice's review, and the lane report the step ends with, whose `Accepted:` is the slice's
-/// acceptance, not the fixer's own summary.
+/// acceptance, not the fixer's own summary. A charter slice's prompt ends with the line `lane plan` gives its build
+/// step ([`caster_flow::charter_writes`]): the hooks exempt its fixer as they do its lane, in the same shapes.
 fn fix_prompt(ctx: &Ctx, task: &AgentTask, id: &str, sha: &str, review: &Value) -> Result<String, CasterError> {
     let p = ctx.project()?;
     let branch = p.config.git.integration_branch.trim();
@@ -1436,7 +1437,7 @@ fn fix_prompt(ctx: &Ctx, task: &AgentTask, id: &str, sha: &str, review: &Value) 
     } else {
         format!("{}\n\n", quote(note))
     };
-    Ok(format!(
+    let mut prompt = format!(
         "Fix slice {id} in its lane's worktree {cwd}, on the branch {lane}, reviewed at {sha}.\n\n{why}\
          1. Merge the integration branch into the lane: `git merge --no-edit {branch}`. On a conflict, resolve it and \
          conclude with `caster lane commit {id} -m \"merge {branch} into the lane\"`.\n\
@@ -1452,10 +1453,14 @@ fn fix_prompt(ctx: &Ctx, task: &AgentTask, id: &str, sha: &str, review: &Value) 
          Open: none|<what is left, with file:line>\n\
          Gate: passed full|fast <duration>|failed <step>\n\n\
          `Accepted:` is one word, yes, partly or no: whether the slice's acceptance holds at your commit. It does not \
-         list the FIX items: the ones you rejected go under Deviations.",
+         list the FIX items: the ones you rejected go under Deviations.\n",
         cwd = fwd(&task.cwd),
         lane = mech::lane_branch(id),
-    ))
+    );
+    if let Some(line) = caster_flow::charter_writes(&p.config, id) {
+        prompt.push_str(&line);
+    }
+    Ok(prompt)
 }
 
 /// What a step starts with: its prompt, and the commit it pins: for a review the review packet's, for a decide or a

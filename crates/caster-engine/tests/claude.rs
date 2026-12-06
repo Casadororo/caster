@@ -263,6 +263,11 @@ fn ledger(project: &Project, kind: &str) -> Vec<Value> {
 /// `lane commit`, `lane report`. Returns the lane's head.
 fn built_by_hand(project: &Project, id: &str, file: &str) -> String {
     project.briefed(id, &format!("Add {file}"), file);
+    lane_by_hand(project, id, file)
+}
+
+/// [`built_by_hand`] of a slice already planned and briefed.
+fn lane_by_hand(project: &Project, id: &str, file: &str) -> String {
     project.push();
     let ctx = project.ctx();
     let lane = mech::lane_dir(ctx.project().unwrap(), id);
@@ -2927,6 +2932,12 @@ fn review_with_findings(n: u32) -> Value {
 /// decided `decision` when one is given. Returns the reviewed commit.
 fn reviewed_with_findings(project: &Project, id: &str, n: u32, decision: Option<&str>) -> String {
     let sha = built_by_hand(project, id, FILE);
+    review_by_hand(project, id, &sha, n, decision);
+    sha
+}
+
+/// The review of [`reviewed_with_findings`], recorded by hand at the lane's head `sha`.
+fn review_by_hand(project: &Project, id: &str, sha: &str, n: u32, decision: Option<&str>) {
     let mut review = review_with_findings(n);
     review["id"] = json!(id);
     review["sha"] = json!(sha);
@@ -2940,7 +2951,6 @@ fn reviewed_with_findings(project: &Project, id: &str, n: u32, decision: Option<
             json!({"id": id, "n": 1, "decision": d, "reason": "The owner's call."}),
         );
     }
-    sha
 }
 
 /// An owner commit on the main checkout that writes `file`, pushed: the integration branch moves on.
@@ -3538,6 +3548,81 @@ fn a_fix_report_naming_its_items_as_accepted_is_sent_back_then_recorded() {
         )
     );
     assert_eq!(ledger(&project, "merged").len(), 1);
+}
+
+/// Specialists §9.3: the hooks exempt a charter slice's fixer as they do its lane, so its fix step's prompt ends with
+/// the line `lane plan` gives its build step (`caster_flow::charter_writes`): the protected paths it may write and
+/// the shapes that pass, which a fixer would otherwise learn only from a refusal. A plain slice of the same
+/// specialist gets no such line.
+#[test]
+fn a_charter_slices_fix_prompt_names_its_charter_writes() {
+    for (id, charter) in [("DOC0-S1", true), ("DOC1-S1", false)] {
+        let project = Project::new();
+        project.team("");
+        if charter {
+            // Only an owner act makes a charter slice.
+            let goal = "Tighten the canon";
+            let opened = project.op(
+                "charter.open",
+                json!({"specialist": "alpha", "goal": goal, "commit": true}),
+            );
+            assert_eq!(opened["slice"]["id"], id, "{opened:#}");
+            project.brief_slice(id, goal, FILE);
+            let sha = lane_by_hand(&project, id, FILE);
+            review_by_hand(&project, id, &sha, 1, Some("fix"));
+        } else {
+            reviewed_with_findings(&project, id, 1, Some("fix"));
+        }
+        let queue = Queue::new(&project);
+        queue.push(
+            "01-fix",
+            &[init(), said("Fixing."), result(&REPORT_AT_HEAD.replace(S1, id), None)],
+            &[
+                ("FAKE_EXEC_COMMIT", FILE.to_string()),
+                (
+                    "FAKE_EXEC_COMMIT_MESSAGE",
+                    format!("{id}: end the greeting with a period"),
+                ),
+            ],
+        );
+        let mut engine = engine_for(&project, agents(), &queue);
+        let _guard = engine.open().unwrap();
+        tick_until(
+            &mut engine,
+            &project,
+            "the fix step ends",
+            120,
+            ended(&project, StepKind::Fix),
+        );
+        let fix = first(&project, StepKind::Fix).unwrap();
+        assert_eq!(
+            (fix.slice.as_deref(), fix.state),
+            (Some(id), StepState::Done),
+            "{fix:#?}"
+        );
+        let prompt = &prompts(&project, &fix.step)[0];
+        assert!(
+            prompt.contains("Accepted: yes|partly|no\n"),
+            "the fix step's prompt: {prompt}"
+        );
+        let line = caster_flow::charter_writes(&project.ctx().project().unwrap().config, id);
+        assert_eq!(line.is_some(), charter, "{id}: {line:?}");
+        match line {
+            Some(line) => {
+                assert!(
+                    line.starts_with("\nCharter writes: ")
+                        && line.contains("`specialists/alpha/canon/**`, `specialists/alpha/proof/**`")
+                        && line.contains("needs no owner act"),
+                    "{line}"
+                );
+                assert!(
+                    prompt.contains(&format!("go under Deviations.\n{line}")),
+                    "the line, after the report: {prompt}"
+                );
+            }
+            None => assert!(!prompt.contains("Charter writes"), "{id}: {prompt}"),
+        }
+    }
 }
 
 /// Engine §6 (E3): a merge whose stage conflicts is aborted (the engine's own stage only), and the next tick makes
