@@ -423,6 +423,63 @@ pub struct StatusSnapshot {
     /// The slices that wait on a dependency that has not merged, as `next` lists them. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<WaitingSlice>,
+    /// The proofs due that have not started (docs/design/specialists.md §7.3, §8), as `next` ranks them: the night
+    /// job first, then the slices', each with what it waits for. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub proofs: Vec<DueProof>,
+    /// The proof jobs that wait by day for the owner's `machine` act (docs/design/specialists.md §8), as `next`'s
+    /// owner card names them: what the app shows, the specialists by display name. Omitted when none waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineCard>,
+}
+
+/// A proof due that has not started, in `status --full` (docs/design/specialists.md §7.3, §8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct DueProof {
+    /// Its slice; none for the night job.
+    pub slice: Option<String>,
+    /// The lease it waits for, in `next`'s words (`` `@machine/display`, which G1-S2's lane holds ``): another
+    /// slice's lane, fix step or proof job holds a lease its items take. Empty when none.
+    pub lease: String,
+    /// By day it waits for the owner's `machine` act or the night window: its items take `@machine/display` or
+    /// `@machine/quiet`. [`StatusSnapshot::machine`] lists it once the engine queued it. False while `stopped`.
+    pub machine: bool,
+    /// Its slice's specialist starts nothing (retired, held by the owner or paused by the engine, R-SPEC-05): it waits
+    /// for that specialist first, and no `machine` act lets it go meanwhile.
+    pub stopped: bool,
+}
+
+/// The owner card of the proof jobs that wait for the machine by day (docs/design/specialists.md §8): the jobs the
+/// engine queued, which the owner's `machine` act lets go, and how long they take.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MachineCard {
+    /// The jobs, in slice order.
+    pub jobs: Vec<MachineJob>,
+    /// About how many minutes they take together: each run its newest earlier duration, else its timeout.
+    pub minutes: u32,
+    /// A job takes `@machine/display` (the screen); otherwise they take only `@machine/quiet` (the machine idle).
+    pub display: bool,
+    /// The night window as `[proof] night` writes it (`22:00-06:00`), in which they run with no act; omitted when it
+    /// sets none that reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub night: Option<String>,
+}
+
+/// One proof job of a [`MachineCard`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MachineJob {
+    /// The slice whose proof waits.
+    pub slice: String,
+    /// The specialists whose runs take the machine, by ID; empty when no run's lease reads.
+    pub specialists: Vec<String>,
+    /// When the engine queued it: a `machine` act recorded at or after this lets it go.
+    pub since: DateTime<Utc>,
 }
 
 /// An owner gate and whether it is signed off.

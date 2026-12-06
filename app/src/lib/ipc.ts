@@ -151,6 +151,7 @@ export function fixtureIpc(dump: Dump, mode?: unknown): TestIpc {
     act_request: { cancelled: true, recorded: null },
     act_cancel: { cancelled: true, recorded: null },
     act_go_request: { cancelled: true, recorded: null },
+    act_machine: { cancelled: true, recorded: null },
     frontend_error: null,
     slice_show: bySlice(dump.slice_show, 'slice_show'),
     slice_explain: bySlice(dump.slice_explain, 'slice_explain'),

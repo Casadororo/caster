@@ -881,6 +881,106 @@ fn fix_step_touching_a_lease_counts_as_busy() {
     assert_eq!(launches(&w), [S2]);
 }
 
+/// Specialists §8 (SP18.f): `status --full` lists each proof due that has not started with what it waits for, and the
+/// jobs the engine queued for the machine as `next`'s owner card names them, for the app: each job's slice, the
+/// specialists whose runs take the lease and when it was queued, the minutes and the night window. A proof the engine
+/// has not queued yet waits for the machine but is on no card; once the owner's act lets it go, it waits for nothing.
+#[test]
+fn full_status_lists_due_proofs_and_the_machine_card() {
+    use caster_contracts::engine::{EngineState, MachineWait, StepKind, StepState};
+    use caster_contracts::state::{ActionKind, DueProof};
+    let w = built();
+    // A night window two to three hours after the test clock, in local time: by day for the whole test.
+    let local = |m: i64| (w.now() + chrono::Duration::minutes(m)).with_timezone(&chrono::Local);
+    let window = format!("{}-{}", local(120).format("%H:%M"), local(180).format("%H:%M"));
+    let leased = exam("src/**").replacen(
+        "affected_by = [\"src/**\"]\n",
+        "affected_by = [\"src/**\"]\nlease = \"display\"\n",
+        1,
+    );
+    owner_commits_exam(
+        &w,
+        &team_config(&format!("{PROOF_PATHS}\nnight = \"{window}\"")),
+        &leased,
+    );
+    // Computed afresh each time: the snapshot cache's key does not follow `state.json` or the step records.
+    let full = |w: &World| {
+        let _ = std::fs::remove_file(w.ops.join("snapshot.json"));
+        caster_state::snapshot(&w.ctx(), caster_state::Detail::Full).unwrap()
+    };
+    let due = |machine: bool| {
+        let mut d = DueProof::default();
+        d.slice = Some(ID.into());
+        d.machine = machine;
+        d
+    };
+
+    // Due, not queued yet: it waits for the machine, and no card offers an act that would not let it go.
+    let snap = full(&w);
+    assert_eq!(snap.proofs, [due(true)]);
+    assert_eq!(snap.machine, None);
+
+    // Queued by the engine five minutes before the clock: the card lists it.
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    let mut queued = MachineWait::default();
+    queued.slice = ID.into();
+    queued.lane_head = w.repo.lane_head(ID).unwrap().to_string();
+    queued.integration = view.proof.integration.clone();
+    queued.since = Some(w.now() - chrono::Duration::minutes(5));
+    let mut state = EngineState::default();
+    state.machine = vec![queued];
+    let path = caster_state::engine::state_path(&w.ops);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&state).unwrap()).unwrap();
+    let snap = full(&w);
+    assert_eq!(snap.proofs, [due(true)]);
+    let card = snap.machine.clone().expect("the machine card");
+    let jobs: Vec<(&str, Vec<String>, chrono::DateTime<chrono::Utc>)> = card
+        .jobs
+        .iter()
+        .map(|j| (j.slice.as_str(), j.specialists.clone(), j.since))
+        .collect();
+    assert_eq!(
+        jobs,
+        [(ID, vec!["alpha".to_string()], w.now() - chrono::Duration::minutes(5))]
+    );
+    assert_eq!(
+        (card.minutes, card.display, card.night.as_deref()),
+        (30, true, Some(window.as_str()))
+    );
+    // `next`'s owner card reads the same jobs.
+    let actions = caster_state::next(&w.ctx(), 50).unwrap();
+    let ask = actions
+        .iter()
+        .find(|a| a.kind == ActionKind::AskOwner && a.do_.cmd.as_deref() == Some("caster machine"))
+        .expect("the owner card");
+    assert!(
+        ask.why.starts_with("alpha needs the screen for ~30 min."),
+        "{}",
+        ask.why
+    );
+
+    // Under way, it is an engine step: neither due here nor on the card.
+    let mut rec = caster_contracts::engine::StepRecord::default();
+    rec.step = "20260101-0001-proof-G1-S1".into();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some(ID.into());
+    rec.state = StepState::Running;
+    let step = caster_state::engine::step_path(&w.ops, &rec.step);
+    std::fs::create_dir_all(step.parent().unwrap()).unwrap();
+    std::fs::write(&step, serde_json::to_string(&rec).unwrap()).unwrap();
+    let snap = full(&w);
+    assert!(snap.proofs.is_empty(), "{:#?}", snap.proofs);
+    assert_eq!(snap.machine, None);
+    std::fs::remove_file(&step).unwrap();
+
+    // The owner's act lets it go: due, it waits for nothing, and the card is gone.
+    w.owner_act(0, World::act(ActKind::Machine));
+    let snap = full(&w);
+    assert_eq!(snap.proofs, [due(false)]);
+    assert_eq!(snap.machine, None);
+}
+
 #[test]
 fn slice_new_refuses_unknown_machine_token() {
     let w = World::new(repo());

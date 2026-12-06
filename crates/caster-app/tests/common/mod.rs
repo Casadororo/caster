@@ -206,6 +206,11 @@ pub fn acts_world() -> StatusDemo {
         .merge("G1-S1")
         .brief("G1-S2")
         .brief("G2-S1");
+    world_of(repo)
+}
+
+/// `repo` in the golden world's isolated machine: the Claude home and the ops root under its scratch dir, quotas off.
+pub fn world_of(repo: caster_testkit::FixtureRepo) -> StatusDemo {
     let s = repo.scratch().to_path_buf();
     for d in ["home", "appdata", "localdata", "agent", "opsroot", "userconf"] {
         std::fs::create_dir_all(s.join(d)).expect("a world dir");

@@ -495,6 +495,258 @@ fn app_allow_refused_while_proof_job_runs() {
     assert_eq!(t.acts().len(), 1);
 }
 
+/// The machine act's world (specialists §8): `alpha`, shown as `Ana`, owns `src/**`; its exam at the integration
+/// head has one item that takes the display; `G1-S2` and `G1-S3` are built (a lane commit each, with a gate pass), so
+/// their proofs are due and, with no `[proof] night`, wait for the owner's `machine` act all day.
+fn machine_world() -> StatusDemo {
+    let config = "schema = 2\n\n[project]\nid = \"demo\"\nname = \"Demo\"\n\n[gate]\nverify = \"echo verify\"\n\n\
+                  [proof]\ninstrument_paths = [\"tools/proof/**\"]\n\n\
+                  [specialists.head]\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\n\n\
+                  [specialists.alpha]\nname = \"Ana\"\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nowns = [\"src/**\"]\n";
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(config)
+        .plan("G1", &["G1-S1", "G1-S2", "G1-S3"])
+        .brief("G1-S2")
+        .brief("G1-S3")
+        .lane("G1-S2", &[("src/b.txt", "b\n")])
+        .lane("G1-S3", &[("src/c.txt", "c\n")]);
+    repo.write(
+        "specialists/alpha/proof/exam.toml",
+        "[items.\"alpha.check\"]\nkind = \"judge\"\ntier = \"static\"\ninstrument = \"tools/proof/check.sh\"\n\
+         args = \"{out}\"\naffected_by = [\"src/**\"]\nlease = \"display\"\n\n\
+         [items.\"alpha.check\".threshold.score]\nvalue = 1.0\ndirection = \"lower_is_tighter\"\n",
+    );
+    repo.git(&["add", "--", "specialists"]);
+    repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's exam\n\nCaster-Stage: owner",
+    ]);
+    for id in ["G1-S2", "G1-S3"] {
+        let head = repo.lane_head(id).expect("a lane").to_string();
+        let mut r = caster_contracts::flow::GateRecord::default();
+        r.result = caster_contracts::flow::GateResult::Pass;
+        r.tree = repo.git(&["rev-parse", &format!("{head}^{{tree}}")]);
+        r.mode = caster_contracts::flow::GateMode::Full;
+        r.seconds = 1;
+        r.ts = chrono::Utc::now();
+        r.verify_sha8 = caster_io::gatelog::verify_digest("echo verify");
+        caster_io::gatelog::append(&repo.root().join(".git"), &r).unwrap();
+    }
+    world_of(repo)
+}
+
+/// The engine's machine queue (`state.json`'s `machine`), as the engine writes it: each of `slices` queued at its
+/// lane head and the integration head, `ago` minutes before now, or when the queue already had it.
+fn queue_for_machine(world: &StatusDemo, slices: &[(&str, i64)]) {
+    let integration = world.repo.git(&["rev-parse", "main"]);
+    let path = caster_state::engine::state_path(&ops_dir(world));
+    let old = caster_state::engine::read_state(&ops_dir(world))
+        .map(|s| s.machine)
+        .unwrap_or_default();
+    let mut state = caster_contracts::engine::EngineState::default();
+    state.machine = slices
+        .iter()
+        .map(|(id, ago)| {
+            let mut w = caster_contracts::engine::MachineWait::default();
+            w.slice = (*id).into();
+            w.lane_head = world.repo.lane_head(id).expect("a lane").to_string();
+            w.integration = integration.clone();
+            w.since = old
+                .iter()
+                .find(|o| o.slice == *id)
+                .and_then(|o| o.since)
+                .or_else(|| Some(chrono::Utc::now() - chrono::Duration::minutes(*ago)));
+            w
+        })
+        .collect();
+    caster_io::opsfs::write_json(&path, &state).unwrap();
+}
+
+/// The machine card of the project's state computed now, and its jobs as the webview sends them back: each
+/// `<slice>@<since>`, `since` exactly as the snapshot serialised it.
+fn machine_card_now(t: &Acts) -> (Option<caster_contracts::state::MachineCard>, String) {
+    let slot = t.core.slot("demo").expect("the slot");
+    let snap = slot.round(true).expect("a round").snap;
+    let jobs = snap
+        .machine
+        .iter()
+        .flat_map(|c| c.jobs.iter())
+        .map(|j| format!("{}@{}", j.slice, json(&j.since).as_str().unwrap()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (snap.machine, jobs)
+}
+
+/// The owner's confirm while the engine queues another proof job for the machine: `queue` runs as the dialog shows.
+struct QueuedAtTheDialog {
+    queue: Box<dyn Fn() + Send + Sync>,
+    inner: FakeConfirm,
+}
+
+impl caster_app::confirm::Confirm for QueuedAtTheDialog {
+    fn ask(&self, req: &caster_app::confirm::ConfirmRequest) -> Choice {
+        (self.queue)();
+        self.inner.ask(req)
+    }
+
+    fn choose_folder(&self, start: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+        self.inner.choose_folder(start)
+    }
+}
+
+/// Specialists §8 (SP18.f): Release… of the machine card goes through the owner check and the native dialog, which
+/// names the jobs and the specialists by display name, and records the `machine` act with the app's provenance. It is
+/// bound to the jobs the card showed: refused before the dialog when no job waits or when one waits that the card
+/// did not show, and after the confirm, nothing written, when one was queued while the dialog was open. A running
+/// proof job does not refuse it: it approves nothing.
+#[test]
+fn app_machine_act_goes_through_owner_dialog() {
+    let world = machine_world();
+    let core = Arc::new(act_core(&world, &owner_facts()));
+    let confirm = Arc::new(FakeConfirm::new(Choice::Cancel));
+    core.set_confirm(confirm.clone());
+    let deliver = Arc::new(RecordingDeliver::default());
+    core.set_deliver(deliver.clone());
+    let t = Acts {
+        world,
+        core,
+        confirm,
+        deliver,
+    };
+    let at = |ago: i64| {
+        json(&(chrono::Utc::now() - chrono::Duration::minutes(ago)))
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    // Malformed lists are refused before anything else; with nothing queued, no job waits for the act.
+    for bad in ["", "G1-S2", "G1-S2@yesterday", "@2026-01-01T10:00:00Z"] {
+        assert_eq!(code(acts::act_machine(&t.core, "demo", bad)), ErrorCode::Usage, "{bad}");
+    }
+    assert_eq!(
+        code(acts::act_machine(
+            &t.core,
+            "demo",
+            &"x".repeat(acts::MACHINE_JOBS_MAX + 1)
+        )),
+        ErrorCode::Usage
+    );
+    let (card, _) = machine_card_now(&t);
+    assert_eq!(card, None, "the engine queued nothing yet");
+    let e = acts::act_machine(&t.core, "demo", &format!("G1-S2@{}", at(5))).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert!(
+        e.message.contains("no proof job waits for the machine"),
+        "{}",
+        e.message
+    );
+    t.untouched();
+
+    // The engine queued G1-S2's proof: the card shows it, with alpha's run.
+    queue_for_machine(&t.world, &[("G1-S2", 5)]);
+    let (card, jobs) = machine_card_now(&t);
+    let card = card.expect("the machine card");
+    assert_eq!(card.jobs.len(), 1);
+    assert_eq!(
+        (card.jobs[0].slice.as_str(), card.jobs[0].specialists.clone()),
+        ("G1-S2", vec!["alpha".to_string()])
+    );
+    // A card drawn before another job was queued names the jobs it showed: the act is refused, no dialog.
+    queue_for_machine(&t.world, &[("G1-S2", 5), ("G1-S3", 1)]);
+    let e = acts::act_machine(&t.core, "demo", &jobs).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert!(
+        e.message
+            .contains("the engine queued G1-S3 for the machine since the card was drawn"),
+        "{}",
+        e.message
+    );
+    t.untouched();
+
+    // The card as drawn now: the dialog names both jobs and Ana; Cancel writes nothing.
+    let (_, jobs) = machine_card_now(&t);
+    assert!(acts::act_machine(&t.core, "demo", &jobs).unwrap().cancelled);
+    let shown = t.confirm.shown();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].title, "Release the machine · demo");
+    assert_eq!(shown[0].buttons.ok, ("Release".into(), Choice::Act));
+    for says in [
+        "G1-S2: Ana (alpha) (queued at ",
+        "G1-S3: Ana (alpha) (queued at ",
+        "They need the screen for about 60 min.",
+        "`[proof] night` sets no window",
+        "(provenance: app)",
+        "It approves nothing.",
+    ] {
+        assert!(shown[0].message.contains(says), "{says}: {}", shown[0].message);
+    }
+    assert!(t.acts().is_empty(), "Cancel records nothing");
+
+    // A job queued while the dialog is open: refused after the confirm, nothing written. The card and the dialog
+    // showed G1-S2's job alone; G1-S3's is queued as the dialog shows.
+    queue_for_machine(&t.world, &[("G1-S2", 5)]);
+    let (_, one) = machine_card_now(&t);
+    let ops = ops_dir(&t.world);
+    let state_path = caster_state::engine::state_path(&ops);
+    let mut both = caster_state::engine::read_state(&ops).expect("the queue");
+    let mut later = both.machine[0].clone();
+    later.slice = "G1-S3".into();
+    later.lane_head = t.world.repo.lane_head("G1-S3").unwrap().to_string();
+    later.since = Some(chrono::Utc::now());
+    both.machine.push(later);
+    t.core.set_confirm(Arc::new(QueuedAtTheDialog {
+        queue: Box::new(move || caster_io::opsfs::write_json(&state_path, &both).unwrap()),
+        inner: FakeConfirm::new(Choice::Act),
+    }));
+    let e = acts::act_machine(&t.core, "demo", &one).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert!(
+        e.message
+            .contains("the engine queued G1-S3 for the machine while the dialog was open"),
+        "{}",
+        e.message
+    );
+    assert!(t.acts().is_empty(), "nothing recorded");
+
+    // A `state.json` that does not read when the act is about to record never passes for an empty queue: refused,
+    // nothing written.
+    queue_for_machine(&t.world, &[("G1-S2", 5)]);
+    let (_, one) = machine_card_now(&t);
+    let path = caster_state::engine::state_path(&ops);
+    let kept = std::fs::read(&path).unwrap();
+    let broken = path.clone();
+    t.core.set_confirm(Arc::new(QueuedAtTheDialog {
+        queue: Box::new(move || std::fs::write(&broken, b"{ not json").unwrap()),
+        inner: FakeConfirm::new(Choice::Act),
+    }));
+    assert!(acts::act_machine(&t.core, "demo", &one).is_err());
+    assert!(t.acts().is_empty(), "nothing recorded");
+    std::fs::write(&path, kept).unwrap();
+
+    // A proof job under way (G1-S3's) does not refuse it: the act records with the app's provenance, and lets go
+    // G1-S2's job, the one the card shows; the card is gone.
+    run_proof_job(&ops, 0);
+    t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Act)));
+    let (card, jobs) = machine_card_now(&t);
+    let slices: Vec<String> = card
+        .iter()
+        .flat_map(|c| c.jobs.iter())
+        .map(|j| j.slice.clone())
+        .collect();
+    assert_eq!(slices, ["G1-S2"], "G1-S3's proof is under way");
+    let out = acts::act_machine(&t.core, "demo", &jobs).unwrap();
+    assert_eq!(out.recorded.expect("recorded").act.act, ActKind::Machine);
+    let lines = t.acts();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(app_act(&lines[0]).act, ActKind::Machine);
+    let (card, _) = machine_card_now(&t);
+    assert_eq!(card, None, "the act let G1-S2's job go");
+    assert!(t.deliver.copies().is_empty(), "nothing copied");
+}
+
 #[test]
 fn act_request_dialog_shows_text_and_records_app_provenance() {
     let t = Acts::new(Choice::Cancel);
@@ -725,7 +977,7 @@ fn act_ops_list_matches_owner_ops() {
             e.effect
         );
     }
-    for op in ["request", "cancel"] {
+    for op in ["request", "cancel", "machine"] {
         assert!(acts::ACT_OPS.contains(&op), "{op}");
     }
 }
@@ -780,6 +1032,7 @@ fn all_refused(t: &Acts) {
         acts::act_request(&t.core, "demo", "head", "x").map(drop),
         acts::act_cancel(&t.core, "demo", "R1").map(drop),
         acts::act_go_request(&t.core, "demo", "R1").map(drop),
+        acts::act_machine(&t.core, "demo", "G1-S2@2026-01-01T10:00:00Z").map(drop),
     ];
     for r in refused {
         let e = r.expect_err("refused");

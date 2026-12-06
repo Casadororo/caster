@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useStore } from 'zustand';
-import type { EngineStatus, EngineStepItem, EngineSummary, OwnerLanguage, StepRecord } from '../lib/gen/contracts';
+import type { DueProof, EngineStatus, EngineStepItem, EngineSummary, OwnerLanguage, StepRecord } from '../lib/gen/contracts';
 import * as api from '../lib/gen/ipc';
 import * as acts from '../lib/acts';
-import { ENGINE_POLL_MS, KIND_TEXT, type EngineWords, actsOff, engineWords, lastLine, roleText, specialistLine, startEngine, stepElapsed, stopEngine, usd, useEngineStatus, useOwnerLanguage } from '../lib/engine';
+import { ENGINE_POLL_MS, KIND_TEXT, type EngineWords, actsOff, engineWords, lastLine, proofWait, roleText, specialistLine, startEngine, stepElapsed, stopEngine, usd, useEngineStatus, useOwnerLanguage } from '../lib/engine';
 import { minutes } from '../lib/format';
 import { useAppStore } from '../lib/stores/app';
 import { Badge } from './ds/Badge';
@@ -80,10 +80,14 @@ function useLastLines(project: string, key: string): Record<string, string> {
   return lines;
 }
 
+/** No proof due: one empty list, so the store's selector returns the same value between renders. */
+const NO_PROOFS: DueProof[] = [];
+
 /**
  * The Engine panel of Overview (docs/design/engine.md §9, brief E4): the engine's state with its reason (limited
- * until HH:MM from `limited_until`), Start…, Stop… or Resume engine…, and the running steps with their kind, slice,
- * role, model, elapsed time, cost so far and last stream line.
+ * until HH:MM from `limited_until`), Start…, Stop… or Resume engine…, the running steps with their kind, slice,
+ * role, model, elapsed time, cost so far and last stream line, and the proofs due that have not started with what
+ * each waits for (specialists §7.3, §8).
  */
 export function EnginePanel({ summary }: { summary: EngineSummary | null | undefined }) {
   const project = useAppStore((s) => s.view?.focused ?? '');
@@ -92,6 +96,8 @@ export function EnginePanel({ summary }: { summary: EngineSummary | null | undef
   const lang = useOwnerLanguage();
   const running = rows(status, summary, lang);
   const lines = useLastLines(project, running.filter((r) => r.role !== '').map((r) => r.step).join(','));
+  const proofs = useAppStore((s) => s.status?.proofs ?? NO_PROOFS);
+  const machine = useAppStore((s) => s.status?.machine ?? null);
   const tone = words.word === 'running' ? 'ok' : words.word === 'stopped' ? (words.interrupted ? 'bad' : 'mute') : 'warn';
   return <section data-testid="engine-panel" aria-label="Engine">
     <div className="sh"><h2>Engine</h2><Badge tone={tone}><span data-testid="engine-state">{words.label}</span></Badge><span className="n">{running.length} running</span><div className="r"><EngineActs words={words}/></div></div>
@@ -100,5 +106,8 @@ export function EnginePanel({ summary }: { summary: EngineSummary | null | undef
       <div className="eng-top"><span className="pulse"/><b>{KIND_TEXT[r.kind] ?? r.kind}</b>{r.slice && <Chip id={r.slice}/>}{r.role && <span className="t3" data-testid="engine-step-who">{r.line || r.role}</span>}{r.model && <span className="mono t3">{r.model}</span>}<span className="sp"/>{r.age !== null && <span className="age"><Icon name="clock" size={12}/>{minutes(r.age)}</span>}{r.cost && <span className="num">{r.cost}</span>}</div>
       <div className="eng-line" data-testid="engine-step-line">{lines[r.step] || (r.role ? 'No stream line yet.' : 'A mechanical step.')}</div>
     </div>) : <EmptyState title={words.live ? 'No step running' : 'The engine is not running'}>{words.live ? 'The engine waits for its next action.' : 'Nothing new runs until it starts.'}</EmptyState>}</List>
+    {proofs.length > 0 && <List>{proofs.map((p) => <div className="eng-row" data-testid="engine-proof" key={p.slice ?? 'night'}>
+      <div className="eng-top"><span className="pulse off"/><b>{p.slice ? KIND_TEXT.proof : 'Night proof'}</b>{p.slice && <Chip id={p.slice}/>}<span className="t3" data-testid="engine-proof-why">{proofWait(p, machine)}</span></div>
+    </div>)}</List>}
   </section>;
 }

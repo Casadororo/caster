@@ -279,6 +279,11 @@ export function actGoRequest(project: string, request: string): Promise<ActOutco
   return ipc().invoke<ActOutcomeOwnerAct>('act_go_request', { project, request });
 }
 
+/** Release the machine: the proof jobs the card showed run now instead of in the night window, after the native confirm (registry op `machine`, provenance app); refused when a job waits that the card or the dialog did not show. */
+export function actMachine(project: string, jobs: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_machine', { project, jobs });
+}
+
 /** A screen's crash, caught by its error boundary: capped, redacted and written to app.log. */
 export function frontendError(screen: string, name: string, message: string, stack: string, components: string): Promise<void> {
   return ipc().invoke<void>('frontend_error', { screen, name, message, stack, components });

@@ -142,6 +142,10 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
     let leases = next::leases(&inputs);
     inputs.leases = &leases;
     let actions = next::rank(&inputs);
+    // The proofs due that have not started, and the jobs that wait for the owner's `machine` act (specialists §8):
+    // what the app shows beside the engine's steps and on Needs you.
+    let proofs = next::due_proofs(&inputs);
+    let machine = next::machine(&inputs);
     let released_at = e
         .ledger
         .iter()
@@ -183,6 +187,8 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
             w
         })
         .collect();
+    snap.proofs = proofs;
+    snap.machine = machine;
     let to_fix = slices
         .iter()
         .filter(|s| s.facts.fix_items > 0 && s.facts.fixed_sha.is_none())

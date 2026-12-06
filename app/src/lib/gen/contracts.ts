@@ -351,6 +351,27 @@ export interface DiffLine {
   text: string;
 }
 
+/** A proof due that has not started, in `status --full` (docs/design/specialists.md §7.3, §8). */
+export interface DueProof {
+  /** Its slice; none for the night job. */
+  slice: string | null;
+  /**
+   * The lease it waits for, in `next`'s words (`` `@machine/display`, which G1-S2's lane holds ``): another
+   * slice's lane, fix step or proof job holds a lease its items take. Empty when none.
+   */
+  lease: string;
+  /**
+   * By day it waits for the owner's `machine` act or the night window: its items take `@machine/display` or
+   * `@machine/quiet`. [`StatusSnapshot::machine`] lists it once the engine queued it. False while `stopped`.
+   */
+  machine: boolean;
+  /**
+   * Its slice's specialist starts nothing (retired, held by the owner or paused by the engine, R-SPEC-05): it waits
+   * for that specialist first, and no `machine` act lets it go meanwhile.
+   */
+  stopped: boolean;
+}
+
 /**
  * The contract nonce check of a specialist's step (specialists §9.2). The engine asks a specialist's first step
  * after the Claude Code version changed (or whenever the version is unknown) to make its contract's nonce the
@@ -718,6 +739,34 @@ export interface LensScore {
 }
 
 export type LineKind = 'add' | 'del' | 'ctx' | 'hunk' | 'meta';
+
+/**
+ * The owner card of the proof jobs that wait for the machine by day (docs/design/specialists.md §8): the jobs the
+ * engine queued, which the owner's `machine` act lets go, and how long they take.
+ */
+export interface MachineCard {
+  /** The jobs, in slice order. */
+  jobs: MachineJob[];
+  /** About how many minutes they take together: each run its newest earlier duration, else its timeout. */
+  minutes: number;
+  /** A job takes `@machine/display` (the screen); otherwise they take only `@machine/quiet` (the machine idle). */
+  display: boolean;
+  /**
+   * The night window as `[proof] night` writes it (`22:00-06:00`), in which they run with no act; omitted when it
+   * sets none that reads.
+   */
+  night?: string | null;
+}
+
+/** One proof job of a [`MachineCard`]. */
+export interface MachineJob {
+  /** The slice whose proof waits. */
+  slice: string;
+  /** The specialists whose runs take the machine, by ID; empty when no run's lease reads. */
+  specialists: string[];
+  /** When the engine queued it: a `machine` act recorded at or after this lets it go. */
+  since: string;
+}
 
 /** What the window shows (§11): the launcher, a setup flow, or one open project. */
 export type ModeWord = 'launcher' | 'setup' | 'project';
@@ -1485,6 +1534,16 @@ export interface StatusSnapshot {
   errors: string[];
   /** The slices that wait on a dependency that has not merged, as `next` lists them. Omitted when empty. */
   waiting?: WaitingSlice[];
+  /**
+   * The proofs due that have not started (docs/design/specialists.md §7.3, §8), as `next` ranks them: the night
+   * job first, then the slices', each with what it waits for. Omitted when empty.
+   */
+  proofs?: DueProof[];
+  /**
+   * The proof jobs that wait by day for the owner's `machine` act (docs/design/specialists.md §8), as `next`'s
+   * owner card names them: what the app shows, the specialists by display name. Omitted when none waits.
+   */
+  machine?: MachineCard | null;
 }
 
 /** The agent of an agent step. */

@@ -281,6 +281,90 @@ describe('specialist names', () => {
   });
 });
 
+/** The engine's snapshot with `sp-a`'s proof of G1-S2 queued for the machine, and G1-S3's waiting for a lease. */
+function machineStatus(): StatusSnapshot {
+  const s = snapshot<StatusSnapshot>('project_status', 'engine');
+  return {
+    ...s,
+    proofs: [
+      { slice: 'G1-S2', lease: '', machine: true, stopped: false },
+      { slice: 'G1-S3', lease: "`@machine/display`, which G1-S2's lane holds", machine: false, stopped: false },
+    ],
+    machine: { jobs: [{ slice: 'G1-S2', specialists: ['sp-a'], since: '2026-11-21T09:40:00.123456Z' }], minutes: 12, display: true, night: '22:00-06:00' },
+  };
+}
+
+describe('the machine', () => {
+  it('needs_you_machine_card_shows_minutes_and_display_name', async () => {
+    await mount({ project_status: machineStatus(), engine_status: () => withSpecialist(), app_info: { ...inLanguage('pt-BR'), caster_cli: '0.2.0' } });
+    useAppStore.setState({ screen: 'needs' });
+    await settle();
+    expect(dom.getByTestId('machine-headline').textContent).toBe('Ana precisa da tela por ~12 min. Liberar agora?');
+    expect(dom.getByTestId('machine-otherwise').textContent).toBe('Senão espera a janela da noite, 22:00-06:00.');
+    expect(dom.getByTestId('machine-only').textContent).toContain('Liberar solta só estes jobs');
+    expect(dom.getByTestId('act-machine').textContent).toBe('Liberar…');
+    // In English; and a specialist the engine does not name shows by its ID.
+    cleanup(); reset(); resetEngine();
+    await mount({ project_status: machineStatus(), engine_status: () => withSpecialist(), app_info: inLanguage('en') });
+    useAppStore.setState({ screen: 'needs' });
+    await settle();
+    expect(dom.getByTestId('machine-headline').textContent).toBe('Ana needs the screen for ~12 min. Release it now?');
+    cleanup(); reset(); resetEngine();
+    await mount({ project_status: machineStatus() });
+    useAppStore.setState({ screen: 'needs' });
+    await settle();
+    expect(dom.getByTestId('machine-headline').textContent).toBe('sp-a needs the screen for ~12 min. Release it now?');
+  });
+
+  it('release sends the jobs the card showed, through the owner dialog act', async () => {
+    await mount({ project_status: machineStatus(), engine_status: () => withSpecialist() });
+    useAppStore.setState({ screen: 'needs' });
+    await settle();
+    expect(dom.getByTestId('act-machine').textContent).toBe('Release…');
+    fireEvent.click(dom.getByTestId('act-machine'));
+    await settle();
+    expect(ipc.calls.filter((c) => c.cmd === 'act_machine').map((c) => c.args)).toEqual([{ project: 'demo', jobs: 'G1-S2@2026-11-21T09:40:00.123456Z' }]);
+    expect(acts.actResult.getState()?.text).toBe('Release the machine: cancelled, nothing was written.');
+    // With owner acts off, no button: the card says why.
+    cleanup(); reset(); resetEngine();
+    await mount({ project_status: machineStatus(), app_info: offInfo() });
+    useAppStore.setState({ screen: 'needs' });
+    await settle();
+    expect(dom.queryByTestId('act-machine')).toBeNull();
+    expect(dom.getByTestId('machine-off')).toBeTruthy();
+  });
+
+  it('agents and the engine panel show each proof due with what it waits for', async () => {
+    await mount({ project_status: machineStatus() });
+    expect(dom.getAllByTestId('engine-proof-why').map((w) => w.textContent)).toEqual([
+      'waits for the machine: Release… on Needs you or the night window 22:00-06:00',
+      "waits for @machine/display, which G1-S2's lane holds",
+    ]);
+    useAppStore.setState({ screen: 'agents' });
+    await settle();
+    expect(dom.getAllByTestId('agents-proof-why').map((w) => w.textContent)).toEqual([
+      'waits for the machine: Release… on Needs you or the night window 22:00-06:00',
+      "waits for @machine/display, which G1-S2's lane holds",
+    ]);
+    // Not queued yet, or waiting for nothing.
+    cleanup(); reset(); resetEngine();
+    const s = machineStatus();
+    await mount({ project_status: { ...s, machine: null, proofs: [
+      { slice: 'G1-S2', lease: '', machine: true, stopped: false },
+      { slice: 'G1-S3', lease: '', machine: false, stopped: true },
+      { slice: null, lease: '', machine: false, stopped: false },
+    ] } });
+    useAppStore.setState({ screen: 'agents' });
+    await settle();
+    expect(dom.getAllByTestId('agents-proof-why').map((w) => w.textContent)).toEqual([
+      'waits for the machine: the engine queues it at its next tick',
+      'waits for its specialist, which starts nothing now',
+      'due: the engine starts it when it can',
+    ]);
+    expect(dom.getAllByTestId('agents-proof')[2]?.getAttribute('aria-label')).toBe('Proof of the night');
+  });
+});
+
 describe('a project switch', () => {
   it('drops the last project engine: no screen shows its steps and no step_feed asks for them', async () => {
     const view = snapshot<ProjectsView>('projects_list');

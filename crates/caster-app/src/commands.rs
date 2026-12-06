@@ -436,6 +436,16 @@ pub async fn act_go_request(
 }
 
 #[tauri::command]
+pub async fn act_machine(
+    core: State<'_, Shared>,
+    project: String,
+    jobs: String,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_machine(&core, &project, &jobs)).await
+}
+
+#[tauri::command]
 pub async fn frontend_error(
     core: State<'_, Shared>,
     screen: String,

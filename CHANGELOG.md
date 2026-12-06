@@ -6,6 +6,13 @@ All notable changes to caster are recorded here. The format follows [Keep a Chan
 
 ### Added
 
+- **Release the machine from the app, and the proofs that wait (SP18.f).** Needs you shows the card of the proof
+  jobs that wait for the machine by day, in your language and with each specialist's display name ("<nome> precisa
+  da tela por ~30 min. Liberar agora?"), and the night window. Release… records the `machine` act through the native
+  dialog, which lists the jobs; it lets go only the jobs the card showed: when the engine queued another one since
+  the card was drawn, or while the dialog was open, it writes nothing and asks you to look again. Agents and the
+  Engine panel list each proof due that has not started, with what it waits for (a lease another slice holds, the
+  machine and the night window, or a specialist that starts nothing). `caster status --full` carries the same as `proofs` and `machine`.
 - **`caster machine`, "libera a máquina" (SP18.e).** A proof job whose items take `@machine/display` (or
   `@machine/quiet`) no longer starts by day on its own: it runs inside `[proof] night`, or at once when you let it
   with `caster machine` in a terminal, or by typing `machine` (in pt-BR also `libera a máquina`) alone in your

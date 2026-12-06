@@ -1,7 +1,8 @@
 //! The owner act impls behind the commands of docs/design/app.md §3.4 (D5a's rows): hold, go, sign off, answer,
 //! allow protected paths, and the queue note; the engine's acts of docs/design/engine.md §9 (E4): Start and
-//! Resume engine, Stop, and Send answers; and the request box's three (docs/design/specialists.md §5.1, §9.5): ask a
-//! specialist by name, cancel a request (open, or with its quote held), and the go of a held quote.
+//! Resume engine, Stop, and Send answers; the request box's three (docs/design/specialists.md §5.1, §9.5): ask a
+//! specialist by name, cancel a request (open, or with its quote held), and the go of a held quote; and Release the
+//! machine on Needs you (docs/design/specialists.md §8), bound to the jobs its card showed.
 //!
 //! Every act runs the same steps, in this order:
 //!
@@ -20,6 +21,11 @@
 //! with `RUN_ACTIVE` and the wait in the owner's words: before its dialog, after the owner check, and again by the op
 //! right before it records, so a job that starts while the dialog is open still refuses it.
 //!
+//! The machine act releases work and approves nothing, so a running proof job does not refuse it. It lets go every
+//! job the engine queued by the time it is recorded, so the app binds it to the jobs its card showed: before the dialog
+//! and again after the confirm, it computes the project's state afresh and refuses, writing nothing, when a job waits
+//! that the card (then the dialog) did not show.
+//!
 //! An act only records: the app tells no session. The record is the authority, and whoever needs it reads it: the
 //! engine resumes a step that waits on an answered question (docs/design/engine.md §7), the orchestrator reads
 //! `owner state`.
@@ -32,11 +38,14 @@ use crate::worker::Job;
 use caster_contracts::engine::{EngineStartOutput, EngineStatus, EngineStopOutput, StepKind, StepState};
 use caster_contracts::ledger::{ActKind, AppProvenance, Provenance};
 use caster_contracts::owner::{AskAnswer, AskRelease, OwnerActOutput, QueueNote};
-use caster_contracts::state::{OwnerRequest, OwnerState, RequestQuote};
+use caster_contracts::state::{MachineCard, OwnerRequest, OwnerState, RequestQuote};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_op::{Ctx, Effect};
+use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -58,6 +67,8 @@ pub const REQUEST_ID_MAX: usize = 11;
 pub const SHA_MAX: usize = 64;
 /// The longest gate name or slice ID.
 const NAME_MAX: usize = 64;
+/// The longest list of proof jobs a machine card names, `<slice>@<since>` each, separated by spaces: some thirty jobs.
+pub const MACHINE_JOBS_MAX: usize = 4000;
 /// How much of a free text the dialog shows before it says how much more there is (§2.8).
 const SHOWN_MAX: usize = 1500;
 
@@ -76,6 +87,7 @@ pub const ACT_OPS: &[&str] = &[
     "ask.release",
     "request",
     "cancel",
+    "machine",
 ];
 
 /// How many steps the engine acts read to word their dialogs.
@@ -256,6 +268,16 @@ fn run<T: DeserializeOwned>(
     project: &str,
     plan: impl FnOnce(&Slot, &Ctx) -> Result<Plan, CasterError>,
 ) -> Result<ActOutcome<T>, CasterError> {
+    run_checked(core, project, plan, |_, _| Ok(()))
+}
+
+/// [`run`], with `recheck` run after the owner confirmed and before the op: a refusal there writes nothing.
+fn run_checked<T: DeserializeOwned>(
+    core: &AppCore,
+    project: &str,
+    plan: impl FnOnce(&Slot, &Ctx) -> Result<Plan, CasterError>,
+    recheck: impl FnOnce(&Slot, &Ctx) -> Result<(), CasterError>,
+) -> Result<ActOutcome<T>, CasterError> {
     let (slot, ctx) = act_ctx(core, project)?;
     owner_gate(core, &ctx)?;
     let plan = plan(&slot, &ctx)?;
@@ -279,6 +301,7 @@ fn run<T: DeserializeOwned>(
         return Ok(ActOutcome::cancelled());
     }
 
+    recheck(&slot, &ctx)?;
     let data = run_act(core, &ctx, plan.op, plan.input)?;
     core.enqueue(Job::Round {
         project: slot.id.clone(),
@@ -840,6 +863,190 @@ pub fn act_go_request(core: &AppCore, project: &str, request: &str) -> Result<Ac
             texts: vec![id.clone()],
         })
     })
+}
+
+/// A proof job of a machine card: its slice and when the engine queued it.
+type MachineKey = (String, DateTime<Utc>);
+
+/// The jobs a machine card showed, as the webview sends them back: `<slice>@<since>` each (`since` as the snapshot
+/// gave it, RFC 3339), separated by spaces. `USAGE` for anything else, or for none. They are only compared with the
+/// jobs read again, never forwarded.
+fn machine_seen(seen: &str) -> Result<BTreeSet<MachineKey>, CasterError> {
+    let seen = capped(seen, MACHINE_JOBS_MAX, "list of proof jobs")?;
+    let bad = || {
+        CasterError::new(
+            ErrorCode::Usage,
+            "the machine card's jobs look like `G1-S2@2026-01-01T10:00:00Z`, separated by spaces",
+        )
+    };
+    let mut out = BTreeSet::new();
+    for job in seen.split_whitespace() {
+        let (slice, since) = job.split_once('@').ok_or_else(bad)?;
+        if slice.is_empty() || slice.chars().count() > NAME_MAX {
+            return Err(bad());
+        }
+        let since = DateTime::parse_from_rfc3339(since).map_err(|_| bad())?;
+        out.insert((slice.to_string(), since.with_timezone(&Utc)));
+    }
+    if out.is_empty() {
+        return Err(bad());
+    }
+    Ok(out)
+}
+
+/// The jobs of a machine card.
+fn machine_keys(card: &MachineCard) -> BTreeSet<MachineKey> {
+    card.jobs.iter().map(|j| (j.slice.clone(), j.since)).collect()
+}
+
+/// The machine card of the project's state computed now: a round of a fresh collector (no cached snapshot), announced
+/// to the window like the worker's rounds, so a card that moved since it was drawn is drawn again. `USAGE` when no job
+/// waits for the machine (naming the state's first error, if it read with one), the state's error when it could not
+/// be computed.
+fn machine_now(core: &AppCore, slot: &Slot) -> Result<MachineCard, CasterError> {
+    let r = slot
+        .round(true)
+        .ok_or_else(|| CasterError::new(ErrorCode::Internal, "the project has no collector"))?;
+    if let Some(emit) = core.emitter() {
+        crate::worker::publish(core, emit.as_ref(), &slot.id, &r.snap, r.changed, r.marks_moved);
+    }
+    if let Some(e) = r
+        .snap
+        .errors
+        .iter()
+        .find(|e| e.starts_with("state: ") || e.starts_with("context: "))
+    {
+        return Err(CasterError::new(
+            ErrorCode::Internal,
+            format!("the project's state could not be read now ({e}); nothing was written"),
+        ));
+    }
+    r.snap.machine.ok_or_else(|| {
+        let errors = r
+            .snap
+            .errors
+            .first()
+            .map(|e| format!(" (the state read with errors: {e})"))
+            .unwrap_or_default();
+        CasterError::new(
+            ErrorCode::Usage,
+            format!("no proof job waits for the machine now{errors}"),
+        )
+        .with_run("caster next")
+    })
+}
+
+/// The engine's queue as `state.json` lists it now (specialists §8), every entry: a cheap read, unlike [`machine_now`].
+/// Empty while there is no `state.json`; one that is there but does not read is read once more, then refused, so an
+/// unreadable file never passes for an empty queue.
+fn queue_now(ctx: &Ctx) -> Result<BTreeSet<MachineKey>, CasterError> {
+    let ops = &ctx.project()?.ops_dir;
+    if !caster_state::engine::state_path(ops).exists() {
+        return Ok(BTreeSet::new());
+    }
+    let state = caster_state::engine::read_state(ops)
+        .or_else(|| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            caster_state::engine::read_state(ops)
+        })
+        .ok_or_else(|| {
+            CasterError::new(
+                ErrorCode::Internal,
+                "the engine's state.json could not be read: nothing was written",
+            )
+        })?;
+    Ok(state
+        .machine
+        .into_iter()
+        .filter_map(|w| Some((w.slice, w.since?)))
+        .collect())
+}
+
+/// A refusal when `now` holds a job that `shown` did not: the engine queued it since `when`, and the act would let it
+/// go unseen.
+fn unseen(now: &BTreeSet<MachineKey>, shown: &BTreeSet<MachineKey>, when: &str) -> Result<(), CasterError> {
+    let mut new: Vec<&str> = now.difference(shown).map(|(slice, _)| slice.as_str()).collect();
+    new.dedup();
+    if new.is_empty() {
+        return Ok(());
+    }
+    Err(CasterError::new(
+        ErrorCode::Usage,
+        format!(
+            "the engine queued {} for the machine {when}: nothing was written; look at the card again",
+            new.join(", ")
+        ),
+    )
+    .with_run("caster next"))
+}
+
+/// `act_machine`: Release… on the machine card of Needs you (specialists §8): the proof jobs that wait for the machine
+/// by day run at the engine's next tick, instead of in the night window. `seen` is the jobs the card showed
+/// ([`machine_seen`]). The op records only the act's time and lets go every job queued by then, so the act is bound to
+/// what the owner saw: before the dialog, the state is computed afresh and the act refused when no job waits or one
+/// waits that the card did not show; the dialog lists the jobs, each specialist by its display name; after the
+/// confirm, the state is computed again and the act refused, nothing written, when a job waits that the dialog did not
+/// list, or when the engine's queue grew while that was computed. The act approves nothing, so a running proof job
+/// does not refuse it (specialists §7.9).
+pub fn act_machine(core: &AppCore, project: &str, seen: &str) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    core.require_slot(project)?;
+    let seen = machine_seen(seen)?;
+    let dialog: RefCell<BTreeSet<MachineKey>> = RefCell::default();
+    run_checked(
+        core,
+        project,
+        |slot, ctx| {
+            let card = machine_now(core, slot)?;
+            let jobs = machine_keys(&card);
+            unseen(&jobs, &seen, "since the card was drawn")?;
+            let lines: Vec<String> = card
+                .jobs
+                .iter()
+                .map(|j| {
+                    let who: Vec<String> = j.specialists.iter().map(|id| named(ctx, id)).collect();
+                    let who = if who.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", who.join(", "))
+                    };
+                    let at = j.since.with_timezone(&chrono::Local).format("%H:%M");
+                    format!("{}{who} (queued at {at})", j.slice)
+                })
+                .collect();
+            let needs = if card.display { "the screen" } else { "the machine idle" };
+            let otherwise = match &card.night {
+                Some(w) => format!("instead of waiting for the night window, {w}"),
+                None => "instead of waiting: `[proof] night` sets no window".to_string(),
+            };
+            *dialog.borrow_mut() = jobs;
+            Ok(Plan {
+                op: "machine",
+                input: json!({}),
+                title: "Release the machine".into(),
+                what: format!(
+                    "Release the machine: these proof jobs run at the engine's next tick, {otherwise}:\n    {}\nThey \
+                     need {needs} for about {} min.",
+                    // Every job, never clipped: the act lets go each one listed.
+                    lines.join("\n    "),
+                    card.minutes
+                ),
+                writes: "Records the machine act in the ledger (provenance: app). It lets go only these jobs: one the \
+                         engine queues after it waits for a new act or the night window. It approves nothing."
+                    .into(),
+                verb: "Release",
+                note: false,
+                texts: Vec::new(),
+            })
+        },
+        |slot, ctx| {
+            let before = queue_now(ctx)?;
+            let card = machine_now(core, slot)?;
+            unseen(&machine_keys(&card), &dialog.borrow(), "while the dialog was open")?;
+            // Right before the op: an entry the engine wrote while the state was computed is refused too. What it
+            // writes between this read and the act's ledger line, milliseconds later, is the act's to let go.
+            unseen(&queue_now(ctx)?, &before, "while the dialog was open")
+        },
+    )
 }
 
 #[cfg(test)]

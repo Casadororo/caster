@@ -101,6 +101,24 @@
       "items": {
         "$ref": "#/$defs/WaitingSlice"
       }
+    },
+    "proofs": {
+      "description": "The proofs due that have not started (docs/design/specialists.md §7.3, §8), as `next` ranks them: the night\njob first, then the slices', each with what it waits for. Omitted when empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DueProof"
+      }
+    },
+    "machine": {
+      "description": "The proof jobs that wait by day for the owner's `machine` act (docs/design/specialists.md §8), as `next`'s\nowner card names them: what the app shows, the specialists by display name. Omitted when none waits.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MachineCard"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -1304,6 +1322,109 @@
         "id",
         "stage",
         "on"
+      ]
+    },
+    "DueProof": {
+      "description": "A proof due that has not started, in `status --full` (docs/design/specialists.md §7.3, §8).",
+      "type": "object",
+      "properties": {
+        "slice": {
+          "description": "Its slice; none for the night job.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "lease": {
+          "description": "The lease it waits for, in `next`'s words (`` `@machine/display`, which G1-S2's lane holds ``): another\nslice's lane, fix step or proof job holds a lease its items take. Empty when none.",
+          "type": "string",
+          "default": ""
+        },
+        "machine": {
+          "description": "By day it waits for the owner's `machine` act or the night window: its items take `@machine/display` or\n`@machine/quiet`. [`StatusSnapshot::machine`] lists it once the engine queued it. False while `stopped`.",
+          "type": "boolean",
+          "default": false
+        },
+        "stopped": {
+          "description": "Its slice's specialist starts nothing (retired, held by the owner or paused by the engine, R-SPEC-05): it waits\nfor that specialist first, and no `machine` act lets it go meanwhile.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "slice",
+        "lease",
+        "machine",
+        "stopped"
+      ]
+    },
+    "MachineCard": {
+      "description": "The owner card of the proof jobs that wait for the machine by day (docs/design/specialists.md §8): the jobs the\nengine queued, which the owner's `machine` act lets go, and how long they take.",
+      "type": "object",
+      "properties": {
+        "jobs": {
+          "description": "The jobs, in slice order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachineJob"
+          },
+          "default": []
+        },
+        "minutes": {
+          "description": "About how many minutes they take together: each run its newest earlier duration, else its timeout.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "display": {
+          "description": "A job takes `@machine/display` (the screen); otherwise they take only `@machine/quiet` (the machine idle).",
+          "type": "boolean",
+          "default": false
+        },
+        "night": {
+          "description": "The night window as `[proof] night` writes it (`22:00-06:00`), in which they run with no act; omitted when it\nsets none that reads.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "jobs",
+        "minutes",
+        "display"
+      ]
+    },
+    "MachineJob": {
+      "description": "One proof job of a [`MachineCard`].",
+      "type": "object",
+      "properties": {
+        "slice": {
+          "description": "The slice whose proof waits.",
+          "type": "string",
+          "default": ""
+        },
+        "specialists": {
+          "description": "The specialists whose runs take the machine, by ID; empty when no run's lease reads.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "since": {
+          "description": "When the engine queued it: a `machine` act recorded at or after this lets it go.",
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        }
+      },
+      "required": [
+        "slice",
+        "specialists",
+        "since"
       ]
     }
   }

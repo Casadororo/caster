@@ -4,7 +4,7 @@
 
 import { useEffect } from 'react';
 import { useStore } from 'zustand';
-import type { AppInfo, EngineStatus, EngineSummary, FeedItem, OwnerLanguage, SpecialistLabel, StepKind, StepRecord, StepState } from './gen/contracts';
+import type { AppInfo, DueProof, EngineStatus, EngineSummary, FeedItem, MachineCard, OwnerLanguage, SpecialistLabel, StepKind, StepRecord, StepState } from './gen/contracts';
 import * as api from './gen/ipc';
 import { acting, actResult, message } from './acts';
 import { loadStatus, read, useAppStore } from './stores/app';
@@ -145,6 +145,77 @@ export function groupText(status: EngineStatus | null | undefined, group: string
   return label ? `${specialistName(label)} ${(SPECIALIST_WORDS[lang] ?? SPECIALIST_WORDS.en).asks}` : group;
 }
 
+/** Names in a sentence: `a`, `a and b`, `a, b and c` (`and` in the owner's language). */
+function joined(names: string[], and: string): string {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')}${and}${names[names.length - 1]}`;
+}
+
+/**
+ * Who a machine card names (specialists §8): the specialists whose runs take the machine, each by its display name
+ * (its ID when the engine names none), in the card's order; the slices when no run's lease reads.
+ */
+export function machineNames(status: EngineStatus | null | undefined, card: MachineCard): string[] {
+  const ids = [...new Set(card.jobs.flatMap((j) => j.specialists))];
+  if (ids.length === 0) return card.jobs.map((j) => j.slice);
+  return ids.map((id) => {
+    const label = specialistOf(status, id);
+    return label ? specialistName(label) : id;
+  });
+}
+
+/** The machine card's question in the owner's language: `Ana precisa da tela por ~30 min. Liberar agora?`. */
+export function machineHeadline(status: EngineStatus | null | undefined, card: MachineCard, lang: OwnerLanguage): string {
+  const names = machineNames(status, card);
+  const many = names.length > 1;
+  if (lang === 'pt-BR') {
+    const needs = card.display ? (many ? 'precisam da tela' : 'precisa da tela') : (many ? 'precisam da máquina parada' : 'precisa da máquina parada');
+    return `${joined(names, ' e ')} ${needs} por ~${card.minutes} min. Liberar agora?`;
+  }
+  const needs = card.display ? (many ? 'need the screen' : 'needs the screen') : (many ? 'need the machine idle' : 'needs the machine idle');
+  return `${joined(names, ' and ')} ${needs} for ~${card.minutes} min. Release it now?`;
+}
+
+/** When the card's jobs run without the act, in the owner's language. */
+export function machineOtherwise(card: MachineCard, lang: OwnerLanguage): string {
+  const many = card.jobs.length > 1;
+  if (lang === 'pt-BR') {
+    const waits = many ? 'esperam' : 'espera';
+    return card.night ? `Senão ${waits} a janela da noite, ${card.night}.` : `Senão ${waits}: [proof] night não define janela.`;
+  }
+  const waits = many ? 'they wait' : 'it waits';
+  return card.night ? `Otherwise ${waits} for the night window, ${card.night}.` : `Otherwise ${waits}: [proof] night sets no window.`;
+}
+
+/** What Release… lets go, in the owner's language. */
+export function machineOnly(lang: OwnerLanguage): string {
+  return lang === 'pt-BR'
+    ? 'Liberar solta só estes jobs: um que entrar na fila depois espera por você ou pela noite de novo.'
+    : 'Releasing lets go only these jobs: one queued later waits for you or the night again.';
+}
+
+/** The Release… button of the machine card, in the owner's language. */
+export function machineButton(lang: OwnerLanguage): string {
+  return lang === 'pt-BR' ? 'Liberar…' : 'Release…';
+}
+
+/**
+ * What a proof due and not started waits for (specialists §7.3, §8), for Agents and the Engine panel: its specialist
+ * when it starts nothing, the lease another slice's work holds, the machine (Release… on Needs you once the engine
+ * queued it, or the night window), or nothing.
+ */
+export function proofWait(p: DueProof, card: MachineCard | null | undefined): string {
+  const waits: string[] = [];
+  if (p.stopped) waits.push('its specialist, which starts nothing now');
+  if (p.lease) waits.push(p.lease.replace(/`/g, ''));
+  if (p.machine) {
+    const queued = card?.jobs.some((j) => j.slice === p.slice) ?? false;
+    const night = card?.night ? ` or the night window ${card.night}` : '';
+    waits.push(queued ? `the machine: Release… on Needs you${night}` : 'the machine: the engine queues it at its next tick');
+  }
+  return waits.length ? `waits for ${waits.join('; ')}` : 'due: the engine starts it when it can';
+}
+
 /** What a step kind does, for a step's title. */
 export const KIND_TEXT: Record<StepKind, string> = {
   push: 'Push', merge: 'Merge', worktree: 'Worktree', cleanup: 'Clean up', brief: 'Brief', build: 'Build',
@@ -249,4 +320,16 @@ export const sendAnswers = (project: string) => engineAct(
   'Send answers',
   () => api.actRelease(project),
   (r) => (r.steps.length ? `Answers sent: ${r.steps.join(', ')} resume${r.steps.length === 1 ? 's' : ''} at the engine's next tick.` : 'Answers sent.'),
+);
+
+/** The machine card's jobs as Rust takes them back (`<slice>@<since>`, by spaces): it refuses when others wait. */
+export function machineJobs(card: MachineCard): string {
+  return card.jobs.map((j) => `${j.slice}@${j.since}`).join(' ');
+}
+
+/** Release…: the proof jobs the machine card shows run at the engine's next tick (specialists §8). */
+export const releaseMachine = (project: string, card: MachineCard) => engineAct(
+  'Release the machine',
+  () => api.actMachine(project, machineJobs(card)),
+  () => `The machine is released: ${card.jobs.map((j) => j.slice).join(', ')} run${card.jobs.length === 1 ? 's' : ''} at the engine's next tick.`,
 );

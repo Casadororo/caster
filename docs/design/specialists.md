@@ -1332,6 +1332,18 @@ known-bads from escapes, the Allow card's table, the table in `caster proof show
   app's card is SP18.f's. It approves nothing, so it does not wait for a running proof job (§7.9). The night job is
   queued only inside its window, so the act has none of it to let go. Facts F-WIN and F-LOCK are recorded `unverified`
   with their fallbacks (`fixtures/claude-code-facts/SP18.toml`).
+
+  As built (SP18.f): `status --full` carries the card's jobs structured (`machine`: each job's slice, the
+  specialists whose runs take the lease, when it was queued; the minutes, display or quiet, the night window), built
+  by the same function as `next`'s card, and the proofs due that have not started with what each waits for
+  (`proofs`). The app shows the card on Needs you with display names (IDs when the config gives none) and records the
+  act with Release… (`act_machine`) through the owner check and the native dialog. The op records only the act's
+  time, so the app binds it to what the owner saw: the webview sends back the jobs the card showed (slice and queue
+  time), and Rust computes the state afresh before the dialog and again after the confirm, refusing with nothing
+  written when a job waits that the card, then the dialog, did not show, or when `state.json`'s queue grew while that
+  was computed. A job the engine queues in the milliseconds between that last read and the act's ledger line is let
+  go too. Agents and the Engine panel list the due proofs with their waits (a lease, the machine, or a specialist that
+  starts nothing).
 - **No idle probe.** `GetLastInputInfo` would need `unsafe`, which the workspace forbids (`Cargo.toml:13-14`); the night
   window and the owner's act cover it.
 

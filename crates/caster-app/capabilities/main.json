@@ -62,6 +62,7 @@
     "allow-act-request",
     "allow-act-cancel",
     "allow-act-go-request",
+    "allow-act-machine",
     "allow-frontend-error",
     "allow-proof-show",
     "allow-evidence-file"

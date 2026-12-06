@@ -56,6 +56,9 @@ pub enum Input {
     /// The full commit of a protected refusal, as the card read it from `owner state`, or empty for a refusal that
     /// recorded none: at most 64 characters; the act compares it with the open refusal's and never forwards it.
     Sha,
+    /// The proof jobs a machine card showed (docs/design/specialists.md §8), `<slice>@<since>` each, separated by
+    /// spaces: at most 4,000 characters; the act compares them with the jobs it reads again and never forwards them.
+    MachineJobs,
     /// A launcher row's opaque key (`p` and 16 hex digits): Rust maps it back to the folder it listed (§11.5).
     RowKey,
     /// A new project's folder name: 1 to 64 of `A-Z a-z 0-9 . _ -`, checked as `ProjectName` in Rust (§11.2).
@@ -103,6 +106,7 @@ impl Input {
             Input::Specialist => "specialist",
             Input::RequestId => "request_id",
             Input::Sha => "sha",
+            Input::MachineJobs => "machine_jobs",
             Input::RowKey => "row_key",
             Input::ProjectName => "project_name",
             Input::StepId => "step_id",
@@ -127,6 +131,7 @@ impl Input {
             Input::Specialist => Some(crate::acts::SPECIALIST_MAX),
             Input::RequestId => Some(crate::acts::REQUEST_ID_MAX),
             Input::Sha => Some(crate::acts::SHA_MAX),
+            Input::MachineJobs => Some(crate::acts::MACHINE_JOBS_MAX),
             Input::RowKey => Some(crate::launcher::ROW_KEY_LEN),
             Input::StepId => Some(crate::feed::STEP_ID_MAX),
             Input::Screen => Some(crate::diagnostics::SCREEN_MAX),
@@ -726,6 +731,20 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         returns: Shape::App("ActOutcomeOwnerAct"),
         confirm: true,
         about: "Lets a request's held quote into the plan after the native confirm (registry op `go` with the request, provenance app).",
+    },
+    CommandSpec {
+        name: "act_machine",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "jobs",
+                ty: ArgType::Str(Input::MachineJobs),
+                optional: false,
+            },
+        ],
+        returns: Shape::App("ActOutcomeOwnerAct"),
+        confirm: true,
+        about: "Release the machine: the proof jobs the card showed run now instead of in the night window, after the native confirm (registry op `machine`, provenance app); refused when a job waits that the card or the dialog did not show.",
     },
     CommandSpec {
         name: "frontend_error",

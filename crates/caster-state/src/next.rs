@@ -25,7 +25,7 @@ use caster_contracts::economy::Verdict;
 use caster_contracts::engine::{StepKind, StepRecord, StepState};
 use caster_contracts::owner::Question;
 use caster_contracts::proof::ExamLease;
-use caster_contracts::state::{ActionDo, ActionKind, Flag, NextAction, Stage};
+use caster_contracts::state::{ActionDo, ActionKind, DueProof, Flag, MachineCard, MachineJob, NextAction, Stage};
 use caster_op::ProjectHandle;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -629,38 +629,36 @@ fn night_window_card(i: &Inputs) -> Option<NextAction> {
     ))
 }
 
-/// The owner card of the proof jobs that wait for the machine by day (specialists §8): one card for the jobs the
-/// engine queued ([`crate::proof::Machine::queue`]), in the owner's language ([`caster_core::owner::machine_card`]):
-/// the specialists whose runs take the lease, by ID (agents read `next`; the app shows display names), and about how
-/// long the jobs take, each run its newest earlier duration or else its timeout. Its `do` is the owner's own
-/// `caster machine`, which lets go the jobs queued by then. A due proof the engine has not queued yet, or one of a
-/// specialist that starts nothing (R-SPEC-05), is not on it: an act would not let it run.
-fn machine_card(i: &Inputs) -> Option<NextAction> {
+/// The proof jobs that wait for the machine by day (specialists §8), structured: the jobs the engine queued
+/// ([`crate::proof::Machine::queue`]) at the pair each is due at, in slice order, each with the specialists whose runs
+/// take the lease, by ID, and when it was queued; about how long they take, each run its newest earlier duration or
+/// else its timeout; whether one takes the display; the night window. A due proof the engine has not queued yet, or
+/// one of a specialist that starts nothing (R-SPEC-05), is not on it: an act would not let it run. `None` when no job
+/// waits. The owner card of `next` ([`machine_card`]) and `status --full`'s `machine`, which the app shows, read it.
+pub(crate) fn machine(i: &Inputs) -> Option<MachineCard> {
     let cfg = &i.project.config;
-    let queued: Vec<(&String, &crate::proof::Due)> = i
-        .leases
-        .machine
-        .keys()
-        .filter(|id| crate::engine::specialist_of(cfg, id).is_none_or(|sp| !i.stopped.contains_key(sp)))
-        .filter_map(|id| Some((id, i.proof.due.get(id)?)))
-        .filter(|(id, due)| {
-            i.proof
-                .machine
-                .queue
-                .iter()
-                .any(|w| w.slice == **id && w.lane_head == due.lane_head && w.integration == i.proof.integration)
-        })
-        .collect();
-    if queued.is_empty() {
-        return None;
-    }
-    let mut names: Vec<String> = Vec::new();
+    let mut card = MachineCard::default();
     let mut runs: Vec<String> = Vec::new();
-    let mut display = false;
-    for (id, due) in &queued {
-        display |= i.leases.machine.get(*id).is_some_and(|t| t.contains(MACHINE_DISPLAY));
+    for (id, takes) in &i.leases.machine {
+        if crate::engine::specialist_of(cfg, id).is_some_and(|sp| i.stopped.contains_key(sp)) {
+            continue;
+        }
+        let Some(due) = i.proof.due.get(id) else { continue };
+        let queued = i
+            .proof
+            .machine
+            .queue
+            .iter()
+            .find(|w| w.slice == *id && w.lane_head == due.lane_head && w.integration == i.proof.integration);
+        let Some(since) = queued.and_then(|w| w.since) else {
+            continue;
+        };
+        card.display |= takes.contains(MACHINE_DISPLAY);
+        let mut job = MachineJob::default();
+        job.slice = id.clone();
+        job.since = since;
         for r in &due.selection.runs {
-            let takes = i
+            let lease = i
                 .proof
                 .exams
                 .get(&r.specialist)
@@ -668,28 +666,81 @@ fn machine_card(i: &Inputs) -> Option<NextAction> {
                 .and_then(|item| item.lease)
                 .and_then(lease_token)
                 .is_some_and(crate::proof::machine_lease);
-            if takes && !names.contains(&r.specialist) {
-                names.push(r.specialist.clone());
+            if lease && !job.specialists.contains(&r.specialist) {
+                job.specialists.push(r.specialist.clone());
             }
             let args: String = r.args.iter().map(|(k, v)| format!("@{k}={v}")).collect();
             runs.push(format!("{}{args}", r.item));
         }
+        job.specialists.sort();
+        card.jobs.push(job);
     }
-    names.sort();
-    // A run whose lease cannot be read names no specialist: the card then names the slices.
-    if names.is_empty() {
-        names = queued.iter().map(|(id, _)| (*id).clone()).collect();
+    if card.jobs.is_empty() {
+        return None;
     }
     let secs = caster_io::proofjob::expected_secs(&i.project.ops_dir, &i.evidence.steps, &runs);
-    let minutes = u32::try_from(secs.div_ceil(60)).unwrap_or(u32::MAX).max(1);
+    card.minutes = u32::try_from(secs.div_ceil(60)).unwrap_or(u32::MAX).max(1);
+    card.night = i.proof.night_window().map(str::to_string);
+    Some(card)
+}
+
+/// The owner card of the proof jobs that wait for the machine by day (specialists §8): one card for the jobs of
+/// [`machine`], in the owner's language ([`caster_core::owner::machine_card`]): the specialists whose runs take the
+/// lease, by ID (agents read `next`; the app shows display names), and about how long the jobs take. Its `do` is the
+/// owner's own `caster machine`, which lets go the jobs queued by then.
+fn machine_card(i: &Inputs) -> Option<NextAction> {
+    let card = machine(i)?;
+    let mut names: Vec<String> = card.jobs.iter().flat_map(|j| j.specialists.iter().cloned()).collect();
+    names.sort();
+    names.dedup();
+    // A run whose lease cannot be read names no specialist: the card then names the slices.
+    if names.is_empty() {
+        names = card.jobs.iter().map(|j| j.slice.clone()).collect();
+    }
     let loc = caster_core::locale::resolve(&i.project.config);
-    let why = caster_core::owner::machine_card(&loc, &names, minutes, display, i.proof.night_window());
+    let why = caster_core::owner::machine_card(&loc, &names, card.minutes, card.display, card.night.as_deref());
     Some(action(
         ActionKind::AskOwner,
         None,
         caster_io::text::one_line(&why, 400),
         cmd("caster machine".into()),
     ))
+}
+
+/// The proofs due that have not started (specialists §7.3, §8), in `next`'s order: the night job while it is due,
+/// then each slice's, each with the lease it waits for ([`Leases::proof_waits`], [`Leases::night_waits`]), whether its
+/// specialist starts nothing (R-SPEC-05), and else whether by day it waits for the owner's `machine` act
+/// ([`Leases::machine`]). One whose proof step is under way is
+/// an engine step, not listed here. `status --full`'s `proofs`, which the app shows beside the engine's steps.
+pub(crate) fn due_proofs(i: &Inputs) -> Vec<DueProof> {
+    let cfg = &i.project.config;
+    let started = |slice: Option<&str>| {
+        i.evidence
+            .steps
+            .iter()
+            .any(|s| s.kind == StepKind::Proof && under_way(s) && s.slice.as_deref() == slice)
+    };
+    let mut out = Vec::new();
+    if i.proof.night_why().is_some() && !started(None) {
+        let mut d = DueProof::default();
+        d.lease = i.leases.night_waits().unwrap_or_default();
+        out.push(d);
+    }
+    for s in i.slices.iter().filter(|s| i.proof.due.contains_key(&s.id.raw)) {
+        let id = s.id.raw.as_str();
+        if started(Some(id)) {
+            continue;
+        }
+        let mut d = DueProof::default();
+        d.slice = Some(id.to_string());
+        d.lease = i.leases.proof_waits(id).unwrap_or_default();
+        // A specialist that starts nothing (R-SPEC-05): its proof is not queued for the machine, so it waits for
+        // the specialist, not for an act.
+        d.stopped = crate::engine::specialist_of(cfg, id).is_some_and(|sp| i.stopped.contains_key(sp));
+        d.machine = !d.stopped && i.leases.machine.contains_key(id);
+        out.push(d);
+    }
+    out
 }
 
 /// Reviewed at the lane head, every finding decided, and not rejected.
@@ -1343,6 +1394,17 @@ mod tests {
 
         /// [`World::rank`] over `proof` as the proof view.
         fn rank_with(&self, verdict: Verdict, proof: &crate::proof::ProofView) -> Vec<NextAction> {
+            self.view(verdict, proof, None, rank)
+        }
+
+        /// `f` over the ranking's inputs, with `proof` as the proof view and `leases` (else the leases they read).
+        fn view<R>(
+            &self,
+            verdict: Verdict,
+            proof: &crate::proof::ProofView,
+            leases: Option<Leases>,
+            f: impl FnOnce(&Inputs) -> R,
+        ) -> R {
             let g = IdGrammar::from_cfg(&self.cfg.ids).unwrap();
             let c = Conventions::from_cfg(&self.cfg.commits, &g).unwrap();
             let mut e = self.e.clone();
@@ -1369,9 +1431,9 @@ mod tests {
                 proof,
                 leases: &Leases::default(),
             };
-            let l = leases(&i);
+            let l = leases.unwrap_or_else(|| self::leases(&i));
             i.leases = &l;
-            rank(&i)
+            f(&i)
         }
     }
 
@@ -1388,6 +1450,78 @@ mod tests {
             .filter(|a| a.id.as_deref() == Some(id))
             .map(|a| a.kind)
             .collect()
+    }
+
+    /// SP18.f: `status --full`'s due proofs and machine card, from one view. A due proof whose items take the display
+    /// waits for the machine by day, and the card lists it once the engine queued it; under way, it is an engine step
+    /// and neither; its specialist held by the owner (R-SPEC-05), it waits for the specialist, not for the machine,
+    /// and the card leaves it off.
+    #[test]
+    fn due_proofs_and_the_machine_card_leave_out_a_stopped_specialist() {
+        let mut w = World::new();
+        let mut alpha = caster_contracts::config::SpecialistSection::default();
+        alpha.slices = vec!["G1*".into()];
+        w.cfg.specialists.insert("alpha".into(), alpha);
+        let lane = "1".repeat(40);
+        w.plan("G1-S1", &[], "")
+            .brief("G1-S1")
+            .lane("G1-S1", &lane)
+            .built("G1-S1", &lane);
+        let mut proof = crate::proof::ProofView {
+            integration: "a".repeat(40),
+            ..Default::default()
+        };
+        proof.due.insert(
+            "G1-S1".into(),
+            crate::proof::Due {
+                lane_head: lane.clone(),
+                ..Default::default()
+            },
+        );
+        let mut queued = caster_contracts::engine::MachineWait::default();
+        queued.slice = "G1-S1".into();
+        queued.lane_head = lane.clone();
+        queued.integration = proof.integration.clone();
+        queued.since = Some(World::now());
+        proof.machine.queue = vec![queued];
+        let display: BTreeSet<String> = [crate::MACHINE_DISPLAY.to_string()].into();
+        let mut l = Leases::default();
+        l.proofs.insert("G1-S1".into(), display.clone());
+        l.machine.insert("G1-S1".into(), display);
+        let look = |w: &World| {
+            w.view(Verdict::Go, &proof, Some(l.clone()), |i| {
+                (due_proofs(i), machine(i).map(|c| c.jobs.len()))
+            })
+        };
+        let due = |machine: bool, stopped: bool| {
+            let mut d = DueProof::default();
+            d.slice = Some("G1-S1".into());
+            d.machine = machine;
+            d.stopped = stopped;
+            d
+        };
+        assert_eq!(look(&w), (vec![due(true, false)], Some(1)));
+        // Under way: an engine step, not a due proof, and not on the card.
+        let mut step = StepRecord::default();
+        step.step = "20261101-0001-proof-G1-S1".into();
+        step.kind = StepKind::Proof;
+        step.slice = Some("G1-S1".into());
+        step.state = StepState::Running;
+        w.e.steps.push(step);
+        let mut running = l.clone();
+        running.machine.clear();
+        assert_eq!(
+            w.view(Verdict::Go, &proof, Some(running), |i| (due_proofs(i), machine(i))),
+            (vec![], None)
+        );
+        w.e.steps.clear();
+        // Held by the owner: it waits for alpha, and no act would let it go.
+        let mut hold = OwnerAct::default();
+        hold.act = ActKind::Hold;
+        hold.specialist = Some("alpha".into());
+        hold.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+        w.event(1, Event::OwnerAct(hold));
+        assert_eq!(look(&w), (vec![due(false, true)], None));
     }
 
     #[test]
