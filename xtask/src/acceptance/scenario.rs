@@ -446,6 +446,28 @@ fn this_run(status: &EngineStatus) -> Vec<&StepRecord> {
     status.steps.iter().filter(|s| !before_run(s)).collect()
 }
 
+/// The first action of a slice the live engine says it left to the owner (its reason's `left to the owner: <kind>
+/// <slice>: failed twice (...)` notes, engine §6): the engine retries it only once started again, so the run stops
+/// rather than wait for the deadline. [`stuck`] misses a streak that mixes a protected refusal (a card it leaves to
+/// the table) with another failure; the engine counts both. A cleanup left to the owner holds no slice back.
+fn left_to_owner(status: &EngineStatus) -> Option<String> {
+    const NOTE: &str = "left to the owner: ";
+    if !status.live {
+        return None;
+    }
+    let mut rest = status.reason.as_str();
+    while let Some(at) = rest.find(NOTE) {
+        let note = &rest[at..];
+        let what = &note[NOTE.len()..];
+        if !what.starts_with("cleanup") && !what.starts_with("intake") {
+            let end = note.find("; left to the owner: ").unwrap_or(note.len());
+            return Some(note[..end].to_string());
+        }
+        rest = what;
+    }
+    None
+}
+
 /// A slice (or the project's plan steps) whose last [`STUCK_AFTER`] steps of one kind in the engine's current run
 /// ([`this_run`]) all failed, with the last error: the engine leaves it to the owner, and the run stops rather than
 /// wait for the deadline.
@@ -579,6 +601,12 @@ fn wait_for(h: &mut Harness, what: &str, mut cond: impl FnMut(&Seen) -> bool) ->
         let lines = h.ledger()?;
         if let Some(why) = stuck(&poll.status) {
             return Err(Halt::failed(format!("{what}: {why}")));
+        }
+        if let Some(note) = left_to_owner(&poll.status) {
+            return Err(Halt::new(
+                StopReason::NeedsHuman,
+                format!("{what}: the engine's reason says {note}"),
+            ));
         }
         if let Some(r) = left_open(&this_run(&poll.status), &lines) {
             return Err(Halt::new(
@@ -3113,6 +3141,35 @@ mod tests {
         st.started_at = Some(at(m));
         st.steps = steps;
         st
+    }
+
+    /// Acceptance pass 8: HQ0-S2's merge was refused for protected paths, then `RATCHET`, and the engine left it to
+    /// the owner, which [`stuck`] does not count (it leaves a protected refusal to the table): the run idled with
+    /// `next` saying `merge`. The engine's own note stops it, naming the action; a cleanup or an intake (the latter
+    /// has its own stop) does not, nor a stopped engine's old reason.
+    #[test]
+    fn acceptance_stops_on_an_action_the_engine_left_to_the_owner() {
+        let mut st = engine_at(true, 0, Vec::new());
+        st.reason = "left to the owner: cleanup G1-S1: failed twice (IO: busy); left to the owner: merge HQ0-S2: \
+                     failed twice (RATCHET: no passing kill table); left to the owner: review G1-S3: failed twice"
+            .into();
+        assert_eq!(
+            left_to_owner(&st).as_deref(),
+            Some("left to the owner: merge HQ0-S2: failed twice (RATCHET: no passing kill table)")
+        );
+        st.reason = "the budget verdict is slow: no new opus step starts; left to the owner: intake R3: a plan step \
+                     that took it in ended done, and it is still open"
+            .into();
+        assert_eq!(left_to_owner(&st), None);
+        st.reason = "waiting: 1 step waits on the owner".into();
+        assert_eq!(left_to_owner(&st), None);
+        st.reason = "left to the owner: fix G1-S2: failed twice".into();
+        assert_eq!(
+            left_to_owner(&st).as_deref(),
+            Some("left to the owner: fix G1-S2: failed twice")
+        );
+        st.live = false;
+        assert_eq!(left_to_owner(&st), None);
     }
 
     #[test]
