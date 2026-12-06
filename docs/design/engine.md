@@ -348,6 +348,7 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
 - **As built in E3:**
   - a merge action whose slice is in `to_fix`, or whose last merge step failed with `MERGE_CONFLICT` and has no fix step done since, starts a fix step instead, serving the same action (its `why`); without agents it starts nothing;
   - the merge's own failures in a row are counted first, fix steps between them or not, so a merge that conflicts again after a fix is left to the owner after its second failure, with no third fix;
+  - a merge refused `PROTECTED_PATH_TOUCHED` at the slice's lane head is not ranked again while `owner state` lists that refusal (`caster_state::next`, `awaiting_allow`): `next` shows an owner card instead, so the refusal counts once and the merge runs after the owner's Allow (the kill table first, for an instrument change). Before, the engine tried it again at once and, refused twice before any owner could answer, left it to the owner for the rest of its run (acceptance pass 8, HQ0-S2);
   - when no mechanical step or launch ended the plan, a `slices` step starts while `@ops/engine/plan.json` waits (`TickView.plan_pending`), else a plan step while the plan has no slice; one of each at a time, each left to the owner after two failures in a row;
   - while a usage limit holds (`TickView.limited_until`, which the engine sets), no agent step starts, the plan step included, and the state word is `limited` unless a hold applies, whose word and reason stay with the limit's reason joined; a `limited` step keeps its slice busy.
 

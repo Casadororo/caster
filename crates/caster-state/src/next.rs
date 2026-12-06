@@ -14,7 +14,10 @@
 //! ([`waiting`]). A specialist that starts nothing (retired, held by the owner or paused by the engine, R-SPEC-05)
 //! gets no action that starts an agent on its slices; its merges stay. A slice its proof blocks (specialists §5.4,
 //! `blocked`) gets no review, decision or merge (so no fix): only its proof, for a new lane head, and an owner action,
-//! right after the exam cards. A slice its latest lane report rejects (`Accepted: no`, `rejected`) gets no review,
+//! right after the exam cards. A slice whose merge was refused for protected paths at its lane head gets no merge
+//! until the owner's Allow covers that refusal (as `owner state` lists it, [`awaiting_allow`]): `merge stage` would
+//! refuse it again, and every refusal counts toward the engine's tries; an owner card names it instead. A slice its
+//! latest lane report rejects (`Accepted: no`, `rejected`) gets no review,
 //! merge, launch or proof, so no step takes it further: with no diagnosis planned, an owner card names it, after the
 //! blocked slices' ([`rejected_cards`]).
 
@@ -176,7 +179,11 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     let proof_due = |s: &SliceState| i.proof.due.contains_key(&s.id.raw);
     let blocked = |s: &SliceState| s.row.flags.contains(&Flag::Blocked);
     let held = |s: &SliceState| i.proof.held.contains_key(&s.id.raw);
-    let mergeable = |s: &SliceState| merge_ready(s) && !proof_due(s) && !blocked(s) && !held(s);
+    // A merge refused for protected paths at the lane head waits for the owner's Allow (`owner state`'s card): a merge
+    // started meanwhile is refused again, and two refusals in a row leave the merge to the owner for the engine's run.
+    let allow = awaiting_allow(cfg, &e.ledger, i.slices);
+    let would_merge = |s: &SliceState| merge_ready(s) && !proof_due(s) && !blocked(s) && !held(s);
+    let mergeable = |s: &SliceState| would_merge(s) && !allow.contains_key(&s.id.raw);
     for s in i.slices.iter().filter(|s| mergeable(s)) {
         let f = s.facts.findings;
         let mut why = format!(
@@ -378,6 +385,32 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
             d,
         ));
     }
+    // A merge the owner's Allow holds back, one card each, only where nothing else holds it (a due proof, a block, a
+    // held exam and a rebaseline have their own reasons and cards).
+    for s in i
+        .slices
+        .iter()
+        .filter(|s| would_merge(s) && !matches!(rebaseline_of(i, s), Rebaseline::Unrun(_) | Rebaseline::Pending(..)))
+    {
+        let Some(r) = allow.get(&s.id.raw) else {
+            continue;
+        };
+        let id = &s.id.raw;
+        out.push(action(
+            ActionKind::AskOwner,
+            Some(id),
+            caster_io::text::one_line(
+                &format!(
+                    "merge refused at {} for protected paths ({}): it waits for the owner's allow-protected bound to \
+                     that commit, and no merge runs until then",
+                    sha7(&r.sha),
+                    r.paths.join(", ")
+                ),
+                300,
+            ),
+            cmd(format!("caster merge plan {id}")),
+        ));
+    }
     out.extend(rejected_cards(i.slices));
     let waits_on = |q: &Question| {
         let tag = format!("Q{}", q.n);
@@ -478,6 +511,32 @@ pub(crate) fn shown(t: &str, n: usize) -> String {
     caster_io::text::one_line(t, n)
         .chars()
         .map(|c| if caster_formats::invisible(c) { '?' } else { c })
+        .collect()
+}
+
+/// The slices whose merge waits for the owner's Allow, by ID: `owner state`'s protected requests
+/// ([`crate::owner::protected_requests`]: the latest `PROTECTED_PATH_TOUCHED` refusal no later Allow covers and no
+/// merge ended) whose refused commit is the slice's lane head. A lane that moved past the refused commit is judged
+/// again, so its merge ranks; an unmerged slice only.
+fn awaiting_allow(
+    cfg: &caster_contracts::config::ProjectConfig,
+    ledger: &[caster_contracts::ledger::LedgerLine],
+    slices: &[SliceState],
+) -> BTreeMap<String, caster_contracts::state::ProtectedRequest> {
+    let requests = crate::owner::protected_requests(cfg, ledger);
+    if requests.is_empty() {
+        return BTreeMap::new();
+    }
+    slices
+        .iter()
+        .filter(|s| s.row.stage != Stage::Merged)
+        .filter_map(|s| {
+            let head = s.facts.lane_head.as_deref()?;
+            let r = requests
+                .iter()
+                .find(|r| r.id.trim() == s.id.raw && crate::derive::sha_eq(&r.sha, head))?;
+            Some((s.id.raw.clone(), r.clone()))
+        })
         .collect()
 }
 
@@ -1258,8 +1317,8 @@ mod tests {
     use caster_contracts::config::ProjectConfig;
     use caster_contracts::flow::{Plan, PlannedSlice};
     use caster_contracts::ledger::{
-        ActKind, CutEvent, Event, LaneReported, LaneStarted, LedgerLine, OwnerAct, Provenance, Role, Source,
-        TtyProvenance,
+        ActKind, CutEvent, Event, LaneReported, LaneStarted, LedgerLine, MergeRefused, OwnerAct, Provenance, Role,
+        Source, TtyProvenance,
     };
     use caster_contracts::report::{Accepted, LaneReport};
     use caster_contracts::review::{Finding, Review};
@@ -1767,6 +1826,97 @@ mod tests {
         }
         let a = w.rank(Verdict::Go);
         assert!(a.is_empty(), "{:?}", kinds(&a));
+    }
+
+    /// A merge refused for protected paths at the lane head (`owner state`'s card) is no merge until the owner's
+    /// Allow covers it: `merge stage` would refuse it again, and the engine leaves a merge refused twice in a row to
+    /// the owner for its run (acceptance pass 8: HQ0-S2 refused again before the Allow, never merged). An owner card
+    /// names it instead. A lane that moved past the refused commit is judged again.
+    #[test]
+    fn next_holds_a_merge_whose_protected_refusal_waits_for_the_allow() {
+        let mut w = World::new();
+        w.plan("G1-S1", &[], "")
+            .brief("G1-S1")
+            .lane("G1-S1", "1111111aaaa")
+            .built("G1-S1", "1111111aaaa");
+        w.review("G1-S1", "1111111aaaa", 0);
+        let merge = [(ActionKind::Merge, "G1-S1".to_string())];
+        assert_eq!(kinds(&w.rank(Verdict::Go)), merge);
+        let refuse = |w: &mut World, minutes: i64, code: &str, sha: &str| {
+            let mut r = MergeRefused::default();
+            r.id = "G1-S1".into();
+            r.code = code.into();
+            r.paths = vec!["docs/guard.md".into()];
+            r.sha = sha.into();
+            w.event(minutes, Event::MergeRefused(r));
+        };
+        // Another refusal (a ratchet's) holds nothing here: its own card and the engine's tries say it.
+        refuse(&mut w, 12, "RATCHET", "1111111aaaa");
+        assert_eq!(kinds(&w.rank(Verdict::Go)), merge);
+        refuse(&mut w, 10, "PROTECTED_PATH_TOUCHED", "1111111aaaa");
+        let a = w.rank(Verdict::Go);
+        assert_eq!(kinds(&a), [(ActionKind::AskOwner, "G1-S1".to_string())]);
+        assert_eq!(
+            a[0].why,
+            "merge refused at 1111111 for protected paths (docs/guard.md): it waits for the owner's allow-protected \
+             bound to that commit, and no merge runs until then"
+        );
+        assert_eq!(a[0].do_.cmd.as_deref(), Some("caster merge plan G1-S1"));
+        // The owner's Allow covers it: the merge ranks again.
+        let mut act = OwnerAct::default();
+        act.act = ActKind::AllowProtected;
+        act.id = Some("G1-S1".into());
+        act.paths = vec!["docs/guard.md".into()];
+        act.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+        w.event(8, Event::OwnerAct(act));
+        assert_eq!(kinds(&w.rank(Verdict::Go)), merge);
+        // A new refusal of the same commit waits again; once the lane moves past it, the new head is judged.
+        refuse(&mut w, 6, "PROTECTED_PATH_TOUCHED", "1111111aaaa");
+        assert_eq!(of(&w.rank(Verdict::Go), "G1-S1"), [ActionKind::AskOwner]);
+        w.lane("G1-S1", "2222222bbbb").built("G1-S1", "2222222bbbb");
+        w.review("G1-S1", "2222222bbbb", 0);
+        assert_eq!(kinds(&w.rank(Verdict::Go)), merge);
+        // A refusal recorded without its commit (an older ledger) holds nothing.
+        refuse(&mut w, 2, "PROTECTED_PATH_TOUCHED", "");
+        assert_eq!(kinds(&w.rank(Verdict::Go)), merge);
+    }
+
+    /// An instrument path is lifted only by an Allow bound to the refused commit, as the merge reads it: an Allow
+    /// without the commit leaves the merge held (and the card), the bound one lets it rank.
+    #[test]
+    fn next_holds_an_instrument_merge_until_the_allow_bound_to_its_commit() {
+        let mut w = World::new();
+        w.cfg.proof.instrument_paths = vec!["tools/proof/**".into()];
+        w.plan("G1-S1", &[], "")
+            .brief("G1-S1")
+            .lane("G1-S1", "3333333cccc")
+            .built("G1-S1", "3333333cccc");
+        w.review("G1-S1", "3333333cccc", 0);
+        let mut r = MergeRefused::default();
+        r.id = "G1-S1".into();
+        r.code = "PROTECTED_PATH_TOUCHED".into();
+        r.paths = vec!["tools/proof/compare.py".into()];
+        r.sha = "3333333cccc".into();
+        w.event(10, Event::MergeRefused(r));
+        let card = [(ActionKind::AskOwner, "G1-S1".to_string())];
+        assert_eq!(kinds(&w.rank(Verdict::Go)), card);
+        let allow = |w: &mut World, minutes: i64, sha: Option<&str>| {
+            let mut act = OwnerAct::default();
+            act.act = ActKind::AllowProtected;
+            act.id = Some("G1-S1".into());
+            act.paths = vec!["tools/proof/compare.py".into()];
+            act.sha = sha.map(str::to_string);
+            act.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+            w.event(minutes, Event::OwnerAct(act));
+        };
+        allow(&mut w, 8, None);
+        assert_eq!(
+            kinds(&w.rank(Verdict::Go)),
+            card,
+            "an Allow bound to no commit lifts no instrument path"
+        );
+        allow(&mut w, 6, Some("3333333cccc"));
+        assert_eq!(kinds(&w.rank(Verdict::Go)), [(ActionKind::Merge, "G1-S1".to_string())]);
     }
 
     #[test]
