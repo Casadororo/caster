@@ -1242,8 +1242,9 @@ mod tests {
 
     #[test]
     fn gate_resumable_steps() {
+        const BUDGET: Duration = Duration::from_secs(5);
         let cfg = "schema = 1\n[project]\nid = \"fixture\"\n[gate]\n\
-                   verify = [\"echo one >> steps.out\", \"sleep 2 && echo two >> steps.out\", \"echo three >> steps.out\"]\n";
+                   verify = [\"echo one >> steps.out\", \"sleep 6 && echo two >> steps.out\", \"echo three >> steps.out\"]\n";
         let repo = FixtureRepo::new("main").config(cfg);
         std::fs::write(repo.root().join(".gitignore"), "steps.out\n").unwrap();
         repo.git(&["add", ".gitignore"]);
@@ -1258,8 +1259,9 @@ mod tests {
         assert_eq!(plan.commands.len(), 3);
         let tree = git.write_tree().unwrap();
 
-        // A one-second budget: step 1 runs, step 2 runs past the budget, step 3 waits for the next call.
-        let first = run_steps(&ctx, &git, &common, &plan, &tree, Some(Duration::from_secs(1))).unwrap();
+        // A budget of a few seconds, which step 1 stays well within even on a loaded machine (where starting a shell
+        // can take a second): step 1 runs, step 2 runs past the budget, step 3 waits for the next call.
+        let first = run_steps(&ctx, &git, &common, &plan, &tree, Some(BUDGET)).unwrap();
         let Outcome::Paused { steps, next, total, .. } = first else {
             panic!("the first call pauses: {first:?}");
         };
@@ -1270,7 +1272,7 @@ mod tests {
         assert_eq!(ran, "one\ntwo\n");
 
         // The next call continues from step 3 and records the pass for the tree.
-        let second = run_steps(&ctx, &git, &common, &plan, &tree, Some(Duration::from_secs(1))).unwrap();
+        let second = run_steps(&ctx, &git, &common, &plan, &tree, Some(BUDGET)).unwrap();
         let Outcome::Finished(f) = second else {
             panic!("the second call finishes: {second:?}");
         };
@@ -1284,11 +1286,11 @@ mod tests {
         let ran = std::fs::read_to_string(repo.root().join("steps.out")).unwrap();
         assert_eq!(ran, "one\ntwo\nthree\n", "no step ran twice");
 
-        // Another tree starts over; step 2's known duration (2 s) now stops the call before it.
+        // Another tree starts over; step 2's known duration (6 s) now stops the call before it.
         repo.write("more.txt", "x\n");
         repo.git(&["add", "more.txt"]);
         let tree2 = git.write_tree().unwrap();
-        let third = run_steps(&ctx, &git, &common, &plan, &tree2, Some(Duration::from_secs(1))).unwrap();
+        let third = run_steps(&ctx, &git, &common, &plan, &tree2, Some(BUDGET)).unwrap();
         let Outcome::Paused { steps, next, .. } = third else {
             panic!("the third call pauses: {third:?}");
         };
@@ -1296,7 +1298,7 @@ mod tests {
         // Back on the first tree, the progress saved for the second one is not reused.
         repo.git(&["rm", "-q", "--cached", "more.txt"]);
         std::fs::remove_file(repo.root().join("more.txt")).unwrap();
-        let fourth = run_steps(&ctx, &git, &common, &plan, &tree, Some(Duration::from_secs(1))).unwrap();
+        let fourth = run_steps(&ctx, &git, &common, &plan, &tree, Some(BUDGET)).unwrap();
         let Outcome::Paused { steps, next, .. } = fourth else {
             panic!("the fourth call pauses: {fourth:?}");
         };
