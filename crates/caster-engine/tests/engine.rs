@@ -432,7 +432,7 @@ fn lane_worktree_is_created_on_launch_and_removed_after_merge() {
     assert_eq!(build.agent.as_ref().unwrap().cwd, fwd(&lane));
 
     // The build ends, the review runs in the same worktree, the engine merges.
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + Duration::from_secs(600);
     while !project.kinds().iter().any(|k| k == "merged") {
         assert!(Instant::now() < deadline, "no merge: {:#?}", step_states(&project));
         engine.tick().unwrap();
@@ -502,7 +502,7 @@ fn scripted_decide_and_fix_pin_the_review_and_record_the_fix() {
     });
     let mut engine = project.engine(Box::new(ScriptedAgents::new(script)));
     let _guard = engine.open().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + Duration::from_secs(600);
     while !project.kinds().iter().any(|k| k == "merged") {
         assert!(Instant::now() < deadline, "no merge: {:#?}", step_states(&project));
         engine.tick().unwrap();
@@ -563,12 +563,12 @@ fn stop_cancels_running_steps_and_leaves_them_resumable() {
             .into_iter()
             .find(|s| s.kind == StepKind::Build && s.state == StepState::Running)
     };
-    wait_for("the build to run", 120, || running().is_some());
+    wait_for("the build to run", 600, || running().is_some());
     let build = running().unwrap().step;
 
     // The owner's stop: the engine cancels the build, records it, releases its lock.
     files::request_stop(&ops, Utc::now()).unwrap();
-    let result = rx.recv_timeout(Duration::from_secs(60)).expect("the engine stops");
+    let result = rx.recv_timeout(Duration::from_secs(300)).expect("the engine stops");
     result.unwrap();
     runner.join().unwrap();
     assert!(calls.lock().unwrap().contains(&Call::Cancel { step: build.clone() }));
@@ -2097,7 +2097,7 @@ fn fake_item(name: &str, cwd: &Path, args: &[String], timeout_secs: u64) -> JobI
 
 /// An item that writes its pid to `marker` and exits 0: the marker says it ran.
 fn marker_item(name: &str, cwd: &Path, marker: &Path) -> JobItem {
-    fake_item(name, cwd, &["--pid-file".into(), fwd(marker)], 60)
+    fake_item(name, cwd, &["--pid-file".into(), fwd(marker)], 300)
 }
 
 fn job_task(step: &str, items: Vec<JobItem>) -> JobTask {
@@ -2122,10 +2122,10 @@ fn hand_result(dir: &Path, n: u32, name: &str, code: i32) -> String {
     text
 }
 
-/// Whether `pid` (read from a file) has ended, within 10 s.
+/// Whether `pid` (read from a file) has ended, within 60 s.
 fn ends_soon(pid_file: &Path) -> bool {
     let pid: u32 = std::fs::read_to_string(pid_file).unwrap().trim().parse().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         if caster_engine::process_started(pid).is_none() {
             return true;
@@ -2270,7 +2270,7 @@ fn job_item_timeout_kills_its_tree() {
     std::fs::create_dir_all(&work).unwrap();
     let bin = worker_bin(tmp.path());
     let (pid, child, after) = (work.join("pid"), work.join("child"), work.join("after"));
-    // The item spawns a sleeping child, then streams a line every 20 s; its timeout is 2 s.
+    // The item spawns a sleeping child, then streams a line every ten minutes; its timeout is 2 s.
     let slow = fake_item(
         "slow",
         &work,
@@ -2280,7 +2280,7 @@ fn job_item_timeout_kills_its_tree() {
             "--child-pid-file".into(),
             fwd(&child),
             "--delay-ms".into(),
-            "20000".into(),
+            "600000".into(),
         ],
         2,
     );
@@ -2290,7 +2290,7 @@ fn job_item_timeout_kills_its_tree() {
     let t0 = Instant::now();
     let (code, text) = run_worker(&bin, &dir, &job_env(&[(jobs::JOB_TOKEN_VAR, &nonce)]));
     assert_eq!(code, Some(0), "{text}");
-    assert!(t0.elapsed() < Duration::from_secs(15), "the timeout cut the item");
+    assert!(t0.elapsed() < Duration::from_secs(300), "the timeout cut the item");
     assert!(ends_soon(&pid), "the item was killed");
     assert!(ends_soon(&child), "and the child it started");
     assert!(!after.exists(), "the job stopped at the item that timed out");
@@ -2320,7 +2320,7 @@ fn job_results_are_written_create_new() {
         "squat",
         &work,
         &["--pid-file".into(), fwd(&files::job_result_path(&dir, 1))],
-        60,
+        300,
     );
     let after = work.join("after");
     let task = job_task(JOB_STEP, vec![squatter, marker_item("after", &work, &after)]);
@@ -2331,7 +2331,7 @@ fn job_results_are_written_create_new() {
     rec.step = JOB_STEP.into();
     rec.kind = StepKind::Worktree;
     rec.job = Some(job);
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     let end = loop {
         match runner.poll(&ctx, &mut rec) {
             JobPoll::Ended(end) => break end,
@@ -2427,23 +2427,23 @@ fn job_cancel_kills_the_worker_and_its_item() {
             "--child-pid-file".into(),
             fwd(&child),
             "--delay-ms".into(),
-            "20000".into(),
+            "600000".into(),
         ],
-        120,
+        1200,
     );
     let mut rec = StepRecord::default();
     rec.step = JOB_STEP.into();
     rec.kind = StepKind::Worktree;
     rec.job = Some(runner.start(&ctx, &job_task(JOB_STEP, vec![slow])).unwrap());
     let running = files::job_dir(&project.ops(), JOB_STEP).join(files::JOB_RUNNING_FILE);
-    assert!(appears(&child, 30) && appears(&running, 30), "the item runs");
+    assert!(appears(&child, 150) && appears(&running, 150), "the item runs");
     assert_eq!(runner.poll(&ctx, &mut rec), JobPoll::Running);
     assert!(runner.alive(rec.job.as_ref().unwrap()));
 
     runner.cancel(&mut rec);
     assert!(ends_soon(&pid), "the item was killed");
     assert!(ends_soon(&child), "and the child it started");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while runner.alive(rec.job.as_ref().unwrap()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -2483,12 +2483,12 @@ fn job_items_never_see_a_token() {
     std::fs::create_dir_all(&work).unwrap();
     let bin = worker_bin(tmp.path());
     let (overlaid, cleared) = (work.join("overlay.json"), work.join("clear.json"));
-    let mut overlay = fake_item("overlay", &work, &["--env-file".into(), fwd(&overlaid)], 60);
+    let mut overlay = fake_item("overlay", &work, &["--env-file".into(), fwd(&overlaid)], 300);
     overlay.env = JobEnv::Overlay {
         set: [("SET_HERE".to_string(), "1".to_string())].into(),
         remove: vec!["REMOVED".into()],
     };
-    let clear = fake_item("clear", &work, &["--env-file".into(), fwd(&cleared)], 60);
+    let clear = fake_item("clear", &work, &["--env-file".into(), fwd(&cleared)], 300);
     let (_, nonce) = jobs::create(&ops, &job_task(JOB_STEP, vec![overlay, clear]), Utc::now()).unwrap();
     let dir = files::job_dir(&ops, JOB_STEP);
     let value = format!("v-{}", std::process::id());
@@ -2601,7 +2601,7 @@ fn long_setup_job_does_not_block_tick() {
         lanes.contains(S1),
         "the lane is recorded before its command runs: {lanes}"
     );
-    assert!(appears(&pid, 60), "the command runs: {}", worker_log(&project, &step));
+    assert!(appears(&pid, 300), "the command runs: {}", worker_log(&project, &step));
 
     // The command holds until the test releases it: the ticks go on meanwhile, and none starts the build.
     for _ in 0..3 {
@@ -2635,7 +2635,7 @@ fn long_setup_job_does_not_block_tick() {
 
     // Released, the command ends; the tick that reads its end starts the build, in the lane's worktree.
     release_setup(&gate);
-    ticks_while_jobs_run(&mut engine, &project, "the build starts", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "the build starts", 600, || {
         !builds_of(&project, S1).is_empty()
     });
     let wt = files::read_step(&ops, &step).unwrap();
@@ -2806,7 +2806,7 @@ fn failed_setup_job_fails_the_launch() {
     let mut engine = project.engine_with_jobs(Box::new(agents), Box::new(ProcessJobs::new(worker_bin(&scratch))));
     let _guard = engine.open().unwrap();
     let step = engine.tick().unwrap().remove(0);
-    ticks_while_jobs_run(&mut engine, &project, "the setup job ends", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "the setup job ends", 600, || {
         files::read_step(&ops, &step).unwrap().state != StepState::Running
     });
     let wt = files::read_step(&ops, &step).unwrap();
@@ -2899,7 +2899,7 @@ fn recovered_job_reruns_only_missing_items() {
         &mut engine,
         &project,
         "the build starts after the recovered job",
-        120,
+        600,
         || !builds_of(&project, S1).is_empty(),
     );
     let rec = files::read_step(&ops, &step).unwrap();
@@ -2992,7 +2992,7 @@ fn recovery_starts_a_setup_job_whose_start_never_ran() {
     let rec = files::read_step(&ops, &step).unwrap();
     assert_eq!(rec.state, StepState::Running, "{rec:#?}");
     assert!(rec.job.as_ref().is_some_and(|j| j.pid.is_some()), "{rec:#?}");
-    ticks_while_jobs_run(&mut engine, &project, "the build starts after the job", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "the build starts after the job", 600, || {
         !builds_of(&project, S1).is_empty()
     });
     let rec = files::read_step(&ops, &step).unwrap();
@@ -3138,7 +3138,7 @@ fn proved_by(project: &Project, script: Script) -> (StepRecord, caster_contracts
     let bin = worker_bin(project.repo.scratch());
     let mut engine = project.engine_with_jobs(Box::new(ScriptedAgents::new(script)), Box::new(ProcessJobs::new(&bin)));
     let _guard = engine.open().unwrap();
-    ticks_while_jobs_run(&mut engine, project, "the proof step ends", 240, || {
+    ticks_while_jobs_run(&mut engine, project, "the proof step ends", 1200, || {
         proofs_of(project, S1)
             .first()
             .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
@@ -3454,7 +3454,7 @@ fn long_proof_job_does_not_block_tick() {
         Box::new(ProcessJobs::new(&bin)),
     );
     let guard = engine.open().unwrap();
-    ticks_while_jobs_run(&mut engine, &project, "the proof step starts", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "the proof step starts", 600, || {
         !proofs_of(&project, S1).is_empty()
     });
     let step = proofs_of(&project, S1).remove(0);
@@ -3463,14 +3463,14 @@ fn long_proof_job_does_not_block_tick() {
     assert_eq!((job.items, job.done), (2, 0), "the fingerprint and the one item");
     assert!(job.pid.is_some(), "{job:?}");
     assert!(
-        appears(&marker, 120),
+        appears(&marker, 600),
         "the instrument runs: {}",
         worker_log(&project, &step.step)
     );
 
     // The instrument holds: a push owed runs meanwhile, and the proof step stays running.
     project.git(&["update-ref", "refs/remotes/origin/main", "main~1"]);
-    ticks_while_jobs_run(&mut engine, &project, "the push runs", 60, || {
+    ticks_while_jobs_run(&mut engine, &project, "the push runs", 300, || {
         files::read_steps(&ops)
             .iter()
             .any(|s| s.kind == StepKind::Push && s.state == StepState::Done)
@@ -3495,7 +3495,7 @@ fn long_proof_job_does_not_block_tick() {
 
     // Released, the item ends; the tick that reads the job's end records the receipt.
     std::fs::write(&gate, "").unwrap();
-    ticks_while_jobs_run(&mut engine, &project, "the receipt", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "the receipt", 600, || {
         !receipts(&project).is_empty()
     });
     let done = files::read_step(&ops, &step.step).unwrap();
@@ -3564,7 +3564,7 @@ fn ftp_proved(project: &Project, bin: &Path, steps: Vec<ScriptStep>, id: &str) -
         Box::new(ProcessJobs::new(bin)),
     );
     let guard = engine.open().unwrap();
-    ticks_while_jobs_run(&mut engine, project, "the proof step ends", 240, || {
+    ticks_while_jobs_run(&mut engine, project, "the proof step ends", 1200, || {
         proofs_of(project, id)
             .first()
             .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
@@ -4469,7 +4469,7 @@ fn instrument_kill_table_waits_for_allow() {
         Box::new(ProcessJobs::new(&bin)),
     );
     let guard = engine.open().unwrap();
-    ticks_while_jobs_run(&mut engine, &project, "the merge ends", 240, || {
+    ticks_while_jobs_run(&mut engine, &project, "the merge ends", 1200, || {
         files::read_steps(&project.ops())
             .iter()
             .any(|s| s.kind == StepKind::Merge && matches!(s.state, StepState::Done | StepState::Failed))
@@ -4577,7 +4577,7 @@ fn stage_root(project: &Project) -> std::path::PathBuf {
 
 /// Ticks until `G1-S1`'s first review runs with its copy staged; returns the step and the copy.
 fn review_staged(engine: &mut Engine, project: &Project) -> (StepRecord, std::path::PathBuf) {
-    ticks_while_jobs_run(engine, project, "the review runs with its copy", 240, || {
+    ticks_while_jobs_run(engine, project, "the review runs with its copy", 1200, || {
         reviews_of(project, S1).first().is_some_and(|s| {
             s.state == StepState::Running && caster_engine::evidence::read_listing(&project.ops(), &s.step).is_some()
         })
@@ -4644,7 +4644,7 @@ fn evidence_copy_refuses_reparse_point() {
     assert!(link_dir(&outside, &base), "the link could not be made");
     let (mut engine, calls) = evidence_engine(&project, 0);
     let _guard = engine.open().unwrap();
-    ticks_while_jobs_run(&mut engine, &project, "the review ends", 240, || {
+    ticks_while_jobs_run(&mut engine, &project, "the review ends", 1200, || {
         reviews_of(&project, S1).first().is_some_and(|s| s.ended_at.is_some())
     });
     let review = reviews_of(&project, S1).remove(0);
@@ -4675,7 +4675,7 @@ fn evidence_extra_file_blocks_review() {
     let receipt = receipts(&project).remove(0);
     let kept = project.ops().join(&receipt.items[0].evidence);
     std::fs::write(kept.join("planted.txt"), "planted\n").unwrap();
-    ticks_while_jobs_run(&mut engine, &project, "both review attempts end", 240, || {
+    ticks_while_jobs_run(&mut engine, &project, "both review attempts end", 1200, || {
         let r = reviews_of(&project, S1);
         r.len() == 2 && r.iter().all(|s| s.ended_at.is_some())
     });
@@ -4746,7 +4746,7 @@ fn evidence_rehash_mismatch_blocks_review_record() {
     );
     // A staged file changes while the review runs: the review is not recorded.
     tamper(&copy.join("alpha.check/shot.txt"), "tampered\n");
-    ticks_while_jobs_run(&mut engine, &project, "the review ends", 240, || {
+    ticks_while_jobs_run(&mut engine, &project, "the review ends", 1200, || {
         reviews_of(&project, S1).first().is_some_and(|s| s.ended_at.is_some())
     });
     let ended = reviews_of(&project, S1).remove(0);
@@ -5055,10 +5055,10 @@ fn display_lease_serializes_proof_job_and_lane() {
     let _guard = engine.open().unwrap();
 
     // The lane holds the display: G1-S1 built, its proof waits for it, and says so. By day it also waits for the
-    // owner's `machine` act (specialists §8), made once the engine queued it. Each wait allows 300 s: the jobs'
+    // owner's `machine` act (specialists §8), made once the engine queued it. Each wait allows 600 s: the jobs'
     // workers and the scripted steps run beside the ticks, and a machine running other builds stretched one wait
     // past 120 s.
-    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the lane", 300, || {
+    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the lane", 600, || {
         engine_reason(&project).contains("the proof of G1-S1 waits for `@machine/display`, which G1-S2's lane holds")
     });
     assert!(machine_queue(&project).iter().any(|w| w.slice == S1));
@@ -5089,7 +5089,7 @@ fn display_lease_serializes_proof_job_and_lane() {
     );
 
     // The lane built, the proof runs; its job holds the display.
-    ticks_while_jobs_run(&mut engine, &project, "the proof step starts", 300, || {
+    ticks_while_jobs_run(&mut engine, &project, "the proof step starts", 600, || {
         !steps_of(&project, S1, StepKind::Proof).is_empty()
     });
     let lane = steps_of(&project, S2, StepKind::Build).remove(0);
@@ -5100,7 +5100,7 @@ fn display_lease_serializes_proof_job_and_lane() {
         "the proof started after the lane ended"
     );
     assert!(
-        appears(&marker, 120),
+        appears(&marker, 600),
         "the instrument runs: {}",
         worker_log(&project, &job.step)
     );
@@ -5118,7 +5118,7 @@ fn display_lease_serializes_proof_job_and_lane() {
     // While the job runs, a slice on no lease launches, and G1-S3 on the display does not.
     project.briefed(S4, "Add the fourth", "docs/four.txt");
     project.push();
-    ticks_while_jobs_run(&mut engine, &project, "G1-S4 launches", 300, || {
+    ticks_while_jobs_run(&mut engine, &project, "G1-S4 launches", 600, || {
         !steps_of(&project, S4, StepKind::Build).is_empty()
     });
     for _ in 0..3 {
@@ -5132,7 +5132,7 @@ fn display_lease_serializes_proof_job_and_lane() {
 
     // The job ends: the display is free, and G1-S3 launches.
     std::fs::write(&gate, "").unwrap();
-    ticks_while_jobs_run(&mut engine, &project, "G1-S3 launches", 300, || {
+    ticks_while_jobs_run(&mut engine, &project, "G1-S3 launches", 600, || {
         !steps_of(&project, S3, StepKind::Worktree).is_empty()
     });
     let ended = files::read_step(&ops, &job.step).unwrap();
@@ -5222,7 +5222,7 @@ fn display_job_waits_by_day_without_the_act() {
         "the proof of G1-S1 waits for the owner's `caster machine` or the night window {window} (its items take \
          `@machine/display`)"
     );
-    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the machine", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the machine", 600, || {
         engine_reason(&project).contains(&waits)
     });
     for _ in 0..3 {
@@ -5268,7 +5268,7 @@ fn display_job_waits_by_day_without_the_act() {
     assert_eq!(card.id, None);
     // The night window opens: the proof runs with no act, and the card is gone.
     clock.set(t0 + chrono::Duration::minutes(90));
-    ticks_while_jobs_run(&mut engine, &project, "the proof step ends", 240, || {
+    ticks_while_jobs_run(&mut engine, &project, "the proof step ends", 1200, || {
         proofs_of(&project, S1)
             .first()
             .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
@@ -5314,7 +5314,7 @@ fn machine_act_lets_queued_display_work_run() {
     // No night window: by day all day, the proof waits for the owner.
     let waits = "the proof of G1-S1 waits for the owner's `caster machine` (its items take `@machine/display`; \
                  `[proof] night` sets no window)";
-    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the machine", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the machine", 600, || {
         engine_reason(&project).contains(waits)
     });
     assert!(proofs_of(&project, S1).is_empty());
@@ -5337,7 +5337,7 @@ fn machine_act_lets_queued_display_work_run() {
     let started = proofs_of(&project, S1);
     assert_eq!(started.len(), 1, "{:#?}", step_states(&project));
     assert!(!engine_reason(&project).contains("waits for the owner's `caster machine`"));
-    ticks_while_jobs_run(&mut engine, &project, "the proof step ends", 240, || {
+    ticks_while_jobs_run(&mut engine, &project, "the proof step ends", 1200, || {
         proofs_of(&project, S1)
             .first()
             .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
@@ -5355,7 +5355,7 @@ fn machine_act_lets_queued_display_work_run() {
     project.briefed(S2, "Add the second", "src/two.txt");
     project.push();
     let waits = waits.replace(S1, S2);
-    ticks_while_jobs_run(&mut engine, &project, "the later proof waits", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "the later proof waits", 600, || {
         engine_reason(&project).contains(&waits)
     });
     for _ in 0..3 {
@@ -5618,7 +5618,7 @@ fn night_receipts(project: &Project) -> Vec<caster_contracts::proof::Receipt> {
 
 /// Ticks until the night job has `n` steps and the last one ended; asserts it ended done.
 fn night_ran(engine: &mut Engine, project: &Project, n: usize) -> StepRecord {
-    ticks_while_jobs_run(engine, project, "the night job ends", 240, || {
+    ticks_while_jobs_run(engine, project, "the night job ends", 1200, || {
         let steps = night_steps(project);
         steps.len() == n
             && steps
@@ -5961,7 +5961,7 @@ fn keep_awake_holder_lives_only_while_night_job_queued() {
     let pid = engine.awake_pid().expect("the holder runs while the job is queued");
     assert!(caster_io::proc::pid_alive(pid));
     // The build ends, the job starts and runs: the same holder lives on.
-    ticks_while_jobs_run(&mut engine, &project, "the night job starts", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "the night job starts", 600, || {
         !night_steps(&project).is_empty()
     });
     assert_eq!(engine.awake_pid(), Some(pid));
@@ -6087,7 +6087,7 @@ fn first_exam_merge_writes_debt_from_regression_failures() {
         Box::new(ProcessJobs::new(&bin)),
     );
     let _guard = engine.open().unwrap();
-    ticks_while_jobs_run(&mut engine, &project, "the debt step ends", 240, || {
+    ticks_while_jobs_run(&mut engine, &project, "the debt step ends", 1200, || {
         debt_steps(&project)
             .first()
             .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))

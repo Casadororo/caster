@@ -78,6 +78,17 @@ fn log_tail(ops: &Path) -> String {
     lines[lines.len().saturating_sub(30)..].join("\n")
 }
 
+/// Fails the test at the first failed step: a failed step is final, and every test here ends asserting each step
+/// done, so its wait stops there instead of at a deadline set for a loaded machine.
+fn no_step_failed(ops: &Path) {
+    let failed: Vec<_> = files::read_steps(ops)
+        .into_iter()
+        .filter(|s| s.state == StepState::Failed)
+        .map(|s| (s.kind, s.slice, s.error))
+        .collect();
+    assert!(failed.is_empty(), "a step failed: {failed:#?}\n{}", log_tail(ops));
+}
+
 #[test]
 fn engine_start_launches_a_lane_merges_and_pushes_end_to_end() {
     let project = Project::new();
@@ -144,7 +155,7 @@ fn engine_start_launches_a_lane_merges_and_pushes_end_to_end() {
 
     // The slice is launched, built, reviewed, merged and pushed: the origin's main holds the greeting.
     let origin = fwd(project.repo.origin());
-    let deadline = Instant::now() + Duration::from_secs(180);
+    let deadline = Instant::now() + Duration::from_secs(900);
     loop {
         let head = project.git(&["rev-parse", "HEAD"]);
         let pushed = project
@@ -163,9 +174,10 @@ fn engine_start_launches_a_lane_merges_and_pushes_end_to_end() {
             "the engine ended early:\n{}",
             log_tail(&ops)
         );
+        no_step_failed(&ops);
         assert!(
             Instant::now() < deadline,
-            "no push in 180 s: {:#?}\n{}",
+            "no push in 900 s: {:#?}\n{}",
             files::read_steps(&ops)
                 .iter()
                 .map(|s| (s.kind, s.state, s.error.clone()))
@@ -219,7 +231,7 @@ fn engine_start_launches_a_lane_merges_and_pushes_end_to_end() {
     );
 
     // The owner's stop: the engine ends and releases its lock.
-    let stopped = reg.run_json(&ctx, "engine.stop", json!({"wait": 60})).unwrap().json;
+    let stopped = reg.run_json(&ctx, "engine.stop", json!({"wait": 300})).unwrap().json;
     assert_eq!(
         (stopped["was_running"].clone(), stopped["stopped"].clone()),
         (json!(true), json!(true))
@@ -341,7 +353,7 @@ fn engine_start_briefs_builds_reviews_merges_and_pushes_through_claude_p() {
 
     // The slice is briefed, launched, built, reviewed, merged and pushed: the origin's main holds the greeting.
     let origin = fwd(project.repo.origin());
-    let deadline = Instant::now() + Duration::from_secs(240);
+    let deadline = Instant::now() + Duration::from_secs(1200);
     let kinds = |state: StepState| -> Vec<StepKind> {
         files::read_steps(&ops)
             .iter()
@@ -367,9 +379,10 @@ fn engine_start_briefs_builds_reviews_merges_and_pushes_through_claude_p() {
             "the engine ended early:\n{}",
             log_tail(&ops)
         );
+        no_step_failed(&ops);
         assert!(
             Instant::now() < deadline,
-            "no merge and push in 240 s: {:#?}\n{}",
+            "no merge and push in 1200 s: {:#?}\n{}",
             files::read_steps(&ops)
                 .iter()
                 .map(|s| (s.kind, s.state, s.error.clone()))
@@ -422,7 +435,7 @@ fn engine_start_briefs_builds_reviews_merges_and_pushes_through_claude_p() {
     assert_eq!(costs.len(), 3, "brief, build and review cost: {costs:#?}");
 
     // The owner's stop.
-    let stopped = reg.run_json(&ctx, "engine.stop", json!({"wait": 60})).unwrap().json;
+    let stopped = reg.run_json(&ctx, "engine.stop", json!({"wait": 300})).unwrap().json;
     assert_eq!(stopped["stopped"], json!(true));
 }
 
@@ -544,7 +557,7 @@ fn engine_start_plans_briefs_builds_reviews_decides_fixes_merges_and_pushes() {
 
     // Both slices merge and main is pushed.
     let origin = fwd(project.repo.origin());
-    let deadline = Instant::now() + Duration::from_secs(480);
+    let deadline = Instant::now() + Duration::from_secs(2400);
     let steps = || -> Vec<(StepKind, StepState, Option<String>, Option<String>)> {
         files::read_steps(&ops)
             .into_iter()
@@ -572,9 +585,10 @@ fn engine_start_plans_briefs_builds_reviews_decides_fixes_merges_and_pushes() {
             "the engine ended early:\n{}",
             log_tail(&ops)
         );
+        no_step_failed(&ops);
         assert!(
             Instant::now() < deadline,
-            "no two merges and a push in 480 s: {now:#?}\n{}",
+            "no two merges and a push in 2400 s: {now:#?}\n{}",
             log_tail(&ops)
         );
         std::thread::sleep(Duration::from_millis(250));
@@ -649,6 +663,6 @@ fn engine_start_plans_briefs_builds_reviews_decides_fixes_merges_and_pushes() {
     assert_eq!(kinds.iter().filter(|k| *k == "merged").count(), 2);
 
     // The owner's stop.
-    let stopped = reg.run_json(&ctx, "engine.stop", json!({"wait": 60})).unwrap().json;
+    let stopped = reg.run_json(&ctx, "engine.stop", json!({"wait": 300})).unwrap().json;
     assert_eq!(stopped["stopped"], json!(true));
 }

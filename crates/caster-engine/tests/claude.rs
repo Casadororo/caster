@@ -133,14 +133,20 @@ fn engine_with_env(project: &Project, agents: ClaudeAgents, queue: &Queue, extra
     )
 }
 
-/// The silence that stalls a run in these tests. A stall is a real timeout, so it stays a duration: long enough
-/// that a run the test expects to speak (a resume that streams at once) still starts, spawns and writes its first
-/// line before it on a machine running other tests, while the tests' silent fakes (60 s between lines) stall it.
-const STALL: Duration = Duration::from_secs(15);
+/// The silence that stalls a run in these tests. A stall is a real timeout, so it stays a duration, and the stall
+/// tests wait it out: long enough that a run the test expects to speak (a resume that commits, then streams) still
+/// starts, spawns and writes its first line before it on a machine running other tests (6 s was not), while the
+/// tests' silent fakes ([`SILENT_MS`]) stall it.
+const STALL: Duration = Duration::from_secs(30);
+
+/// The delay between the lines of a fake the test never lets speak again (it is stopped, stalls, times out or is
+/// left running), in `FAKE_EXEC_DELAY_MS`: ten minutes, longer than any wait of the test, so a loaded machine that
+/// stretches the waits does not let the fake speak first.
+const SILENT_MS: &str = "600000";
 
 /// How long a test waits for a process or a file an event makes appear (a pid file, a process's end): an upper
 /// bound for a loaded machine, not a pause; the wait ends at the event.
-const EVENT_WAIT: Duration = Duration::from_secs(30);
+const EVENT_WAIT: Duration = Duration::from_secs(150);
 
 fn agents() -> ClaudeAgents {
     ClaudeAgents::new(fake_exec())
@@ -338,7 +344,7 @@ fn build_step_records_the_lane_report() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
 
@@ -410,7 +416,7 @@ fn build_step_tree_is_killed_at_normal_end() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let build = first(&project, StepKind::Build).unwrap();
@@ -438,7 +444,7 @@ fn review_step_records_the_structured_review() {
         &mut engine,
         &project,
         "the review ends",
-        120,
+        600,
         ended(&project, StepKind::Review),
     );
 
@@ -498,7 +504,7 @@ fn brief_step_writes_lints_sends_findings_back_and_commits() {
         &mut engine,
         &project,
         "the brief ends",
-        120,
+        600,
         ended(&project, StepKind::Brief),
     );
 
@@ -615,7 +621,7 @@ fn two_brief_steps_at_once_each_commit_with_a_gate_pass_for_its_tree() {
         &mut engine,
         &project,
         "the first brief ends while the second runs",
-        120,
+        600,
         |_| {
             brief_of(S1).is_some_and(|s| s.state.is_final())
                 && brief_of(S2).is_some_and(|s| s.state == StepState::Running)
@@ -638,7 +644,7 @@ fn two_brief_steps_at_once_each_commit_with_a_gate_pass_for_its_tree() {
     );
 
     queue.release("02-brief");
-    tick_until(&mut engine, &project, "the second brief ends", 120, |_| {
+    tick_until(&mut engine, &project, "the second brief ends", 600, |_| {
         brief_of(S2).is_some_and(|s| s.state.is_final())
     });
     let two = brief_of(S2).unwrap();
@@ -895,7 +901,7 @@ fn step_argv_env_and_token_follow_the_role() {
     );
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the review runs", 60, |_| {
+    tick_until(&mut engine, &project, "the review runs", 300, |_| {
         queue.dump("01-review").is_file()
     });
     // The run's token, read while the SessionStart hook would still run (a hook's event line is no stream line):
@@ -911,7 +917,7 @@ fn step_argv_env_and_token_follow_the_role() {
         &mut engine,
         &project,
         "the first stream line removes the token",
-        60,
+        300,
         |_| tokens_left(&project).is_empty(),
     );
     assert!(
@@ -923,7 +929,7 @@ fn step_argv_env_and_token_follow_the_role() {
         &mut engine,
         &project,
         "the review ends",
-        120,
+        600,
         ended(&project, StepKind::Review),
     );
     let review = first(&project, StepKind::Review).unwrap();
@@ -1060,7 +1066,7 @@ fn bad_output_is_sent_back_once_then_fails() {
         &mut engine,
         &project,
         "the review ends",
-        120,
+        600,
         ended(&project, StepKind::Review),
     );
 
@@ -1101,7 +1107,7 @@ fn bad_output_is_sent_back_once_then_fails() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let build = first(&project, StepKind::Build).unwrap();
@@ -1127,7 +1133,7 @@ fn a_stall_is_resumed_once_then_fails() {
             name,
             &[first, init(), said("Thinking."), result(REPORT_AT_HEAD, None)],
             &[
-                ("FAKE_EXEC_DELAY_MS", "60000".into()),
+                ("FAKE_EXEC_DELAY_MS", SILENT_MS.into()),
                 ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join(pid))),
                 ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump(name))),
                 // Each run starts a sleeping child: the stall kills the whole tree.
@@ -1139,7 +1145,7 @@ fn a_stall_is_resumed_once_then_fails() {
     agents.stall = Some(STALL);
     let mut engine = engine_for(&project, agents, &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the resume runs", 60, |_| {
+    tick_until(&mut engine, &project, "the resume runs", 300, |_| {
         queue.dump("02-build-resumed").is_file()
     });
     let resume_token = token_of(&project, &nonce_of(&queue.read_dump("02-build-resumed")));
@@ -1147,7 +1153,7 @@ fn a_stall_is_resumed_once_then_fails() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
 
@@ -1195,7 +1201,7 @@ fn a_step_past_its_timeout_fails() {
         "01-build",
         &[init(), result(REPORT_AT_HEAD, None)],
         &[
-            ("FAKE_EXEC_DELAY_MS", "60000".into()),
+            ("FAKE_EXEC_DELAY_MS", SILENT_MS.into()),
             ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join("01.pid"))),
         ],
     );
@@ -1209,14 +1215,15 @@ fn a_step_past_its_timeout_fails() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
 
     let build = first(&project, StepKind::Build).unwrap();
     assert_eq!(build.state, StepState::Failed, "{build:#?}");
     assert!(build.error.as_deref().unwrap().starts_with("timed out"), "{build:#?}");
-    assert!(started.elapsed() < Duration::from_secs(60), "{:?}", started.elapsed());
+    // Cut by its 2 s timeout, long before the fake's next line (SILENT_MS) would end it.
+    assert!(started.elapsed() < Duration::from_secs(300), "{:?}", started.elapsed());
     assert!(build.ran_ms >= 1500, "the run time is on the record: {build:#?}");
     assert_eq!(of_type(&stream(&project, &build.step), "system").len(), 1, "no resume");
     assert!(fake_exec_gone(&queue.dir.join("01.pid")), "the process was killed");
@@ -1242,7 +1249,7 @@ fn restart_follows_a_live_step_and_applies_its_result() {
     // The first engine starts the build, then ends without a stop (a crash): its lock goes, the build goes on.
     let mut first_engine = engine_for(&project, agents(), &queue);
     let guard = first_engine.open().unwrap();
-    tick_until(&mut first_engine, &project, "the build runs", 60, |_| {
+    tick_until(&mut first_engine, &project, "the build runs", 300, |_| {
         first(&project, StepKind::Build).is_some_and(|s| s.agent.is_some_and(|a| a.pid.is_some()))
     });
     drop(guard);
@@ -1265,7 +1272,7 @@ fn restart_follows_a_live_step_and_applies_its_result() {
         &mut next,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let rec = files::read_step(&project.ops(), &build.step).unwrap();
@@ -1299,7 +1306,7 @@ fn stop_cancels_and_the_next_start_resumes_the_session() {
         "01-build",
         &[init(), said("Building."), result(REPORT_AT_HEAD, None)],
         &[
-            ("FAKE_EXEC_DELAY_MS", "60000".into()),
+            ("FAKE_EXEC_DELAY_MS", SILENT_MS.into()),
             ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join("01.pid"))),
         ],
     );
@@ -1310,7 +1317,7 @@ fn stop_cancels_and_the_next_start_resumes_the_session() {
     );
     let mut engine_a = engine_for(&project, agents(), &queue);
     let guard = engine_a.open().unwrap();
-    tick_until(&mut engine_a, &project, "the build runs", 60, |_| {
+    tick_until(&mut engine_a, &project, "the build runs", 300, |_| {
         first(&project, StepKind::Build).is_some_and(|s| s.state == StepState::Running && s.agent.is_some())
     });
     let build = first(&project, StepKind::Build).unwrap().step;
@@ -1333,7 +1340,7 @@ fn stop_cancels_and_the_next_start_resumes_the_session() {
         &mut engine_b,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let rec = files::read_step(&project.ops(), &build).unwrap();
@@ -1371,7 +1378,7 @@ fn review_with(id: &str, sha: &str) -> Value {
 fn run_until_ended(project: &Project, agents: ClaudeAgents, queue: &Queue, kind: StepKind) -> StepRecord {
     let mut engine = engine_for(project, agents, queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, project, "the step ends", 120, ended(project, kind));
+    tick_until(&mut engine, project, "the step ends", 600, ended(project, kind));
     first(project, kind).unwrap()
 }
 
@@ -1482,7 +1489,7 @@ fn a_runs_token_goes_once_its_session_is_registered() {
     );
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the review runs", 60, |_| {
+    tick_until(&mut engine, &project, "the review runs", 300, |_| {
         queue.dump("01-review").is_file()
     });
     let nonce = nonce_of(&queue.read_dump("01-review"));
@@ -1505,7 +1512,7 @@ fn a_runs_token_goes_once_its_session_is_registered() {
     )
     .unwrap();
 
-    tick_until(&mut engine, &project, "the registration removes the token", 60, |_| {
+    tick_until(&mut engine, &project, "the registration removes the token", 300, |_| {
         tokens_left(&project).is_empty()
     });
     let lines = stream(&project, &review.step);
@@ -1518,7 +1525,7 @@ fn a_runs_token_goes_once_its_session_is_registered() {
         &mut engine,
         &project,
         "the review ends",
-        120,
+        600,
         ended(&project, StepKind::Review),
     );
     assert_eq!(first(&project, StepKind::Review).unwrap().state, StepState::Done);
@@ -1634,14 +1641,19 @@ fn a_failed_start_removes_its_token() {
     let missing = fwd(&project.repo.scratch().join("no-such-claude.exe"));
     let build = run_until_ended(&project, ClaudeAgents::new(missing), &queue, StepKind::Build);
     assert_eq!(build.state, StepState::Failed, "{build:#?}");
+    // The spawn fails on the run's thread, and the engine's thread waits at most `SPAWN_WAIT` for it: a failure
+    // within that wait fails the start, and a later one (a loaded machine's) reaches the step at a later poll as
+    // the run's end. Either way the step fails with the spawn's error, and the run's end removes its token.
     let error = build.error.clone().unwrap();
+    let at_start = error.starts_with("the agent did not start: claude did not start: PROVIDER_UNAVAILABLE: ");
+    let at_poll = error.starts_with("PROVIDER_UNAVAILABLE: ");
     assert!(
-        error.starts_with("the agent did not start: claude did not start: "),
+        (at_start || at_poll) && error.contains("could not be started"),
         "{error}"
     );
     assert!(
         tokens_left(&project).is_empty(),
-        "the token of a start that failed is removed: {:?}",
+        "the token of a run that never started is removed: {:?}",
         tokens_left(&project)
     );
 }
@@ -1672,7 +1684,7 @@ fn claude_auth_and_cargo_jobs_shape_the_step_environment() {
             &mut engine,
             &project,
             "the build ends",
-            120,
+            600,
             ended(&project, StepKind::Build),
         );
         let build = first(&project, StepKind::Build).unwrap();
@@ -1721,7 +1733,7 @@ fn the_user_configs_plugin_dir_goes_on_every_run_of_a_step() {
         "01-build",
         &[init(), said("Building."), result(REPORT_AT_HEAD, None)],
         &[
-            ("FAKE_EXEC_DELAY_MS", "60000".into()),
+            ("FAKE_EXEC_DELAY_MS", SILENT_MS.into()),
             ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join("01.pid"))),
             ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01"))),
         ],
@@ -1733,7 +1745,7 @@ fn the_user_configs_plugin_dir_goes_on_every_run_of_a_step() {
     );
     let mut engine_a = engine_for(&project, agents(), &queue);
     let guard = engine_a.open().unwrap();
-    tick_until(&mut engine_a, &project, "the build runs", 60, |_| {
+    tick_until(&mut engine_a, &project, "the build runs", 300, |_| {
         first(&project, StepKind::Build).is_some_and(|s| s.state == StepState::Running && s.agent.is_some())
     });
     let build = first(&project, StepKind::Build).unwrap().step;
@@ -1748,7 +1760,7 @@ fn the_user_configs_plugin_dir_goes_on_every_run_of_a_step() {
         &mut engine_b,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let rec = files::read_step(&project.ops(), &build).unwrap();
@@ -1807,19 +1819,20 @@ fn the_timeout_counts_run_time_not_downtime() {
     queue.push(
         "01-build",
         &[init(), said("Building."), result(REPORT_AT_HEAD, None)],
-        &[("FAKE_EXEC_DELAY_MS", "60000".into())],
+        &[("FAKE_EXEC_DELAY_MS", SILENT_MS.into())],
     );
     let mut resumed = commit_env();
     resumed.push(("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02"))));
     queue.push("02-build-resumed", &[init(), result(REPORT_AT_HEAD, None)], &resumed);
+    // A timeout the runs of a loaded machine still keep within: 300 s of run time, which three hours of downtime pass.
     let limited = || {
         let mut a = agents();
-        a.timeout = Some(Duration::from_secs(60));
+        a.timeout = Some(Duration::from_secs(300));
         a
     };
     let mut engine_a = engine_for(&project, limited(), &queue);
     let guard = engine_a.open().unwrap();
-    tick_until(&mut engine_a, &project, "the build runs", 60, |_| {
+    tick_until(&mut engine_a, &project, "the build runs", 300, |_| {
         first(&project, StepKind::Build).is_some_and(|s| s.agent.is_some_and(|a| a.pid.is_some()))
     });
     std::thread::sleep(Duration::from_millis(500));
@@ -1827,10 +1840,10 @@ fn the_timeout_counts_run_time_not_downtime() {
     drop(guard);
     let mut rec = first(&project, StepKind::Build).unwrap();
     assert!(
-        rec.ran_ms >= 500 && rec.ran_ms < 60_000,
+        rec.ran_ms >= 500 && rec.ran_ms < 300_000,
         "the stop wrote the run's time: {rec:#?}"
     );
-    // Three hours pass while no engine runs: the step started long before its 60 s timeout, but ran a second.
+    // Three hours pass while no engine runs: the step started long before its 300 s timeout, but ran a second.
     rec.started_at = Some(chrono::Utc::now() - chrono::Duration::hours(3));
     store::write_step(&project.ops(), &rec).unwrap();
 
@@ -1840,13 +1853,13 @@ fn the_timeout_counts_run_time_not_downtime() {
         &mut engine_b,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let rec = first(&project, StepKind::Build).unwrap();
     assert_eq!(rec.state, StepState::Done, "resumed, not timed out: {rec:#?}");
     assert!(queue.dump("02").is_file(), "the resume ran");
-    assert!(rec.ran_ms < 60_000, "{rec:#?}");
+    assert!(rec.ran_ms < 300_000, "{rec:#?}");
 }
 
 #[test]
@@ -1860,7 +1873,7 @@ fn a_refusal_before_a_restart_counts_after_it() {
         "02-build-again",
         &[init(), said("Fixing it."), result(REPORT_AT_HEAD, None)],
         &[
-            ("FAKE_EXEC_DELAY_MS", "60000".into()),
+            ("FAKE_EXEC_DELAY_MS", SILENT_MS.into()),
             ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02"))),
         ],
     );
@@ -1870,7 +1883,7 @@ fn a_refusal_before_a_restart_counts_after_it() {
     // The first engine sends the bad report back once; a stop cuts the second run.
     let mut engine_a = engine_for(&project, agents(), &queue);
     let guard = engine_a.open().unwrap();
-    tick_until(&mut engine_a, &project, "the send-back runs", 60, |_| {
+    tick_until(&mut engine_a, &project, "the send-back runs", 300, |_| {
         queue.dump("02").is_file()
             && first(&project, StepKind::Build)
                 .is_some_and(|s| s.refused == 1 && s.agent.is_some_and(|a| a.pid.is_some()))
@@ -1891,7 +1904,7 @@ fn a_refusal_before_a_restart_counts_after_it() {
         &mut engine_b,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let rec = first(&project, StepKind::Build).unwrap();
@@ -1909,7 +1922,7 @@ fn a_refusal_before_a_restart_counts_after_it() {
 }
 
 /// A build that a first engine starts and leaves running (it ends without a stop): its run streams its first
-/// lines, then waits a minute per line. Returns the second engine, opened with `agents`, and the step.
+/// lines, then waits [`SILENT_MS`] per line. Returns the second engine, opened with `agents`, and the step.
 fn followed_build(
     project: &Project,
     queue: &Queue,
@@ -1926,13 +1939,13 @@ fn followed_build(
             result(REPORT_AT_HEAD, None),
         ],
         &[
-            ("FAKE_EXEC_DELAY_MS", "60000".into()),
+            ("FAKE_EXEC_DELAY_MS", SILENT_MS.into()),
             ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join("01.pid"))),
         ],
     );
     let mut engine_a = engine_for(project, agents(), queue);
     let guard = engine_a.open().unwrap();
-    tick_until(&mut engine_a, project, "the build runs", 60, |_| {
+    tick_until(&mut engine_a, project, "the build runs", 300, |_| {
         first(project, StepKind::Build).is_some_and(|s| s.agent.is_some_and(|a| a.pid.is_some()))
     });
     drop(guard);
@@ -1972,7 +1985,7 @@ fn a_followed_step_stalls_times_out_and_stops_by_its_pid() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let rec = files::read_step(&project.ops(), &build.step).unwrap();
@@ -2000,7 +2013,7 @@ fn a_followed_step_stalls_times_out_and_stops_by_its_pid() {
         &mut engine,
         &project,
         "the build ends",
-        60,
+        300,
         ended(&project, StepKind::Build),
     );
     let rec = files::read_step(&project.ops(), &build.step).unwrap();
@@ -2076,7 +2089,7 @@ fn build_of(project: &Project, id: &str) -> Option<StepRecord> {
 
 /// Ticks until `id`'s build runs with a process, and returns it.
 fn build_running(engine: &mut Engine, project: &Project, id: &str) -> StepRecord {
-    tick_until(engine, project, "the build runs", 60, |_| {
+    tick_until(engine, project, "the build runs", 300, |_| {
         build_of(project, id)
             .is_some_and(|b| b.state == StepState::Running && b.agent.as_ref().is_some_and(|a| a.pid.is_some()))
     });
@@ -2085,7 +2098,7 @@ fn build_running(engine: &mut Engine, project: &Project, id: &str) -> StepRecord
 
 /// Ticks until `id`'s build waits on the owner, and returns it.
 fn build_waiting(engine: &mut Engine, project: &Project, id: &str) -> StepRecord {
-    tick_until(engine, project, "the build waits on the owner", 60, |_| {
+    tick_until(engine, project, "the build waits on the owner", 300, |_| {
         build_of(project, id).is_some_and(|b| b.state == StepState::WaitingOwner)
     });
     build_of(project, id).unwrap()
@@ -2170,9 +2183,9 @@ fn answer_through_the_cli(project: &Project, n: u32, text: &str) {
     );
 }
 
-/// Waits until the `fake-exec` whose pid is in `pid_file` has ended (at most 30 s).
+/// Waits until the `fake-exec` whose pid is in `pid_file` has ended (at most [`EVENT_WAIT`]).
 fn until_fake_exec_gone(pid_file: &Path) {
-    let until = Instant::now() + Duration::from_secs(30);
+    let until = Instant::now() + EVENT_WAIT;
     while !fake_exec_gone(pid_file) {
         assert!(Instant::now() < until, "the run never ended");
     }
@@ -2276,7 +2289,7 @@ fn a_step_ending_waiting_becomes_waiting_owner_and_blocks_its_slices() {
             ("FAKE_EXEC_COMMIT_MESSAGE", format!("{S3}: add the third file")),
         ],
     );
-    tick_until(&mut engine, &project, "G1-S3 is built", 120, |_| {
+    tick_until(&mut engine, &project, "G1-S3 is built", 600, |_| {
         build_of(&project, S3).is_some_and(|b| b.state.is_final())
     });
     assert_eq!(build_of(&project, S3).unwrap().state, StepState::Done);
@@ -2331,7 +2344,7 @@ fn answering_every_question_resumes_the_step_with_the_answers() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let done = build_of(&project, S1).unwrap();
@@ -2430,7 +2443,7 @@ fn release_resumes_now_and_names_defaults_and_unanswered() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let done = build_of(&project, S1).unwrap();
@@ -2473,7 +2486,7 @@ fn a_waiting_line_on_a_question_the_step_did_not_ask_is_a_normal_end() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let done = build_of(&project, S1).unwrap();
@@ -2505,7 +2518,7 @@ fn a_waiting_line_on_an_answered_question_is_a_normal_end() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let done = build_of(&project, S1).unwrap();
@@ -2539,7 +2552,7 @@ fn a_step_past_its_waiting_rounds_fails() {
     waiting.wait_rounds = MAX_WAIT_ROUNDS;
     store::write_step(&project.ops(), &waiting).unwrap();
     project.op("ask.answer", json!({"n": 1, "text": "Hi"}));
-    tick_until(&mut engine, &project, "the answered run runs", 60, |_| {
+    tick_until(&mut engine, &project, "the answered run runs", 300, |_| {
         build_of(&project, S1).is_some_and(|b| b.state == StepState::Running)
             && prompts(&project, &build.step).len() == 2
     });
@@ -2549,7 +2562,7 @@ fn a_step_past_its_waiting_rounds_fails() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let failed = build_of(&project, S1).unwrap();
@@ -2598,7 +2611,7 @@ fn a_release_before_the_step_waits_is_ignored() {
         &mut engine,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let done = build_of(&project, S1).unwrap();
@@ -2647,7 +2660,7 @@ fn a_waiting_step_stays_waiting_across_a_restart() {
         &mut engine_b,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let done = build_of(&project, S1).unwrap();
@@ -2669,7 +2682,7 @@ fn a_waiting_step_stays_waiting_across_a_restart() {
 
 /// Removes a directory, retrying while a process that just ended still holds it (Windows).
 fn remove_dir(dir: &Path) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while let Err(e) = std::fs::remove_dir_all(dir) {
         assert!(Instant::now() < until, "{}: {e}", dir.display());
         std::thread::sleep(Duration::from_millis(100));
@@ -2707,7 +2720,7 @@ fn a_resume_without_its_worktree_or_session_fails_the_step() {
             &mut engine,
             &project,
             "the build ends",
-            60,
+            300,
             ended(&project, StepKind::Build),
         );
         let failed = build_of(&project, S1).unwrap();
@@ -2776,7 +2789,7 @@ fn max_agents_and_a_hold_keep_an_answered_step_waiting_until_go() {
     // The owner holds: the running build goes on to its end, the answered one stays waiting.
     project.op("hold", json!({"reason": "a break"}));
     queue.release("02-build-s3");
-    tick_until(&mut engine, &project, "G1-S3 is built", 120, |_| {
+    tick_until(&mut engine, &project, "G1-S3 is built", 600, |_| {
         build_of(&project, S3).is_some_and(|b| b.state.is_final())
     });
     assert_eq!(build_of(&project, S3).unwrap().state, StepState::Done);
@@ -2792,7 +2805,7 @@ fn max_agents_and_a_hold_keep_an_answered_step_waiting_until_go() {
     assert_eq!(queue.left(), 1);
 
     project.op("go", json!({}));
-    tick_until(&mut engine, &project, "the first build ends", 120, |_| {
+    tick_until(&mut engine, &project, "the first build ends", 600, |_| {
         build_of(&project, S1).is_some_and(|b| b.state.is_final())
     });
     let done = build_of(&project, S1).unwrap();
@@ -2843,7 +2856,7 @@ fn a_waiting_end_read_back_after_a_crash_still_waits() {
         &mut engine_b,
         &project,
         "the build ends",
-        120,
+        600,
         ended(&project, StepKind::Build),
     );
     let done = build_of(&project, S1).unwrap();
@@ -2989,7 +3002,7 @@ fn an_empty_plan_is_planned_and_its_slices_created() {
     );
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the plan's slices are added", 120, |steps| {
+    tick_until(&mut engine, &project, "the plan's slices are added", 600, |steps| {
         any_ended(steps, StepKind::Slices)
     });
 
@@ -3060,7 +3073,7 @@ fn invalid_planned_slices_are_sent_back_once() {
     queue.push("03-plan-retry", &[init(), result("Planned.", Some(good))], &[]);
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the first plan step ends", 120, |steps| {
+    tick_until(&mut engine, &project, "the first plan step ends", 600, |steps| {
         any_ended(steps, StepKind::Plan)
     });
     assert!(
@@ -3092,7 +3105,7 @@ fn invalid_planned_slices_are_sent_back_once() {
     assert!(!sent[1].contains("AKIA"), "the secret is not echoed: {}", sent[1]);
 
     // The next attempt is a new step, in a new session: its plan goes in.
-    tick_until(&mut engine, &project, "the plan's slices are added", 120, |steps| {
+    tick_until(&mut engine, &project, "the plan's slices are added", 600, |steps| {
         any_ended(steps, StepKind::Slices)
     });
     let plans: Vec<(StepState, u32)> = files::read_steps(&project.ops())
@@ -3228,7 +3241,7 @@ fn findings_are_decided_and_recorded() {
         &mut engine,
         &project,
         "the decide step ends",
-        120,
+        600,
         ended(&project, StepKind::Decide),
     );
 
@@ -3313,7 +3326,7 @@ fn a_blocker_finding_is_decided_fix_or_sent_back() {
         &mut engine,
         &project,
         "the decide step ends",
-        120,
+        600,
         ended(&project, StepKind::Decide),
     );
 
@@ -3363,7 +3376,7 @@ fn a_merge_with_fix_items_becomes_a_fix_step_then_merges() {
     );
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the slice merges", 120, |steps| {
+    tick_until(&mut engine, &project, "the slice merges", 600, |steps| {
         steps
             .iter()
             .any(|s| s.kind == StepKind::Merge && s.state == StepState::Done)
@@ -3454,7 +3467,7 @@ fn a_fix_beyond_its_items_goes_back_to_review() {
     );
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "a review follows the fix", 120, |steps| {
+    tick_until(&mut engine, &project, "a review follows the fix", 600, |steps| {
         steps.iter().any(|s| s.kind == StepKind::Review)
     });
 
@@ -3509,7 +3522,7 @@ fn a_fix_report_naming_its_items_as_accepted_is_sent_back_then_recorded() {
     );
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the fix's report goes back", 120, |_| {
+    tick_until(&mut engine, &project, "the fix's report goes back", 600, |_| {
         queue.dump("02").is_file() && first(&project, StepKind::Fix).is_some_and(|s| s.refused == 1)
     });
     let reported = ledger(&project, "lane.reported");
@@ -3518,7 +3531,7 @@ fn a_fix_report_naming_its_items_as_accepted_is_sent_back_then_recorded() {
     assert!(shown["review"]["fixed"].is_null(), "no fix recorded: {shown:#}");
 
     queue.release("02-fix-again");
-    tick_until(&mut engine, &project, "the slice merges", 120, |steps| {
+    tick_until(&mut engine, &project, "the slice merges", 600, |steps| {
         steps
             .iter()
             .any(|s| s.kind == StepKind::Merge && s.state == StepState::Done)
@@ -3591,7 +3604,7 @@ fn a_charter_slices_fix_prompt_names_its_charter_writes() {
             &mut engine,
             &project,
             "the fix step ends",
-            120,
+            600,
             ended(&project, StepKind::Fix),
         );
         let fix = first(&project, StepKind::Fix).unwrap();
@@ -3651,7 +3664,7 @@ fn a_conflicting_merge_becomes_a_fix_step() {
     );
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the slice merges after its fix", 120, |steps| {
+    tick_until(&mut engine, &project, "the slice merges after its fix", 600, |steps| {
         steps
             .iter()
             .any(|s| s.kind == StepKind::Merge && s.state == StepState::Done)
@@ -3712,8 +3725,9 @@ fn a_usage_limit_holds_agent_steps_until_the_reset() {
     project.briefed(S2, "Add the farewell", FILE2);
     project.push();
     // Far enough ahead that a loaded machine still sees the cut before the reset: the worktree and the first
-    // launch can take several seconds when other builds share the CPU.
-    let reset_at = chrono::Utc::now().timestamp() + 60;
+    // launch took more than 30 s once while other builds shared the CPU. The test waits for the reset, so this lead
+    // is its length when all goes well.
+    let reset_at = chrono::Utc::now().timestamp() + 120;
     let reset = chrono::DateTime::from_timestamp(reset_at, 0).unwrap();
     let queue = Queue::new(&project);
     let mut cut = result(&format!("Claude AI usage limit reached|{reset_at}"), None);
@@ -3729,7 +3743,7 @@ fn a_usage_limit_holds_agent_steps_until_the_reset() {
     queue.push("03-review", &[init(), result("Reviewed.", Some(review_at_head()))], &[]);
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the limit cuts the build", 60, |_| {
+    tick_until(&mut engine, &project, "the limit cuts the build", 300, |_| {
         build_of(&project, S1).is_some_and(|b| b.state == StepState::Limited)
     });
 
@@ -3778,7 +3792,7 @@ fn a_usage_limit_holds_agent_steps_until_the_reset() {
     }
 
     // After the reset, the cut step resumes in its session, its interrupted turn continued, and ends.
-    tick_until(&mut engine, &project, "the cut build ends", 60, |_| {
+    tick_until(&mut engine, &project, "the cut build ends", 300, |_| {
         build_of(&project, S1).is_some_and(|b| b.state.is_final())
     });
     let done = build_of(&project, S1).unwrap();
@@ -3802,7 +3816,7 @@ fn a_usage_limit_holds_agent_steps_until_the_reset() {
         &mut engine,
         &project,
         "the review ends",
-        60,
+        300,
         ended(&project, StepKind::Review),
     );
     assert_eq!(first(&project, StepKind::Review).unwrap().state, StepState::Done);
@@ -3853,7 +3867,7 @@ fn a_step_cut_by_a_usage_limit_too_often_fails() {
     {
         let mut engine = engine_with_wait(&project, &queue, wait);
         let _guard = engine.open().unwrap();
-        tick_until(&mut engine, &project, "the first cut", 60, |_| {
+        tick_until(&mut engine, &project, "the first cut", 300, |_| {
             build_of(&project, S1).is_some_and(|b| b.state == StepState::Limited)
         });
         assert_eq!(queue.left(), 1, "the hold lasts");
@@ -3865,7 +3879,7 @@ fn a_step_cut_by_a_usage_limit_too_often_fails() {
     assert!(files::clear_limit(&project.ops()).is_ok());
     let mut engine = engine_with_wait(&project, &queue, wait);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the next cut fails the build", 60, |_| {
+    tick_until(&mut engine, &project, "the next cut fails the build", 300, |_| {
         build_of(&project, S1).is_some_and(|b| b.state.is_final())
     });
 
@@ -3902,7 +3916,7 @@ fn repeated_uncorroborated_limit_hits_hold_the_engine_until_a_start() {
     {
         let mut engine = engine_with_wait(&project, &queue, Duration::from_millis(200));
         let _guard = engine.open().unwrap();
-        tick_until(&mut engine, &project, "the fifth hit", 120, |_| {
+        tick_until(&mut engine, &project, "the fifth hit", 600, |_| {
             build_of(&project, S1).is_some_and(|b| b.limit_cuts == caster_engine::LIMIT_MAX_HITS)
         });
         assert!(engine.limit_stuck());
@@ -3936,7 +3950,7 @@ fn repeated_uncorroborated_limit_hits_hold_the_engine_until_a_start() {
     let mut engine = engine_with_wait(&project, &queue, Duration::from_millis(200));
     let _guard = engine.open().unwrap();
     assert!(!engine.limit_stuck());
-    tick_until(&mut engine, &project, "the cut build ends", 60, |_| {
+    tick_until(&mut engine, &project, "the cut build ends", 300, |_| {
         build_of(&project, S1).is_some_and(|b| b.state.is_final())
     });
     assert_eq!(build_of(&project, S1).unwrap().state, StepState::Done);
@@ -3959,13 +3973,13 @@ fn an_agent_step_that_ends_done_clears_the_hit_count() {
     queue.push("05-build", &[init(), result(REPORT_AT_HEAD, None)], &commit_env());
     let mut engine = engine_with_wait(&project, &queue, Duration::from_millis(200));
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "four hits", 120, |_| {
+    tick_until(&mut engine, &project, "four hits", 600, |_| {
         build_of(&project, S1).is_some_and(|b| b.limit_cuts == hits)
     });
     // The tick that recorded the fourth cut wrote it (a resume in the same tick ends only at a later one).
     let state = files::read_state(&project.ops()).unwrap();
     assert_eq!((state.limit_hits, state.limit_stuck), (hits, false));
-    tick_until(&mut engine, &project, "the build ends done", 60, |_| {
+    tick_until(&mut engine, &project, "the build ends done", 300, |_| {
         build_of(&project, S1).is_some_and(|b| b.state == StepState::Done)
     });
     let state = files::read_state(&project.ops()).unwrap();
@@ -3997,7 +4011,7 @@ fn resume_keeps_specialist_model() {
             name,
             &[init(), said(said_text)],
             &[
-                ("FAKE_EXEC_DELAY_MS", "60000".into()),
+                ("FAKE_EXEC_DELAY_MS", SILENT_MS.into()),
                 ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump(&name[..2]))),
                 (
                     "FAKE_EXEC_PID_FILE",
@@ -4008,7 +4022,7 @@ fn resume_keeps_specialist_model() {
     }
     let mut engine_a = engine_for(&project, agents(), &queue);
     let guard = engine_a.open().unwrap();
-    tick_until(&mut engine_a, &project, "the build runs", 60, |_| {
+    tick_until(&mut engine_a, &project, "the build runs", 300, |_| {
         first(&project, StepKind::Build).is_some_and(|s| s.state == StepState::Running && s.agent.is_some())
             && queue.dump("01").is_file()
     });
@@ -4037,7 +4051,7 @@ fn resume_keeps_specialist_model() {
     // The next start resumes the session on the specialist's model, and the record keeps its specialist.
     let mut engine_b = engine_for(&project, agents(), &queue);
     let _guard = engine_b.open().unwrap();
-    tick_until(&mut engine_b, &project, "the resume runs", 60, |_| {
+    tick_until(&mut engine_b, &project, "the resume runs", 300, |_| {
         queue.dump("02").is_file()
     });
     let dump = queue.read_dump("02");
@@ -4120,7 +4134,7 @@ fn display_name_never_reaches_any_prompt() {
             &mut engine,
             &project,
             "the plan step ends",
-            120,
+            600,
             ended(&project, StepKind::Plan),
         );
         let plan = first(&project, StepKind::Plan).unwrap();
@@ -4170,20 +4184,23 @@ fn display_name_never_reaches_any_prompt() {
             said("The wording is the owner's call."),
             result("I asked the owner.\nStatus: waiting on Q1", None),
         ],
-        &[("FAKE_EXEC_DELAY_MS", "1500".into())],
+        // Held after its first line until the test has registered the session and asked: an event, not a delay a
+        // loaded machine can outlast.
+        &[queue.gate("01-decide")],
     );
     let decided = json!({"decisions": [{"n": 1, "decision": "no_change", "reason": "It reads fine."}]});
     queue.push("02-decide-answered", &[init(), result("Decided.", Some(decided))], &[]);
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
     let decide_now = || first(&project, StepKind::Decide);
-    tick_until(&mut engine, &project, "the decide step runs", 60, |_| {
+    tick_until(&mut engine, &project, "the decide step runs", 300, |_| {
         decide_now().is_some_and(|d| d.state == StepState::Running && d.agent.as_ref().is_some_and(|a| a.pid.is_some()))
     });
     let running = decide_now().unwrap();
     register(&project, &running, Role::Decider);
     assert_eq!(ask_from(&project, &running.step, "Wording", None, &[]), 1);
-    tick_until(&mut engine, &project, "the decide step waits on the owner", 60, |_| {
+    queue.release("01-decide");
+    tick_until(&mut engine, &project, "the decide step waits on the owner", 300, |_| {
         decide_now().is_some_and(|d| d.state == StepState::WaitingOwner)
     });
     let answer = "Let Ana decide; LEAD agrees";
@@ -4192,7 +4209,7 @@ fn display_name_never_reaches_any_prompt() {
         &mut engine,
         &project,
         "the decide step ends",
-        120,
+        600,
         ended(&project, StepKind::Decide),
     );
     let done = decide_now().unwrap();
@@ -4275,7 +4292,7 @@ fn contract_carries_charter_from_integration_head() {
             name,
             &[init(), said("Building.")],
             &[
-                ("FAKE_EXEC_DELAY_MS", "60000".into()),
+                ("FAKE_EXEC_DELAY_MS", SILENT_MS.into()),
                 ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump(&name[..2]))),
                 (
                     "FAKE_EXEC_PID_FILE",
@@ -4286,7 +4303,7 @@ fn contract_carries_charter_from_integration_head() {
     }
     let mut engine_a = engine_for(&project, agents(), &queue);
     let guard = engine_a.open().unwrap();
-    tick_until(&mut engine_a, &project, "the build runs", 60, |_| {
+    tick_until(&mut engine_a, &project, "the build runs", 300, |_| {
         first(&project, StepKind::Build).is_some_and(|s| s.state == StepState::Running && s.agent.is_some())
             && queue.dump("01").is_file()
     });
@@ -4318,7 +4335,7 @@ fn contract_carries_charter_from_integration_head() {
     std::fs::write(&stale, "stale").unwrap();
     let mut engine_b = engine_for(&project, agents(), &queue);
     let _guard = engine_b.open().unwrap();
-    tick_until(&mut engine_b, &project, "the resume runs", 60, |_| {
+    tick_until(&mut engine_b, &project, "the resume runs", 300, |_| {
         queue.dump("02").is_file()
     });
     let dump = queue.read_dump("02");
@@ -4769,7 +4786,7 @@ fn head_brief(project: &Project) -> (StepRecord, PathBuf, String) {
         &mut engine,
         project,
         "the Head's brief ends",
-        120,
+        600,
         ended(project, StepKind::Brief),
     );
     engine.shutdown("test over").unwrap();
@@ -5073,7 +5090,7 @@ fn run_intake(
     rec.state = StepState::Running;
     rec.agent = Some(agent);
     meanwhile();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + Duration::from_secs(600);
     loop {
         match agents.poll(&ctx, &mut rec) {
             AgentPoll::Ended(end) => return (rec, end),
@@ -5415,7 +5432,7 @@ fn cancel_of_a_held_quote_drops_its_plan_and_lets_the_next_intake_run() {
         let ctx = intake_ctx(&project, &queue);
         let mut fresh = agents();
         let mut again = rec.clone();
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             match fresh.poll(&ctx, &mut again) {
                 AgentPoll::Ended(end) => break end,
@@ -5482,7 +5499,7 @@ fn engine_takes_in_open_requests_until_intake_has_answered() {
     queue.push("02-intake-r2", &[init(), result("Planned.", Some(work))], &[]);
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "R2's slices are added", 90, |steps| {
+    tick_until(&mut engine, &project, "R2's slices are added", 450, |steps| {
         steps.iter().any(|s| s.kind == StepKind::Slices && s.state.is_final())
     });
 
@@ -5761,7 +5778,7 @@ fn nonce_is_not_in_prompt_of_non_specialist_steps() {
             name,
             &[init(), said("Building.")],
             &[
-                ("FAKE_EXEC_DELAY_MS", "60000".into()),
+                ("FAKE_EXEC_DELAY_MS", SILENT_MS.into()),
                 (
                     "FAKE_EXEC_PID_FILE",
                     fwd(&queue.dir.join(format!("{}.pid", &name[..2]))),
@@ -5783,7 +5800,7 @@ fn nonce_is_not_in_prompt_of_non_specialist_steps() {
                 && s.agent.as_ref().is_some_and(|a| a.pid.is_some())
         })
     };
-    tick_until(&mut engine, &project, "both builds run", 120, |_| {
+    tick_until(&mut engine, &project, "both builds run", 600, |_| {
         [DOC, S1]
             .iter()
             .all(|id| running(id).is_some_and(|s| of_type(&stream(&project, &s.step), "system").len() == 1))
@@ -5858,7 +5875,7 @@ fn fake_claude_echo_read_from_a_tool_pauses_and_a_real_echo_is_taken_out() {
     queue.push("01-build", &[init(), read, result("Built.", None)], &[]);
     let mut engine = engine_for(&project, agents(), &queue);
     let _guard = engine.open().unwrap();
-    tick_until(&mut engine, &project, "the build ends", 120, |_| {
+    tick_until(&mut engine, &project, "the build ends", 600, |_| {
         files::read_state(&project.ops()).is_some_and(|s| !s.paused_specialists.is_empty())
     });
     let failed = first(&project, StepKind::Build).unwrap();
@@ -5893,7 +5910,7 @@ fn fake_claude_echo_read_from_a_tool_pauses_and_a_real_echo_is_taken_out() {
     project.briefed(DOC2, "Add the guide again", GUIDE);
     project.push();
     project.op("ask.answer", json!({"n": n, "text": "go on"}));
-    tick_until(&mut engine, &project, "the second build ends", 120, |steps| {
+    tick_until(&mut engine, &project, "the second build ends", 600, |steps| {
         steps
             .iter()
             .any(|s| s.kind == StepKind::Build && s.slice.as_deref() == Some(DOC2) && s.state.is_final())
@@ -5967,7 +5984,7 @@ fn structured_head_brief(before: &[Value], ends: bool, env: &[(&str, String)]) -
         &mut engine,
         &project,
         "the Head's brief ends",
-        120,
+        600,
         ended(&project, StepKind::Brief),
     );
     engine.shutdown("test over").unwrap();

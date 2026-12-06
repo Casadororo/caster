@@ -92,20 +92,22 @@ mod tests {
     fn engine_sessions_are_read_at_most_once_per_ttl() {
         let memo = Arc::new(Mutex::new(SessionsMemo::default()));
         let counting = Arc::new(Counting::default());
-        // A new source per tick, as each tick builds its context, over one memo.
-        let tick = || CachedSessions::new(counting.clone(), Arc::clone(&memo), Duration::from_millis(300));
+        // A new source per tick, as each tick builds its context, over one memo. The ticks that must hit the memo
+        // read it with the engine's TTL, which no loaded machine stretches these calls past; the stale read, with a
+        // TTL shorter than the sleep before it.
+        let tick = |ttl| CachedSessions::new(counting.clone(), Arc::clone(&memo), ttl);
         for _ in 0..5 {
-            assert_eq!(tick().sessions(false).unwrap().len(), 1);
+            assert_eq!(tick(SESSIONS_TTL).sessions(false).unwrap().len(), 1);
         }
         assert_eq!(counting.calls.load(Ordering::SeqCst), 1, "one read for five ticks");
-        tick().sessions(true).unwrap();
+        tick(SESSIONS_TTL).sessions(true).unwrap();
         assert_eq!(
             counting.calls.load(Ordering::SeqCst),
             2,
             "all sessions are a read of their own"
         );
-        std::thread::sleep(Duration::from_millis(350));
-        tick().sessions(false).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        tick(Duration::from_millis(20)).sessions(false).unwrap();
         assert_eq!(counting.calls.load(Ordering::SeqCst), 3, "a stale read is read again");
 
         // A failing read is kept as long: the CLI is not spawned again on each tick.
