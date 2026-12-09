@@ -98,17 +98,22 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         .filter(|s| s.state == caster_contracts::engine::StepState::WaitingOwner)
         .cloned()
         .collect();
+    // The engine's state: its machine queue (a debt job queued there has the integration head read, for its card)
+    // and its pauses.
+    let state_path = crate::engine::state_path(&p.ops_dir);
+    let state = crate::engine::read_state(&p.ops_dir);
+    let debt_queued = state
+        .as_ref()
+        .is_some_and(|s| s.machine.iter().any(|w| crate::proof::debt_of(&w.slice).is_some()));
     // The receipts that count, indexed once per evidence read, and the proofs due (specialists §7.3); the slices
     // their proof blocks (§5.4).
-    let mut proof = crate::proof::view(ctx, &e, &slices, &e.receipts);
+    let mut proof = crate::proof::view(ctx, &e, &slices, &e.receipts, debt_queued);
     proof.leases_at = crate::proof::leases_at(ctx, &e, &proof.integration);
     let blocked = crate::proof::blocks(&slices, &e.receipts, &e.ledger, &questions);
     // The specialists that start nothing (R-SPEC-05): the config's, the owner's and the engine's, in one place. A
     // `state.json` that is there but cannot be read stops every declared specialist, as the engine's start does when
     // it cannot read the owner's holds; the engine writes the file again at its next tick.
     let held = crate::engine::held_specialists(&e.ledger);
-    let state_path = crate::engine::state_path(&p.ops_dir);
-    let state = crate::engine::read_state(&p.ops_dir);
     // The machine (specialists §8): the jobs the engine queued for it, and the owner's newest act.
     proof.machine.at = crate::proof::machine_at(&e.ledger);
     proof.machine.queue = state.as_ref().map(|s| s.machine.clone()).unwrap_or_default();

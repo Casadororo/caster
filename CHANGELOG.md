@@ -106,6 +106,14 @@ All notable changes to caster are recorded here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **A debt measure that needs the screen waits for `caster machine` or the night.** The debt job over existing work
+  checked only the leases other work held, so one whose regression items take `@machine/display` started by day on
+  its own. It now waits as a slice's proof does: `caster next`'s machine card names its specialist, and the act (or
+  the night window) lets it run.
+- **The debt job no longer takes the night job's place, and no engine commit runs under it.** In the night window
+  the engine could start the debt over existing work instead of the night job that was due, and commit a measured
+  debt (which runs the gate) while the night job ran. The debt now waits for the night job, and the commit for its
+  end.
 - **The daily evidence gc keeps the night job's and the debt job's evidence.** It took `@ops/evidence/nightly/` and
   `@ops/evidence/debt@<specialist>/` for unmerged slices with no receipt, so it removed every night bundle, even
   under a night job still running, and the debt job's measure the day after. A job that may still run now keeps its

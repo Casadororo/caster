@@ -238,6 +238,11 @@ struct NightState {
     drains: bool,
 }
 
+/// Whether `s` is the night job's step (a proof step with no slice), queued or running.
+fn night_under_way(s: &StepRecord) -> bool {
+    s.kind == StepKind::Proof && s.slice.is_none() && matches!(s.state, StepState::Queued | StepState::Running)
+}
+
 /// The night job now ([`NightState`]).
 fn night_state(
     view: &TickView,
@@ -245,9 +250,7 @@ fn night_state(
     max_attempts: u32,
     run_started: Option<DateTime<Utc>>,
 ) -> NightState {
-    let running = steps.iter().any(|s| {
-        s.kind == StepKind::Proof && s.slice.is_none() && matches!(s.state, StepState::Queued | StepState::Running)
-    });
+    let running = steps.iter().any(night_under_way);
     let queued = !running
         && view
             .actions
@@ -1406,10 +1409,18 @@ impl Engine {
         self.raise_cards(&ctx, &view);
         // The machine queue (specialists §8): each due proof that takes a machine lease, at its pair, with when it was
         // first seen due; none of a specialist that starts nothing. The view read the queue this engine wrote last; a
-        // proof seen due for the first time now waits until a later act or the night.
+        // proof seen due for the first time now waits until a later act or the night. A debt job's entries are kept
+        // as they were: `plan_debt` keeps them.
         let stopped =
             |id: &str| specialist_for(&p.config, Some(id)).is_some_and(|sp| view.paused_specialists.contains_key(&sp));
+        let debts: Vec<MachineWait> = self
+            .machine
+            .iter()
+            .filter(|w| crate::proof::debt_of(&w.slice).is_some())
+            .cloned()
+            .collect();
         self.machine = caster_state::proof::machine_queue(&view.proof, &view.leases, stopped, &self.machine, ctx.now());
+        self.machine.extend(debts);
         // The night job under way, or queued and draining (specialists §8): no agent step resumes either.
         let night = night_state(
             &view,
@@ -2614,9 +2625,29 @@ impl Engine {
     /// a debt is measured again); a committed debt with entries raises the owner's card. A commit refused because a
     /// merge is staged or the integration worktree holds a change (`DIRTY_TREE`) waits in the batch for the next
     /// tick, its step running and saying why. While the owner's hold is active nothing is committed and the batch
-    /// waits. Returns whether a commit landed.
+    /// waits; so it does while the night job is under way (specialists §8): a commit runs the gate, the load a quiet
+    /// item must not measure, as a merge's does. Returns whether a commit landed.
     fn flush(&mut self, ctx: &Ctx, view: &TickView) -> bool {
         if self.batch.is_empty() || view.hold.active {
+            return false;
+        }
+        if files::read_steps(&self.ops).iter().any(night_under_way) {
+            let waits: Vec<StepRecord> = self
+                .batch
+                .values()
+                .map(|pending| {
+                    let mut waiting = pending.rec.clone();
+                    let mut lines = pending.lines.clone();
+                    lines.push("waits to commit: the night job runs, and a commit runs the gate".into());
+                    waiting.result = clip(&lines.join("\n"));
+                    waiting
+                })
+                .collect();
+            for waiting in waits {
+                if files::read_step(&self.ops, &waiting.step).is_none_or(|r| r.result != waiting.result) {
+                    self.persist(&waiting);
+                }
+            }
             return false;
         }
         let mut landed = false;
@@ -2665,8 +2696,17 @@ impl Engine {
     /// The debt job a tick starts (specialists §6.2, [`crate::commit::debts_due`]): for the first specialist whose
     /// debt is due, while no proof job runs, the owner's hold is not active, no merge is staged, the integration
     /// worktree is clean and no lease its regression items take is held; it goes before any slice's proof this tick
-    /// starts (the slices' regression runs need it). After `max_attempts` failures in a row it is left to the owner.
-    /// Each wait is named in the plan's reason.
+    /// starts (the slices' regression runs need it). The night job goes before it (specialists §8): while that job is
+    /// due and not left to the owner, or starts in this tick, the debt waits, so it neither takes the night job's
+    /// start nor its one proof slot; by day the night job is never due, so the debt waits for no more than the
+    /// night window. A debt whose runs take `@machine/display` or `@machine/quiet` waits by day as a slice's proof
+    /// does (specialists §8): the engine queues it in its machine queue at the integration head it measures (slice part
+    /// `debt@<specialist>`, kept across ticks and restarts in `state.json`, `next`'s machine card names it), and it
+    /// starts inside the night window at the head, or once the owner's `machine` act was recorded at or after it was
+    /// queued; a new head is a new job, queued afresh. After `max_attempts` failures in a row it is left to the owner.
+    /// The tick that plans the debt (past the hold, a running proof job and an unchanged head with nothing due) drops
+    /// the entry of a debt no longer due, left to the owner or measured at another head. Each wait is named in the
+    /// plan's reason, and the state word is `waiting` when the machine wait is all there is.
     fn plan_debt(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView, steps: &[StepRecord], plan: &mut Plan) {
         if view.hold.active {
             return;
@@ -2691,39 +2731,99 @@ impl Engine {
         // `next`'s proof view reads the exams only while a slice may need a proof: the debt needs none.
         let hv = caster_state::proof::head_view(ctx);
         let due = crate::commit::debts_due(ctx, p, &hv);
+        // Each due debt not left to the owner: its step's slice part, its tries, and the leases its runs take.
+        let max_attempts = self.opts.max_attempts.max(1);
+        let debts: Vec<(String, String, Tries, BTreeSet<String>)> = due
+            .iter()
+            .map(|id| {
+                let slice = crate::proof::debt_slice(id);
+                let t = tries(steps, StepKind::Proof, false, Some(&slice), DEBT_WHY, self.started_at);
+                let takes: BTreeSet<String> = hv
+                    .exams
+                    .get(id)
+                    .map(|e| {
+                        caster_state::proof::regression_runs(e, id)
+                            .runs
+                            .iter()
+                            .filter_map(|r| e.items.get(&r.item).and_then(|i| i.lease))
+                            .filter_map(caster_state::lease_token)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (id.clone(), slice, t, takes)
+            })
+            .collect();
+        // The machine queue's debt entries (specialists §8): one per due debt not left to the owner whose runs take
+        // the machine, at the head it measures, keeping the time it was first queued there.
+        let queued: Vec<MachineWait> = debts
+            .iter()
+            .filter(|(_, _, t, takes)| {
+                t.failed_in_row < max_attempts && takes.iter().any(|x| caster_state::proof::machine_lease(x))
+            })
+            .map(|(_, slice, _, _)| {
+                let same = |w: &&MachineWait| {
+                    w.slice == *slice && w.lane_head == hv.integration && w.integration == hv.integration
+                };
+                self.machine.iter().find(same).cloned().unwrap_or_else(|| {
+                    let mut w = MachineWait::default();
+                    w.slice = slice.clone();
+                    w.lane_head = hv.integration.clone();
+                    w.integration = hv.integration.clone();
+                    w.since = Some(ctx.now());
+                    w
+                })
+            })
+            .collect();
+        self.machine.retain(|w| crate::proof::debt_of(&w.slice).is_none());
+        self.machine.extend(queued);
         if due.is_empty() {
             self.debt_quiet = Some(head);
             return;
         }
         let mut notes: Vec<String> = Vec::new();
-        for id in due {
-            let slice = crate::proof::debt_slice(&id);
-            let t = tries(steps, StepKind::Proof, false, Some(&slice), DEBT_WHY, self.started_at);
-            if t.failed_in_row >= self.opts.max_attempts.max(1) {
-                notes.push(left_note("the debt job", Some(&slice), &t));
+        let mut machine_back = false;
+        // The night job first: queued (due in its window, not left to the owner) or started by this plan.
+        let night = night_state(view, steps, self.opts.max_attempts, self.started_at);
+        let night_starts = plan
+            .starts
+            .iter()
+            .any(|s| s.kind == StepKind::Proof && s.slice.is_none());
+        let after_night = night.queued || night.running || night_starts;
+        if after_night {
+            let verb = if due.len() == 1 { "waits" } else { "wait" };
+            notes.push(format!("the debt of {} {verb} for the night job", few(&due)));
+        }
+        for (id, slice, t, takes) in debts.iter().filter(|_| !after_night) {
+            if t.failed_in_row >= max_attempts {
+                notes.push(left_note("the debt job", Some(slice), t));
                 continue;
             }
             if let Some(why) = crate::commit::blocked(ctx, p) {
                 notes.push(format!("the debt of {id} waits: {why}"));
                 break;
             }
-            let takes: BTreeSet<&str> = hv
-                .exams
-                .get(&id)
-                .map(|e| {
-                    caster_state::proof::regression_runs(e, &id)
-                        .runs
-                        .iter()
-                        .filter_map(|r| e.items.get(&r.item).and_then(|i| i.lease))
-                        .filter_map(caster_state::lease_token)
-                        .collect()
-                })
-                .unwrap_or_default();
             if let Some(t) = takes
                 .iter()
-                .find(|t| view.leases.held.get(**t).is_some_and(|h| !h.is_empty()))
+                .find(|t| view.leases.held.get(t.as_str()).is_some_and(|h| !h.is_empty()))
             {
                 notes.push(format!("the debt of {id} waits for `{t}`, which is held"));
+                continue;
+            }
+            // By day, runs that take the machine wait for the owner's act recorded at or after the queue time, or for
+            // the night window at the head.
+            let machine: BTreeSet<String> = takes
+                .iter()
+                .filter(|x| caster_state::proof::machine_lease(x))
+                .cloned()
+                .collect();
+            let let_go = || {
+                let since = self.machine.iter().find(|w| w.slice == *slice).and_then(|w| w.since);
+                matches!((since, view.proof.machine.at), (Some(since), Some(at)) if since <= at)
+            };
+            if !machine.is_empty() && hv.night.opened.is_none() && !let_go() {
+                notes.push(format!("the debt of {id} waits for {}", hv.machine_wait(&machine)));
+                machine_back = true;
                 continue;
             }
             let mut action = own_action(DEBT_WHY);
@@ -2732,12 +2832,22 @@ impl Engine {
             plan.starts.push(Start {
                 kind: StepKind::Proof,
                 launch: false,
-                slice: Some(slice),
+                slice: Some(slice.clone()),
                 attempt: t.all + 1,
                 action,
                 request: None,
             });
+            // Its queue entry stays while the debt is due at this head, as a slice's does while its proof is due: a
+            // retry after a failed attempt the act let go needs no new act, and `next`'s card leaves out a debt
+            // whose step is under way.
             break;
+        }
+        if machine_back
+            && plan.state == EngineWord::Running
+            && plan.starts.is_empty()
+            && !steps.iter().any(|s| s.state == StepState::Running)
+        {
+            plan.state = EngineWord::Waiting;
         }
         if !notes.is_empty() {
             let notes = notes.join("; ");

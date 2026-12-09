@@ -6426,6 +6426,274 @@ fn regression_fails_only_on_new_debt() {
     assert!(item.note.contains("failing src/bad-new.txt"), "{}", item.note);
 }
 
+// The debt job beside the night job and the machine (specialists §6.2, §8): the night job goes first, no engine commit
+// runs its gate under it, and a debt whose items take the display waits for the night window or the owner's act.
+
+/// alpha's exam, owner-committed on the integration branch and pushed: the regression item `alpha.check` of
+/// [`DEBT_EXAM`] (with the line `lease`, when given) and the quiet `alpha.soak` in `[nightly]`; no `debt.toml` was ever
+/// there, so its debt is due. `[proof] night = window`.
+fn debt_night_project(window: &str, lease: &str) -> Project {
+    let project = Project::new();
+    project.team("");
+    project.configure(&format!(
+        "\n[proof]\ninstrument_paths = [\"tools/proof/**\"]\nnight = \"{window}\"\n"
+    ));
+    let check = DEBT_EXAM.replace(
+        "affected_by = [\"src/**\"]\n",
+        &format!("affected_by = [\"src/**\"]\n{lease}"),
+    );
+    let exam = format!(
+        "{check}\n[items.\"alpha.soak\"]\nkind = \"producer\"\ntier = \"simulation\"\nlabel = \"the soak holds\"\n\
+         instrument = \"tools/proof/soak.sh\"\nuses = [\"tools/proof/soak.sh\"]\nargs = \"{{out}}\"\nlease = \"quiet\"\n\n\
+         [items.\"alpha.soak\".threshold.load]\nvalue = 1.0\ndirection = \"lower_is_tighter\"\n\n\
+         [nightly]\nitems = [\"alpha.soak\"]\n"
+    );
+    owner_commits(
+        &project,
+        &[
+            ("src/bad-old.txt", "old work\n"),
+            ("src/fine.txt", "fine\n"),
+            ("specialists/alpha/proof/exam.toml", exam.as_str()),
+            ("tools/proof/check.sh", DEBT_SCRIPT),
+            ("tools/proof/soak.sh", SOAK),
+        ],
+        "Owner 2026-01-01: the work and alpha's exam",
+    );
+    project.push();
+    project
+}
+
+/// An engine of `project` on a clock fixed at `t0`, with no agent step scripted, `jobs`, and no keep-awake holder.
+fn clocked_engine(
+    project: &Project,
+    t0: chrono::DateTime<Utc>,
+    jobs: Box<dyn Jobs>,
+) -> (Engine, Arc<caster_op::fakes::FixedClock>) {
+    let clock = Arc::new(caster_op::fakes::FixedClock::new(t0));
+    let env = project.env_with(&[("CASTER_ENGINE", "1")]);
+    let at = clock.clone();
+    let factory: caster_engine::CtxFactory = Box::new(move |d: &Path| {
+        let mut ctx = caster::context_in(d, env.clone())?;
+        ctx.clock = at.clone();
+        Ok(ctx)
+    });
+    let mut opts = caster_engine::EngineOptions::default();
+    opts.tick = Duration::from_millis(100);
+    let engine = Engine::new(
+        project.root().to_path_buf(),
+        project.ops(),
+        factory,
+        Box::new(ScriptedAgents::new(Script::default())),
+        opts,
+    )
+    .with_jobs(jobs)
+    .with_awake(caster_engine::Awake::off());
+    (engine, clock)
+}
+
+/// The slice part of each job the fake jobs started, in order (`None`: the night job).
+fn job_starts(calls: &Arc<Mutex<Vec<JobCall>>>) -> Vec<Option<String>> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|c| match c {
+            JobCall::Start { slice, .. } => Some(slice.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Specialists §8 and §6.2: in the night window the night job starts, and the debt that is due beside it does not take
+/// its start or its proof slot; the reason says the debt waits. Once the window closes the debt starts.
+#[test]
+fn debt_job_waits_for_the_night_job_and_runs_after_it() {
+    let t0 = Utc::now();
+    let project = debt_night_project(&window_around(t0, -10, 60), "");
+    let jobs = ScriptedJobs::new(JobScript {
+        jobs: vec![
+            // The first proof job of any kind: it fails after a poll.
+            JobScriptStep {
+                kind: StepKind::Proof,
+                polls: 1,
+                outcome: Outcome::Failed,
+                ..JobScriptStep::default()
+            },
+            JobScriptStep {
+                kind: StepKind::Proof,
+                slice: Some("debt@alpha".into()),
+                outcome: Outcome::Hang,
+                ..JobScriptStep::default()
+            },
+        ],
+        live_pids: Vec::new(),
+    });
+    let calls = jobs.calls();
+    let (mut engine, clock) = clocked_engine(&project, t0, Box::new(jobs));
+    let _guard = engine.open().unwrap();
+    engine.tick().unwrap();
+    assert_eq!(
+        job_starts(&calls),
+        [None],
+        "the night job starts, never the debt in its place"
+    );
+    let (_, reason) = engine.state();
+    assert!(reason.contains("the debt of alpha waits for the night job"), "{reason}");
+    // The window closes while the night job runs; once it ended, the debt starts.
+    clock.set(t0 + chrono::Duration::minutes(90));
+    for _ in 0..6 {
+        if job_starts(&calls).len() > 1 {
+            break;
+        }
+        engine.tick().unwrap();
+    }
+    assert_eq!(
+        job_starts(&calls),
+        [None, Some("debt@alpha".to_string())],
+        "{:#?}",
+        step_states(&project)
+    );
+    engine.shutdown("test over").unwrap();
+}
+
+/// Specialists §8 and §3.4: an engine commit runs the gate, the load a quiet item must not measure, so the debt's
+/// commit waits while the night job is under way, its step saying so, and lands once the night job ended.
+#[test]
+fn debt_commit_waits_while_the_night_job_runs() {
+    let project = debt_project();
+    owner_commits(
+        &project,
+        &[
+            ("specialists/alpha/proof/exam.toml", DEBT_EXAM),
+            ("tools/proof/check.sh", DEBT_SCRIPT),
+        ],
+        "Owner 2026-01-01: alpha's first exam",
+    );
+    project.push();
+    let bin = worker_bin(project.repo.scratch());
+    let mut engine = project.engine_with_jobs(
+        Box::new(ScriptedAgents::new(Script::default())),
+        Box::new(ProcessJobs::new(&bin)),
+    );
+    let _guard = engine.open().unwrap();
+    ticks_while_jobs_run(&mut engine, &project, "the debt job starts", 120, || {
+        !debt_steps(&project).is_empty()
+    });
+    // A night job under way from now on (its record alone: the engine reads the night job by its step).
+    let mut night = StepRecord::default();
+    night.step = "20260101-0099-proof".into();
+    night.kind = StepKind::Proof;
+    night.state = StepState::Running;
+    store::write_step(&project.ops(), &night).unwrap();
+    let waits = "waits to commit: the night job runs";
+    ticks_while_jobs_run(&mut engine, &project, "the debt job ends", 1200, || {
+        debt_steps(&project)
+            .first()
+            .is_some_and(|s| s.state != StepState::Running || s.result.contains(waits))
+    });
+    let rec = debt_steps(&project).remove(0);
+    assert_eq!(
+        rec.state,
+        StepState::Running,
+        "{rec:#?}\n{}",
+        worker_log(&project, &rec.step)
+    );
+    assert!(rec.result.contains(waits), "{}", rec.result);
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(
+        files::read_step(&project.ops(), &night.step).map(|s| s.state),
+        Some(StepState::Running),
+        "the night job is still under way"
+    );
+    assert!(
+        engine_commits(&project).is_empty(),
+        "no engine commit while the night job runs"
+    );
+    assert_eq!(debt_steps(&project)[0].state, StepState::Running);
+    // The night job ends: the commit lands at the next tick.
+    night.state = StepState::Failed;
+    store::write_step(&project.ops(), &night).unwrap();
+    engine.tick().unwrap();
+    let rec = debt_steps(&project).remove(0);
+    assert_eq!(rec.state, StepState::Done, "{rec:#?}");
+    assert!(
+        rec.result.starts_with(&format!("committed {DEBT_PATH} at ")),
+        "{}",
+        rec.result
+    );
+    assert_eq!(engine_commits(&project).len(), 1);
+    engine.shutdown("test over").unwrap();
+}
+
+/// Specialists §8 and §6.2: by day a debt whose regression items take `@machine/display` waits as a slice's proof
+/// does. The engine queues it at the integration head it measures and says what it waits for, `next`'s machine card
+/// names its specialist, an act recorded before it was queued lets nothing go, and one recorded after lets it start.
+#[test]
+fn debt_job_with_display_items_waits_for_the_machine_act() {
+    let t0 = Utc::now();
+    let window = window_around(t0, 60, 120);
+    let project = debt_night_project(&window, "lease = \"display\"\n");
+    let head = project.git(&["rev-parse", "main"]);
+    let jobs = ScriptedJobs::new(JobScript {
+        jobs: vec![JobScriptStep {
+            kind: StepKind::Proof,
+            slice: Some("debt@alpha".into()),
+            outcome: Outcome::Hang,
+            ..JobScriptStep::default()
+        }],
+        live_pids: Vec::new(),
+    });
+    let calls = jobs.calls();
+    let (mut engine, clock) = clocked_engine(&project, t0, Box::new(jobs));
+    // An act before the engine queued anything lets nothing go.
+    machine_act(&project, &clock);
+    let queued_at = t0 + chrono::Duration::minutes(1);
+    clock.set(queued_at);
+    let _guard = engine.open().unwrap();
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert!(
+        job_starts(&calls).is_empty(),
+        "the debt waits by day: {:#?}",
+        step_states(&project)
+    );
+    let (_, reason) = engine.state();
+    assert!(
+        reason.contains(&format!(
+            "the debt of alpha waits for the owner's `caster machine` or the night window {window} (its items take \
+             `@machine/display`)"
+        )),
+        "{reason}"
+    );
+    let queue = machine_queue(&project);
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert_eq!(
+        (
+            queue[0].slice.as_str(),
+            queue[0].lane_head.as_str(),
+            queue[0].integration.as_str(),
+            queue[0].since
+        ),
+        ("debt@alpha", head.as_str(), head.as_str(), Some(queued_at))
+    );
+    // The owner's card names the specialist that needs the screen.
+    let actions = next_at(&project, &clock);
+    let card = machine_card(&actions).unwrap_or_else(|| panic!("{actions:#?}"));
+    assert!(card.why.contains("alpha"), "{}", card.why);
+    // An act recorded after it was queued lets it go: it starts at the next tick, and the card is gone. Its entry
+    // stays, with its time, while the debt is due at this head: a retry needs no new act.
+    clock.set(t0 + chrono::Duration::minutes(2));
+    machine_act(&project, &clock);
+    engine.tick().unwrap();
+    assert_eq!(job_starts(&calls), [Some("debt@alpha".to_string())]);
+    assert_eq!(machine_queue(&project), queue);
+    assert!(machine_card(&next_at(&project, &clock)).is_none());
+    engine.shutdown("test over").unwrap();
+}
+
 #[test]
 fn engine_commit_records_engine_committed() {
     use caster_engine::commit::{EngineCommit, debt_commit, land, recover};

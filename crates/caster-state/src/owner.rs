@@ -1175,7 +1175,8 @@ fn rebaseline_requests(ctx: &Ctx, ledger: &[LedgerLine]) -> Vec<RebaselineReques
     // environment's re-measure (SP19.e) or that is no longer merge-ready gets no card, as `next` shows none, and an
     // accept could bind candidates the next proof replaces.
     let slices = crate::derive::derive_all(&e, &g, &c, ctx.now());
-    let proof = crate::proof::view(ctx, &e, &slices, &e.receipts);
+    // No debt job matters here: it only has the integration head read for the machine card.
+    let proof = crate::proof::view(ctx, &e, &slices, &e.receipts, false);
     let mergeable = |s: &&crate::SliceState| {
         crate::next::merge_ready(s)
             && !s.row.flags.contains(&Flag::Blocked)

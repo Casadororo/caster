@@ -686,19 +686,9 @@ pub(crate) fn start_night(
     )
 }
 
-/// The slice part of a debt job's step and evidence (`debt@<specialist>`): no slice ID holds `@`, so it names no
-/// slice's lane or evidence.
-pub const DEBT_PREFIX: &str = "debt@";
-
-/// The step's slice part of the job that measures `specialist`'s debt ([`DEBT_PREFIX`]).
-pub fn debt_slice(specialist: &str) -> String {
-    format!("{DEBT_PREFIX}{specialist}")
-}
-
-/// The specialist a debt job's slice part names, when `slice` is one ([`debt_slice`]).
-pub fn debt_of(slice: &str) -> Option<&str> {
-    slice.strip_prefix(DEBT_PREFIX).filter(|s| !s.is_empty())
-}
+/// The slice part of a debt job's step and evidence (`debt@<specialist>`), and its helpers: no slice ID holds `@`, so
+/// it names no slice's lane or evidence. Defined in `caster-state`, whose machine card names a queued debt job too.
+pub use caster_state::proof::{DEBT_PREFIX, debt_of, debt_slice};
 
 /// The step that measures `specialist`'s debt over existing work (§6.2, module docs): its exam's regression runs
 /// (`caster_state::proof::regression_runs`), planned as a slice's proof runs are, on the integration head itself (no

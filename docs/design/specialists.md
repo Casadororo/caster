@@ -591,6 +591,11 @@ batch, committed once per tick before anything new starts and not while the owne
 fails its step with the reason. A lock an engine left is resolved when the next engine opens: the line written when
 the commit landed, else the files put back.
 
+Beside the night job (§8, batch-9 fix): the debt job waits while the night job is due and not left to the owner, or
+starts in the same tick, so it never takes the night job's start or its proof slot (the night job is due only inside
+its window, so the debt waits no longer than that); and the batch commits nothing while the night job is under way,
+its step saying it waits: a commit runs the gate, the load a quiet item must not measure, as a merge's does.
+
 ### 6.3 Trial and certification (cut B)
 
 - **Trial slices** (`GFX0-T1`, `T2`) are real work on the charter track, with no directory-write exemption; BR010
@@ -1411,6 +1416,15 @@ known-bads from escapes, the Allow card's table, the table in `caster proof show
   app's card is SP18.f's. It approves nothing, so it does not wait for a running proof job (§7.9). The night job is
   queued only inside its window, so the act has none of it to let go. Facts F-WIN and F-LOCK are recorded `unverified`
   with their fallbacks (`fixtures/claude-code-facts/SP18.toml`).
+
+  A debt job (§6.2) whose regression runs take either lease waits the same way (batch-9 fix): the engine queues it as
+  `debt@<specialist>` at the integration head it measures (lane head and integration head the same commit) and keeps
+  its queue time across ticks and restarts while the debt is due there, so a retry after a failed attempt the act let
+  go needs no new act; the next tick that plans the debt drops the entry of one no longer due, left to the owner or
+  measured at another head. It starts inside the night window read at that head, or once an act at or after its queue
+  time lets it go. `next`'s machine card lists it with its specialist and its runs' minutes (the proof view reads the
+  integration head while such an entry is queued) unless its step is under way, and the engine's reason says what it
+  waits for.
 
   As built (SP18.f): `status --full` carries the card's jobs structured (`machine`: each job's slice, the
   specialists whose runs take the lease, when it was queued; the minutes, display or quiet, the night window), built

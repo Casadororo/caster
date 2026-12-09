@@ -328,6 +328,20 @@ impl ProofView {
     }
 }
 
+/// The slice part of a debt job's step, its machine queue entry and its evidence (`debt@<specialist>`, specialists
+/// §6.2): no slice ID holds `@`, so it names no slice's lane or evidence.
+pub const DEBT_PREFIX: &str = "debt@";
+
+/// The slice part of the job that measures `specialist`'s debt ([`DEBT_PREFIX`]).
+pub fn debt_slice(specialist: &str) -> String {
+    format!("{DEBT_PREFIX}{specialist}")
+}
+
+/// The specialist a debt job's slice part names, when `slice` is one ([`debt_slice`]).
+pub fn debt_of(slice: &str) -> Option<&str> {
+    slice.strip_prefix(DEBT_PREFIX).filter(|s| !s.is_empty())
+}
+
 // ───────────────────────────── the night job (specialists §8)
 
 /// The `id` of a night receipt (`proof.ran`) and the directory of its evidence (`@ops/evidence/nightly/<head>/`): no
@@ -820,8 +834,9 @@ fn candidate(s: &SliceState) -> bool {
 }
 
 /// The integration head's proof with no slice in it (docs/design/specialists.md §6.2): the head, its `[proof]`, its
-/// usable exams and those that cannot be used, read as [`view`] reads them, with nothing due. What the engine's debt
-/// job reads, which needs no slice built. Empty when the integration branch or its exams cannot be read.
+/// usable exams and those that cannot be used, read as [`view`] reads them, with nothing due, and its night window
+/// (`night.window`, and `night.opened` at the context's local time; nothing else of the night job). What the engine's
+/// debt job reads, which needs no slice built. Empty when the integration branch or its exams cannot be read.
 pub fn head_view(ctx: &Ctx) -> ProofView {
     let mut v = ProofView::default();
     let Ok(p) = ctx.project() else {
@@ -847,6 +862,11 @@ pub fn head_view(ctx: &Ctx) -> ProofView {
         .collect();
     v.integration = head;
     v.proof = cfg.proof.clone();
+    v.night.window = cfg.proof.night.trim().to_string();
+    v.night.opened = NightWindow::parse(&v.night.window)
+        .ok()
+        .flatten()
+        .and_then(|w| w.opened(local_time(ctx.now())));
     v
 }
 
@@ -857,9 +877,16 @@ pub fn head_view(ctx: &Ctx) -> ProofView {
 /// A slice that changes exam data with no kill table for its lane head is due for the table ([`Due::kill`]), even
 /// when nothing is selected or no exam is at the integration head yet (a specialist's first exam). The night job
 /// ([`Night`], specialists §8) is read too, in this machine's local time: the integration head is read when a slice
-/// may need a proof, when the window is open by the working config, when a night job is under way, or when the
-/// newest night receipt failed (its card).
-pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Receipts) -> ProofView {
+/// may need a proof, when the window is open by the working config, when a night job is under way, when the newest
+/// night receipt failed (its card), or when the engine queued a debt job for the machine (`debt_queued`: the machine
+/// card names its runs and the window).
+pub(crate) fn view(
+    ctx: &Ctx,
+    e: &Evidence,
+    slices: &[SliceState],
+    receipts: &Receipts,
+    debt_queued: bool,
+) -> ProofView {
     let mut v = ProofView::default();
     let Ok(p) = ctx.project() else {
         return v;
@@ -871,7 +898,7 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
         || e.steps.iter().any(night_under_way)
         || runs.last().is_some_and(|r| r.receipt.label == ReceiptLabel::Failed);
     let candidates = slices.iter().any(candidate);
-    if e.integration.head.is_empty() || !(candidates || night_wanted) {
+    if e.integration.head.is_empty() || !(candidates || night_wanted || debt_queued) {
         return v;
     }
     let Ok(git) = Git::open_with(&integration_dir(p), git_env(&ctx.env)) else {

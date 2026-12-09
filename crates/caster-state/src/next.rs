@@ -741,8 +741,9 @@ fn night_window_card(i: &Inputs) -> Option<NextAction> {
 }
 
 /// The proof jobs that wait for the machine by day (specialists §8), structured: the jobs the engine queued
-/// ([`crate::proof::Machine::queue`]) at the pair each is due at, in slice order, each with the specialists whose runs
-/// take the lease, by ID, and when it was queued; about how long they take, each run its newest earlier duration or
+/// ([`crate::proof::Machine::queue`]) at the pair each is due at, in slice order, then the debt jobs it queued at the
+/// integration head (specialists §6.2, `debt@<specialist>`), each with the specialists whose runs take the lease, by
+/// ID, and when it was queued; about how long they take, each run its newest earlier duration or
 /// else its timeout; whether one takes the display; the night window. A due proof the engine has not queued yet, or
 /// one of a specialist that starts nothing (R-SPEC-05), is not on it: an act would not let it run. `None` when no job
 /// waits. The owner card of `next` ([`machine_card`]) and `status --full`'s `machine`, which the app shows, read it.
@@ -784,6 +785,47 @@ pub(crate) fn machine(i: &Inputs) -> Option<MachineCard> {
             runs.push(format!("{}{args}", r.item));
         }
         job.specialists.sort();
+        card.jobs.push(job);
+    }
+    // A debt job the engine queued (specialists §6.2): no slice, its specialist's regression runs on the integration
+    // head itself, waiting as a slice's proof does while the night window is closed and no act at or after its queue
+    // time lets it go. The engine runs it whatever pauses its specialist (it starts no agent), so the card shows it.
+    let window_open = i.proof.night.opened.is_some();
+    for w in i.proof.machine.queue.iter().filter(|_| !window_open) {
+        let Some(sp) = crate::proof::debt_of(&w.slice) else {
+            continue;
+        };
+        let Some(since) = w.since else { continue };
+        if w.integration.is_empty() || w.integration != i.proof.integration || w.lane_head != w.integration {
+            continue;
+        }
+        // Let go by an act, or under way (started in the window, or let go): it waits for nothing.
+        let started = i
+            .evidence
+            .steps
+            .iter()
+            .any(|s| s.kind == StepKind::Proof && under_way(s) && s.slice.as_deref() == Some(w.slice.as_str()));
+        if started || i.proof.machine.at.is_some_and(|at| since <= at) {
+            continue;
+        }
+        let Some(exam) = i.proof.exams.get(sp) else { continue };
+        let sel = crate::proof::regression_runs(exam, sp);
+        let takes: BTreeSet<String> = selection_leases(i.proof, &sel)
+            .into_iter()
+            .filter(|t| crate::proof::machine_lease(t))
+            .collect();
+        if takes.is_empty() {
+            continue;
+        }
+        card.display |= takes.contains(MACHINE_DISPLAY);
+        let mut job = MachineJob::default();
+        job.slice = w.slice.clone();
+        job.specialists = vec![sp.to_string()];
+        job.since = since;
+        for r in &sel.runs {
+            let args: String = r.args.iter().map(|(k, v)| format!("@{k}={v}")).collect();
+            runs.push(format!("{}{args}", r.item));
+        }
         card.jobs.push(job);
     }
     if card.jobs.is_empty() {
