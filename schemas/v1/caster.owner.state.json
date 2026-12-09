@@ -56,6 +56,13 @@
       "items": {
         "$ref": "#/$defs/OwnerRequest"
       }
+    },
+    "rebaseline": {
+      "description": "The rebaselines waiting for the owner's accept (docs/design/specialists.md §6.5), oldest refusal first. Omitted\nwhen empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RebaselineRequest"
+      }
     }
   },
   "required": [
@@ -565,6 +572,54 @@
         "eta_min",
         "eta_sample",
         "go"
+      ]
+    },
+    "RebaselineRequest": {
+      "description": "A rebaseline waiting for the owner's accept (docs/design/specialists.md §6.5): a slice whose plan entry rebaselines\nexam items, which `merge stage` refused `REBASELINE_PENDING` at its lane head after the proof job that kept their\ncandidate goldens, with no accept of that refusal yet. `caster baseline accept <id> <sha8>` accepts it; the\ncandidates and the goldens they replace are `proof show`'s receipt `step`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The slice.",
+          "type": "string",
+          "default": ""
+        },
+        "items": {
+          "description": "The items its plan entry rebaselines, `<specialist>.<name>`, each once.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "sha": {
+          "description": "The commit refused, in full: the slice's lane head, the one the accept binds to.",
+          "type": "string",
+          "default": ""
+        },
+        "step": {
+          "description": "The proof step whose receipt kept the candidates: the receipt the refusal answers.",
+          "type": "string",
+          "default": ""
+        },
+        "subject": {
+          "description": "The commit those runs measured (the receipt's `subject`): `evidence file` takes it as `<SHA>`.",
+          "type": "string",
+          "default": ""
+        },
+        "at": {
+          "description": "When the merge refused it.",
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        }
+      },
+      "required": [
+        "id",
+        "items",
+        "sha",
+        "step",
+        "subject",
+        "at"
       ]
     }
   }

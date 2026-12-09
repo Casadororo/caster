@@ -721,6 +721,19 @@ staged merge waits. A golden directory not captured again (its run did not pass,
 under the new record, named on the card: its baseline item is judged against it again, which errs toward failing.
 No FLIP map yet: the card names the files whose bytes changed.
 
+As built (SP19.f): the app's accept card. `owner state` lists each rebaseline that waits (`rebaseline`: slice, items,
+the refused commit in full, the proof step and the commit its runs measured), read by the rule of `next`'s card
+(`next::rebaseline_at`) for the slices `next` would merge (no proof due, none held or blocked); `proof show` marks
+report runs (`report`), names each judge's `from`, and lists after the rubric goldens every file of `golden/<item>/` at
+the integration head for each item a receipt ran in report mode (`baseline`), which `evidence file golden` serves. Needs
+you draws one card per row: per item, each candidate file beside the golden file it replaces, by its path under the
+item's directory, and a diff or FLIP image the run or a judge reading it (`from`) kept; files are read by position only.
+*Accept…* is enabled once the card read the receipt and holds a report run of every item; it (`act_baseline_accept`)
+takes the commit and the proof step the card rendered, never forwards them, and refuses, writing nothing, when `owner
+state`'s row no longer names both, before the native dialog and again after the confirm; the op checks the commit once
+more (`owner::refused_commit_of`). An approval act: refused while a proof job runs. The card's frame takes any receipt
+and commit, for the re-measure's card later.
+
 A change of taste ("menos saturado") is a charter change of the standards (one Allow) plus a production slice with
 `rebaseline` items (one accept). A sweep listing merged work that fails the new reference comes later.
 

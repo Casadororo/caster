@@ -56,9 +56,11 @@ function cell<T>(op: string, key: (s: StatusSnapshot | null) => string, fetch: (
   };
 }
 
+// Read again when the snapshot's stamp moves too (the ledger, among others): a refusal that changes no stage, such as a
+// rebaseline's `REBASELINE_PENDING` or a protected refusal of a new commit, changes the cards it draws (SP19.f).
 export const ownerState = cell<OwnerState>(
   'owner_state',
-  (s) => (s ? JSON.stringify([s.card.hold, s.card.owner, stagesKey(s)]) : ''),
+  (s) => (s ? JSON.stringify([s.card.hold, s.card.owner, stagesKey(s), s.stamp]) : ''),
   (p) => api.ownerState(p),
 );
 export const questions = cell<AskList>(

@@ -1939,6 +1939,9 @@ impl RenderText for Out<ProofShow> {
                     };
                     let _ = write!(line, " {}", opts.dim(&format!("[run {}{kept}]", i.run)));
                 }
+                if i.report {
+                    let _ = write!(line, " {}", opts.dim("(report mode: a candidate golden)"));
+                }
                 if !i.note.is_empty() {
                     let _ = write!(line, ": {}", i.note);
                 }
@@ -1947,7 +1950,8 @@ impl RenderText for Out<ProofShow> {
             }
             for g in &r.goldens {
                 let item = if g.item.is_empty() { "-" } else { g.item.as_str() };
-                let _ = writeln!(out, "  {:<9} {item} {}", "golden", g.path);
+                let kind = if g.baseline { "baseline" } else { "golden" };
+                let _ = writeln!(out, "  {kind:<9} {item} {}", g.path);
             }
         }
     }
@@ -2122,6 +2126,17 @@ impl RenderText for Out<OwnerState> {
                 r.id,
                 r.paths.join(", "),
                 r.at.format("%Y-%m-%d %H:%M UTC")
+            );
+        }
+        for r in &s.rebaseline {
+            let sha8: String = r.sha.chars().take(8).collect();
+            let _ = writeln!(
+                out,
+                "rebaseline {}: {} at {sha8} waits for your accept (refused {}): caster baseline accept {} {sha8}",
+                r.id,
+                r.items.join(", "),
+                r.at.format("%Y-%m-%d %H:%M UTC"),
+                r.id
             );
         }
         for r in &s.requests {

@@ -92,6 +92,7 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
                 act_signoff(core, project, gate, reason),
                 act_answer(core, project, n, answer),
                 act_allow_protected(core, project, id, sha),
+                act_baseline_accept(core, project, id, sha, step),
                 queue_note(core, project, text),
                 adopt_view(core),
                 adopt_plan(core, step, lang, verify),

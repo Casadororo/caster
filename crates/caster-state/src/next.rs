@@ -28,7 +28,9 @@ use caster_contracts::economy::Verdict;
 use caster_contracts::engine::{StepKind, StepRecord, StepState};
 use caster_contracts::owner::Question;
 use caster_contracts::proof::ExamLease;
-use caster_contracts::state::{ActionDo, ActionKind, DueProof, Flag, MachineCard, MachineJob, NextAction, Stage};
+use caster_contracts::state::{
+    ActionDo, ActionKind, DueProof, Flag, MachineCard, MachineJob, NextAction, RebaselineRequest, Stage,
+};
 use caster_op::ProjectHandle;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,12 +73,16 @@ fn cmd(c: String) -> ActionDo {
 /// them only once it has (`caster_merge`'s proof judge), so the merge waits for that re-measure, which the engine
 /// starts on its own, instead of failing its attempts.
 fn env_waits(i: &Inputs, s: &SliceState) -> bool {
-    let e = i.evidence;
+    env_waits_at(i.evidence, &i.proof.integration, s)
+}
+
+/// [`env_waits`] on the evidence `e` and the integration head `integration`, for `owner state`'s rows too.
+pub(crate) fn env_waits_at(e: &Evidence, integration: &str, s: &SliceState) -> bool {
     let id = s.id.raw.as_str();
     let lane = s.facts.lane_head.as_deref().unwrap_or("");
     let receipt = e
         .receipts
-        .for_pair(id, lane, &i.proof.integration)
+        .for_pair(id, lane, integration)
         .or_else(|| e.receipts.latest(id, lane));
     receipt.is_some_and(|r| {
         r.items
@@ -91,8 +97,8 @@ fn env_waits(i: &Inputs, s: &SliceState) -> bool {
 }
 
 /// Where a slice's rebaseline stands at its lane head (specialists §6.5), as the merge judges it
-/// (`caster_merge`'s `REBASELINE_PENDING`): what [`rebaseline_of`] reads.
-enum Rebaseline {
+/// (`caster_merge`'s `REBASELINE_PENDING`): what [`rebaseline_at`] reads.
+pub(crate) enum Rebaseline {
     /// Its plan entry rebaselines nothing.
     None,
     /// These items ran in no run the receipt that stands holds: nothing to accept (`PROOF_MISSING`).
@@ -100,18 +106,24 @@ enum Rebaseline {
     /// The owner accepted its candidates at the lane head (sha8) and for the receipt that stands.
     Accepted(String),
     /// No accept counts, and the slice's open `REBASELINE_PENDING` refusal of the receipt that stands names its lane
-    /// head (sha8): the items.
-    Pending(Vec<String>, String),
+    /// head: the items, the refused commit, the receipt and when it was refused (`owner state`'s row, SP19.f).
+    Pending(RebaselineRequest),
     /// No accept counts, and no open `REBASELINE_PENDING` refusal recorded after the receipt that stands names its
     /// lane head yet (none, or one of an older receipt): the items.
     Unrefused(Vec<String>),
 }
 
-/// Where the rebaseline of slice `s` stands ([`Rebaseline`]): its plan entry's items, the receipt that stands for its
-/// lane head (the one for the pair, else the newest of the lane head, which stands since no proof is due), and the
-/// ledger's accepts and refusals, read with the merge's rules (`caster_core::proof::rebaseline_unrun`,
-/// `caster_core::owner::accepted_rebaseline`, `caster_core::owner::rebaseline_refusal`).
+/// [`rebaseline_at`] on the ranking's inputs.
 fn rebaseline_of(i: &Inputs, s: &SliceState) -> Rebaseline {
+    rebaseline_at(i.evidence, &i.proof.integration, s)
+}
+
+/// Where the rebaseline of slice `s` stands ([`Rebaseline`]): its plan entry's items, the receipt that stands for its
+/// lane head (the one for the pair with `integration`, else the newest of the lane head, which stands when no proof is
+/// due), and the ledger's accepts and refusals, read with the merge's rules (`caster_core::proof::rebaseline_unrun`,
+/// `caster_core::owner::accepted_rebaseline`, `caster_core::owner::rebaseline_refusal`). `next`'s cards and
+/// `owner state`'s `rebaseline` read this one rule.
+pub(crate) fn rebaseline_at(e: &Evidence, integration: &str, s: &SliceState) -> Rebaseline {
     let mut items: Vec<String> = Vec::new();
     for x in s
         .facts
@@ -127,29 +139,43 @@ fn rebaseline_of(i: &Inputs, s: &SliceState) -> Rebaseline {
     if items.is_empty() {
         return Rebaseline::None;
     }
-    let e = i.evidence;
     let id = s.id.raw.as_str();
     let lane = s.facts.lane_head.as_deref().unwrap_or("");
     let receipt = e
         .receipts
-        .for_pair(id, lane, &i.proof.integration)
+        .for_pair(id, lane, integration)
         .or_else(|| e.receipts.latest(id, lane));
     let unrun = caster_core::proof::rebaseline_unrun(&items, receipt);
     if !unrun.is_empty() {
         return Rebaseline::Unrun(unrun);
     }
-    let sha = sha8(lane);
     if receipt.is_some_and(|r| caster_core::owner::accepted_rebaseline(&e.ledger, id, lane, r)) {
-        return Rebaseline::Accepted(sha);
+        return Rebaseline::Accepted(sha8(lane));
     }
-    let refused = receipt
-        .and_then(|r| caster_core::owner::rebaseline_refusal(&e.ledger, id, r))
-        .is_some_and(|r| !lane.is_empty() && crate::derive::sha_eq(r.sha.trim(), lane));
-    if refused {
-        Rebaseline::Pending(items, sha)
-    } else {
-        Rebaseline::Unrefused(items)
-    }
+    let refused = receipt.and_then(|r| {
+        caster_core::owner::rebaseline_refusal(&e.ledger, id, r)
+            .filter(|f| !lane.is_empty() && crate::derive::sha_eq(f.sha.trim(), lane))
+            .map(|f| (r, f))
+    });
+    let Some((r, f)) = refused else {
+        return Rebaseline::Unrefused(items);
+    };
+    let mut w = RebaselineRequest::default();
+    w.id = id.to_string();
+    w.items = items;
+    // The refusal's own commit (the merge records the lane head in full): an accept counts only for that one
+    // (`caster_core::owner::accepted_rebaseline`).
+    w.sha = f.sha.trim().to_ascii_lowercase();
+    w.step = r.step.clone();
+    w.subject = r.subject.clone();
+    // The refusal's own line: `rebaseline_refusal` answers with a reference into the ledger.
+    w.at = e
+        .ledger
+        .iter()
+        .rfind(|l| matches!(&l.event, caster_contracts::ledger::Event::MergeRefused(m) if std::ptr::eq(m, f)))
+        .map(|l| l.ts)
+        .unwrap_or_default();
+    Rebaseline::Pending(w)
 }
 
 /// The first eight characters of a commit: the sha8 an accept is typed with.
@@ -383,14 +409,15 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     // no proof job (nothing to accept), so no agent and no engine step merges it meanwhile.
     for s in i.slices.iter().filter(|s| mergeable(s)) {
         let (why, d) = match rebaseline_of(i, s) {
-            Rebaseline::Pending(items, sha) => (
+            Rebaseline::Pending(w) => (
                 format!(
-                    "rebaselines {}: the candidate goldens its proof kept at {sha} wait for your accept \
+                    "rebaselines {}: the candidate goldens its proof kept at {} wait for your accept \
                      (REBASELINE_PENDING); look at them with `caster proof show {}`",
-                    items.join(", "),
+                    w.items.join(", "),
+                    sha8(&w.sha),
                     s.id.raw
                 ),
-                cmd(format!("caster baseline accept {} {sha}", s.id.raw)),
+                cmd(format!("caster baseline accept {} {}", s.id.raw, sha8(&w.sha))),
             ),
             Rebaseline::Unrun(items) => (
                 format!(

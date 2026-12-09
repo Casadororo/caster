@@ -3,7 +3,7 @@
 // ever made from evidence: images are decoded and drawn on a canvas, audio is decoded and played through Web Audio,
 // so the strict CSP (no `blob:` or `data:` source) stays as it is.
 
-import type { OwnerLanguage, ProofShowGolden, ProofShowReceipt, ReceiptLabel } from './gen/contracts';
+import type { OwnerLanguage, ProofShowGolden, ProofShowItem, ProofShowReceipt, ReceiptLabel } from './gen/contracts';
 
 /** The receipt labels in the owner's words (§1.2, §7.1): until cut B every class is provisional. */
 const LABEL_WORDS: Record<OwnerLanguage, { provisional: string; measured: string; claimed: string; failed: string }> = {
@@ -82,3 +82,65 @@ export const TEXT_SHOWN = 200_000;
 
 /** The largest file the viewer reads (the app's `EVIDENCE_VIEW_MAX`): a larger one stays the CLI's. */
 export const VIEW_MAX = 32 * 1024 * 1024;
+
+/** The directory of item `item`'s current golden (specialists §6.5): `specialists/<specialist>/proof/golden/<item>/`. */
+export function goldenDir(item: string): string {
+  const specialist = item.split('.')[0] ?? '';
+  return `specialists/${specialist}/proof/golden/${item}/`;
+}
+
+/** One file of a candidate golden beside the file of the current golden it replaces, by their path under the item's
+ * golden directory; either side may be missing (a file the accept adds, or one it removes). Entries are positions in
+ * the run's `files` and in the receipt's `goldens`, the only way the app names a file to Rust. */
+export interface CandidatePair {
+  rel: string;
+  candidate: { entry: number; path: string; sha256: string; bytes: number } | null;
+  golden: { entry: number; path: string } | null;
+}
+
+/** The candidate files of the report run `run` paired with the current golden of its item (the receipt's `baseline`
+ * goldens): the accept makes the golden directory exactly the candidate's files, so each side is shown by its path. */
+export function candidatePairs(receipt: ProofShowReceipt, run: ProofShowItem): CandidatePair[] {
+  const dir = goldenDir(run.item);
+  const pairs = new Map<string, CandidatePair>();
+  (run.files ?? []).forEach((f, entry) => {
+    pairs.set(f.path, { rel: f.path, candidate: { entry, path: f.path, sha256: f.sha256, bytes: f.bytes }, golden: null });
+  });
+  (receipt.goldens ?? []).forEach((g, entry) => {
+    if (!g.baseline || g.item !== run.item || !g.path.startsWith(dir)) return;
+    const rel = g.path.slice(dir.length);
+    const p = pairs.get(rel) ?? { rel, candidate: null, golden: null };
+    p.golden = { entry, path: g.path };
+    pairs.set(rel, p);
+  });
+  return [...pairs.values()].sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+/** Whether a file is a difference map an instrument wrote (an image named for a diff or a FLIP map). */
+export function isMap(path: string): boolean {
+  const name = path.toLowerCase().split('/').pop() ?? '';
+  return mediaKind(path) === 'image' && /flip|diff/.test(name);
+}
+
+/** The difference maps the evidence carries for a candidate: images named for a diff or a FLIP map among the report
+ * run's own files and the files of each judge run of the receipt that reads its item (`from`), each by its run and
+ * position. */
+export function mapsOf(receipt: ProofShowReceipt, run: ProofShowItem): { run: string; entry: number; path: string; sha256: string }[] {
+  const out: { run: string; entry: number; path: string; sha256: string }[] = [];
+  for (const it of receipt.items) {
+    if (!it.run || it.over_cap || !(it === run || (it.from === run.item && sameArgs(it.args, run.args)))) continue;
+    (it.files ?? []).forEach((f, entry) => { if (isMap(f.path) && f.bytes <= VIEW_MAX) out.push({ run: it.run ?? '', entry, path: f.path, sha256: f.sha256 }); });
+  }
+  return out;
+}
+
+function sameArgs(a: Record<string, string>, b: Record<string, string>): boolean {
+  const ka = Object.keys(a).sort();
+  const kb = Object.keys(b).sort();
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i] && a[k] === b[k]);
+}
+
+/** The runs of `item` in report mode in `receipt`: its candidates, one per scene. */
+export function candidateRuns(receipt: ProofShowReceipt, item: string): ProofShowItem[] {
+  return receipt.items.filter((it) => it.report && it.item === item);
+}

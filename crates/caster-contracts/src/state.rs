@@ -513,6 +513,28 @@ pub struct ProtectedRequest {
     pub sha: String,
 }
 
+/// A rebaseline waiting for the owner's accept (docs/design/specialists.md §6.5): a slice whose plan entry rebaselines
+/// exam items, which `merge stage` refused `REBASELINE_PENDING` at its lane head after the proof job that kept their
+/// candidate goldens, with no accept of that refusal yet. `caster baseline accept <id> <sha8>` accepts it; the
+/// candidates and the goldens they replace are `proof show`'s receipt `step`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RebaselineRequest {
+    /// The slice.
+    pub id: String,
+    /// The items its plan entry rebaselines, `<specialist>.<name>`, each once.
+    pub items: Vec<String>,
+    /// The commit refused, in full: the slice's lane head, the one the accept binds to.
+    pub sha: String,
+    /// The proof step whose receipt kept the candidates: the receipt the refusal answers.
+    pub step: String,
+    /// The commit those runs measured (the receipt's `subject`): `evidence file` takes it as `<SHA>`.
+    pub subject: String,
+    /// When the merge refused it.
+    pub at: DateTime<Utc>,
+}
+
 /// `owner state` (`caster.owner.state/1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -535,6 +557,10 @@ pub struct OwnerState {
     /// for the owner's go. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requests: Vec<OwnerRequest>,
+    /// The rebaselines waiting for the owner's accept (docs/design/specialists.md §6.5), oldest refusal first. Omitted
+    /// when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rebaseline: Vec<RebaselineRequest>,
 }
 
 /// An owner's request of `owner state` (docs/design/specialists.md §5.1): open, so `caster cancel` withdraws it, or
@@ -664,8 +690,8 @@ pub struct ProofShowReceipt {
     /// Each run, in the receipt's order.
     pub items: Vec<ProofShowItem>,
     /// The goldens the rubrics name at the integration head, of each specialist with a run in the receipt
-    /// (specialists §7.4): the ones the reviewer's copy holds. Empty when no rubric there names one, or a rubric does
-    /// not read.
+    /// (specialists §7.4): the ones the reviewer's copy holds; then every file of the current golden of each item the
+    /// receipt ran in report mode (`baseline`, §6.5). Empty when there is none, or the rubric or git does not read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub goldens: Vec<ProofShowGolden>,
     pub variation: ProofVariation,
@@ -684,6 +710,11 @@ pub struct ProofShowGolden {
     /// The golden, a repository path (`specialists/<id>/proof/golden/g1.png`): `evidence file` takes it as `<FILE>`
     /// with the `<RUN>` `golden`.
     pub path: String,
+    /// A file of the current golden of an item the receipt ran in report mode (`specialists/<id>/proof/golden/<item>/`,
+    /// specialists §6.5), which the owner's accept replaces with the run's candidate: `item` is that item, `question`
+    /// is empty, and no rubric need name it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub baseline: bool,
 }
 
 /// One run of a `proof show` receipt.
@@ -717,6 +748,14 @@ pub struct ProofShowItem {
     /// Its files were over `[proof] evidence_cap_mb`: the manifest lists them and none was kept.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub over_cap: bool,
+    /// It ran in report mode (the receipt's `report`): its item is one the slice's plan entry rebaselines, and its
+    /// evidence is a candidate golden for the owner's accept (specialists §6.5).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub report: bool,
+    /// The item whose artifacts it analyzes (`{from}`), from the exam at the receipt's integration head; empty for a
+    /// producer, or when the exam does not read there.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub from: String,
 }
 
 /// `evidence file` (`caster.evidence.file/1`, docs/design/specialists.md §7.4, §9.3): one file of a run's evidence,

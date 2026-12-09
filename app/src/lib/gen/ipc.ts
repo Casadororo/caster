@@ -124,6 +124,11 @@ export function actAllowProtected(project: string, id: string, sha: string): Pro
   return ipc().invoke<ActOutcomeOwnerAct>('act_allow_protected', { project, id, sha });
 }
 
+/** Accepts the candidate goldens of a slice's rebaseline after the native confirm, bound to the refused commit and the proof step the card showed (registry op `baseline.accept`); refused when either has moved, or while a proof job runs. */
+export function actBaselineAccept(project: string, id: string, sha: string, step: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_baseline_accept', { project, id, sha, step });
+}
+
 /** Adds a note to today's queue after the native confirm (registry op `queue.note`). */
 export function queueNote(project: string, text: string): Promise<ActOutcomeQueueNote> {
   return ipc().invoke<ActOutcomeQueueNote>('queue_note', { project, text });

@@ -53,8 +53,9 @@ pub enum Input {
     Specialist,
     /// A request's ID, `R<n>`: at most 11 characters, checked as `owner::request_number`.
     RequestId,
-    /// The full commit of a protected refusal, as the card read it from `owner state`, or empty for a refusal that
-    /// recorded none: at most 64 characters; the act compares it with the open refusal's and never forwards it.
+    /// The full commit of a protected or rebaseline refusal, as the card read it from `owner state`, or empty for a
+    /// protected refusal that recorded none: at most 64 characters; the act compares it with the open refusal's and
+    /// never forwards it.
     Sha,
     /// The proof jobs a machine card showed (docs/design/specialists.md §8), `<slice>@<since>` each, separated by
     /// spaces: at most 4,000 characters; the act compares them with the jobs it reads again and never forwards them.
@@ -64,7 +65,8 @@ pub enum Input {
     /// A new project's folder name: 1 to 64 of `A-Z a-z 0-9 . _ -`, checked as `ProjectName` in Rust (§11.2).
     ProjectName,
     /// An engine step's ID (`<date>-<seq>-<kind>[-<slice>]`) that the project's step records list, never a path:
-    /// Rust maps it to the step's stream (docs/design/engine.md §9, E4).
+    /// Rust maps it to the step's stream (docs/design/engine.md §9, E4), or compares it with the proof step of a
+    /// rebaseline the owner accepts (SP19.f).
     StepId,
     /// The screen whose error boundary caught a crash (`agents`, or `app` for the frame): at most 40 characters.
     Screen,
@@ -469,6 +471,22 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         returns: Shape::App("ActOutcomeOwnerAct"),
         confirm: true,
         about: "Allows exactly the paths of a slice's open protected request after the native confirm, bound to the commit the card showed (registry op `allow-protected`); refused when the refusal has moved.",
+    },
+    CommandSpec {
+        name: "act_baseline_accept",
+        args: &[
+            PROJECT,
+            SLICE,
+            Arg {
+                name: "sha",
+                ty: ArgType::Str(Input::Sha),
+                optional: false,
+            },
+            ENGINE_STEP,
+        ],
+        returns: Shape::App("ActOutcomeOwnerAct"),
+        confirm: true,
+        about: "Accepts the candidate goldens of a slice's rebaseline after the native confirm, bound to the refused commit and the proof step the card showed (registry op `baseline.accept`); refused when either has moved, or while a proof job runs.",
     },
     CommandSpec {
         name: "queue_note",

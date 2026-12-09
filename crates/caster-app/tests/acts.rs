@@ -747,6 +747,225 @@ fn app_machine_act_goes_through_owner_dialog() {
     assert!(t.deliver.copies().is_empty(), "nothing copied");
 }
 
+/// The proof step whose receipt keeps G1-S2's candidate goldens in [`rebaselining`].
+const REBASELINE_STEP: &str = "20261101-8-proof-G1-S2";
+
+/// G1-S2 rebaselines `alpha.shot` (specialists §6.5): a lane commit and its plan entry's `rebaseline`, then
+/// [`refused_after_proof`] with the proof step `step`. The lane head and the integration head.
+fn rebaselining(world: &StatusDemo, step: &str) -> (String, String) {
+    let repo = &world.repo;
+    repo.git(&["switch", "-q", "-c", &caster_testkit::lane_branch("G1-S2")]);
+    repo.write("src/b.txt", "b\n");
+    repo.git(&["add", "--", "src/b.txt"]);
+    repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "G1-S2: lane work\n\nCaster-Slice: G1-S2\nCaster-Stage: lane",
+    ]);
+    let lane = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    repo.git(&["switch", "-q", "main"]);
+    // Built and reviewed at its lane head, as a slice the merge refuses `REBASELINE_PENDING` is.
+    let mut gate = caster_contracts::flow::GateRecord::default();
+    gate.result = caster_contracts::flow::GateResult::Pass;
+    gate.tree = repo.git(&["rev-parse", &format!("{lane}^{{tree}}")]).trim().to_string();
+    gate.mode = caster_contracts::flow::GateMode::Full;
+    gate.ts = chrono::Utc::now();
+    gate.verify_sha8 = caster_io::gatelog::verify_digest("echo verify");
+    caster_io::gatelog::append(&world.root().join(".git"), &gate).unwrap();
+    let review = serde_json::json!({"id": "G1-S2", "sha": lane, "reviewer": "sonnet",
+        "lenses": [{"name": "correctness", "score": 8}], "verdict": "merge",
+        "confirmed": "the change matches the brief", "findings": [], "also": []});
+    let reviews = ops_dir(world).join("reviews");
+    std::fs::create_dir_all(&reviews).unwrap();
+    std::fs::write(reviews.join("g1-s2.json"), review.to_string()).unwrap();
+    // The plan file holds the last track planned (G2); G1-S2's entry joins it with the item it rebaselines.
+    let plan = world.root().join("docs/process/plan.toml");
+    let text = std::fs::read_to_string(&plan).expect("the plan");
+    std::fs::write(
+        &plan,
+        format!("{text}[[slice]]\nid = \"G1-S2\"\ntitle = \"Fixture slice G1-S2\"\nrebaseline = [\"alpha.shot\"]\n"),
+    )
+    .unwrap();
+    let integration = repo.head();
+    refused_after_proof(&ops_dir(world), &lane, &integration, step);
+    (lane, integration)
+}
+
+/// A receipt of G1-S2 at `lane` that counts, whose run of `alpha.shot` ran in report mode (its proof step `step`), then
+/// `merge stage`'s `REBASELINE_PENDING` refusal at the lane head, as the engine and the merge record them.
+fn refused_after_proof(ops: &std::path::Path, lane: &str, integration: &str, step: &str) {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::proof::{ItemResult, Receipt, ReceiptItem, ReceiptLabel};
+    let mut r = Receipt::default();
+    r.id = "G1-S2".into();
+    r.step = step.into();
+    r.lane_head = lane.into();
+    r.integration = integration.into();
+    r.subject = SHA_B.into();
+    r.label = ReceiptLabel::Claimed;
+    let mut run = ReceiptItem::default();
+    run.item = "alpha.shot".into();
+    run.result = ItemResult::Pass;
+    run.report = true;
+    r.items.push(run);
+    let mut pair = StepProof::default();
+    pair.lane_head = lane.into();
+    pair.integration = integration.into();
+    pair.receipt = caster_state::proof::receipt_digest(&r);
+    let mut rec = StepRecord::default();
+    rec.step = step.into();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some("G1-S2".into());
+    rec.state = StepState::Done;
+    rec.proof = Some(pair);
+    caster_io::opsfs::write_json(&caster_state::engine::step_path(ops, step), &rec).unwrap();
+    let ledger = caster_io::ledger::Ledger::open(ops).unwrap();
+    ledger.append(Event::ProofRan(r), Source::default()).unwrap();
+    let mut refused = MergeRefused::default();
+    refused.id = "G1-S2".into();
+    refused.code = "REBASELINE_PENDING".into();
+    refused.sha = lane.into();
+    ledger.append(Event::MergeRefused(refused), Source::default()).unwrap();
+}
+
+/// The owner's confirm while a proof job runs again for the same lane head and the merge refuses its new candidates:
+/// both land as the dialog shows, then the owner presses the act's button.
+struct ReprovedAtTheDialog {
+    ops: std::path::PathBuf,
+    lane: String,
+    integration: String,
+    inner: Arc<FakeConfirm>,
+}
+
+impl caster_app::confirm::Confirm for ReprovedAtTheDialog {
+    fn ask(&self, req: &caster_app::confirm::ConfirmRequest) -> Choice {
+        refused_after_proof(&self.ops, &self.lane, &self.integration, "20261101-9-proof-G1-S2");
+        self.inner.ask(req)
+    }
+
+    fn choose_folder(&self, start: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+        self.inner.choose_folder(start)
+    }
+}
+
+/// SP19.f (specialists §6.5): the accept card is drawn from `owner state`'s `rebaseline` row, and the app's accept binds
+/// the commit and the proof step that card rendered. Another proof or a typed prefix is refused before the dialog,
+/// Cancel writes nothing, a proof refused anew while the dialog is open is refused after the confirm, nothing written,
+/// and a running proof job refuses it (an approval act). The act records the full commit with provenance app; the
+/// dialog names the items and the sha8.
+#[test]
+fn app_accept_act_binds_the_rendered_sha() {
+    let t = Acts::new(Choice::Act);
+    let (lane, _) = rebaselining(&t.world, REBASELINE_STEP);
+    // The card's row: the refused commit in full and the proof whose candidates it shows.
+    let state = caster_app::reads::owner_state(&t.core, "demo").unwrap();
+    let row = &state["rebaseline"][0];
+    assert_eq!(row["id"], "G1-S2", "{state}");
+    assert_eq!(row["sha"], json!(lane), "{state}");
+    assert_eq!(row["step"], REBASELINE_STEP, "{state}");
+    assert_eq!(row["items"], json!(["alpha.shot"]), "{state}");
+    assert_eq!(row["subject"], SHA_B, "{state}");
+
+    // Another proof than the card's, a typed prefix, or no proof: refused before the dialog, nothing written.
+    for (sha, step) in [
+        (lane.as_str(), "20261101-1-proof-G1-S2"),
+        (&lane[..8], REBASELINE_STEP),
+        (lane.as_str(), ""),
+        ("", REBASELINE_STEP),
+    ] {
+        assert_eq!(
+            code(acts::act_baseline_accept(&t.core, "demo", "G1-S2", sha, step)),
+            ErrorCode::Usage,
+            "{sha} {step}"
+        );
+    }
+    let e = acts::act_baseline_accept(&t.core, "demo", "G1-S2", &lane, "20261101-1-proof-G1-S2").unwrap_err();
+    assert!(e.message.contains("changed since the card was drawn"), "{}", e.message);
+    assert_eq!(
+        code(acts::act_baseline_accept(
+            &t.core,
+            "demo",
+            "G1-S3",
+            &lane,
+            REBASELINE_STEP
+        )),
+        ErrorCode::Usage
+    );
+    t.untouched();
+
+    // Cancel writes nothing.
+    t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Cancel)));
+    let out = acts::act_baseline_accept(&t.core, "demo", "G1-S2", &lane, REBASELINE_STEP).unwrap();
+    assert!(out.recorded.is_none());
+    assert!(t.acts().is_empty());
+
+    // A running proof job refuses it before the dialog (an approval act).
+    let ops = ops_dir(&t.world);
+    run_proof_job(&ops, 0);
+    t.core.set_confirm(t.confirm.clone());
+    assert_eq!(
+        code(acts::act_baseline_accept(
+            &t.core,
+            "demo",
+            "G1-S2",
+            &lane,
+            REBASELINE_STEP
+        )),
+        ErrorCode::RunActive
+    );
+    assert!(t.acts().is_empty());
+    run_proof_job(&ops, 3600);
+
+    // The card's commit and proof: recorded with the full commit, provenance app; the dialog names the sha8.
+    let shown_before = t.confirm.shown().len();
+    let out = acts::act_baseline_accept(&t.core, "demo", "G1-S2", &lane.to_ascii_uppercase(), REBASELINE_STEP).unwrap();
+    let act = out.recorded.expect("recorded").act;
+    assert_eq!(act.act, ActKind::Accept);
+    assert_eq!(act.id.as_deref(), Some("G1-S2"));
+    assert_eq!(
+        act.sha.as_deref(),
+        Some(lane.as_str()),
+        "the full commit of the refusal"
+    );
+    let lines = t.acts();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(app_act(&lines[0]).act, ActKind::Accept, "provenance app");
+    let shown = t.confirm.shown();
+    assert_eq!(shown.len(), shown_before + 1);
+    let message = &shown.last().unwrap().message;
+    assert!(
+        message.contains(&format!("Commit refused: {}", &lane[..8])),
+        "{message}"
+    );
+    assert!(message.contains("G1-S2 rebaselines alpha.shot"), "{message}");
+    assert!(message.contains(REBASELINE_STEP), "{message}");
+    assert!(!message.contains(&lane), "sha8 only: {message}");
+    // Accepted: the row is gone, and the card's act is refused.
+    let state = caster_app::reads::owner_state(&t.core, "demo").unwrap();
+    assert!(state.get("rebaseline").is_none(), "{state}");
+    let e = acts::act_baseline_accept(&t.core, "demo", "G1-S2", &lane, REBASELINE_STEP).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert!(e.message.contains("no rebaseline waiting"), "{}", e.message);
+    assert_eq!(t.acts().len(), 1);
+
+    // A proof that runs again and is refused anew while the dialog is open: refused after the confirm, nothing written.
+    let t2 = Acts::new(Choice::Act);
+    let (lane2, integration) = rebaselining(&t2.world, REBASELINE_STEP);
+    let inner = Arc::new(FakeConfirm::new(Choice::Act));
+    t2.core.set_confirm(Arc::new(ReprovedAtTheDialog {
+        ops: ops_dir(&t2.world),
+        lane: lane2.clone(),
+        integration,
+        inner: inner.clone(),
+    }));
+    let e = acts::act_baseline_accept(&t2.core, "demo", "G1-S2", &lane2, REBASELINE_STEP).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
+    assert!(e.message.contains("changed since the card was drawn"), "{}", e.message);
+    assert_eq!(inner.shown().len(), 1, "refused after the dialog, not before");
+    assert!(t2.acts().is_empty(), "nothing recorded");
+}
+
 #[test]
 fn act_request_dialog_shows_text_and_records_app_provenance() {
     let t = Acts::new(Choice::Cancel);
@@ -1025,6 +1244,7 @@ fn all_refused(t: &Acts) {
         acts::act_signoff(&t.core, "demo", "first", None).map(drop),
         acts::act_answer(&t.core, "demo", 1, "a").map(drop),
         acts::act_allow_protected(&t.core, "demo", "G1-S2", "").map(drop),
+        acts::act_baseline_accept(&t.core, "demo", "G1-S2", SHA_A, REBASELINE_STEP).map(drop),
         acts::queue_note(&t.core, "demo", "x").map(drop),
         acts::act_engine_start(&t.core, "demo").map(drop),
         acts::act_engine_stop(&t.core, "demo").map(drop),

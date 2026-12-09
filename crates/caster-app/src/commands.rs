@@ -205,6 +205,18 @@ pub async fn act_allow_protected(
 }
 
 #[tauri::command]
+pub async fn act_baseline_accept(
+    core: State<'_, Shared>,
+    project: String,
+    id: String,
+    sha: String,
+    step: String,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_baseline_accept(&core, &project, &id, &sha, &step)).await
+}
+
+#[tauri::command]
 pub async fn queue_note(
     core: State<'_, Shared>,
     project: String,

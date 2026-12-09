@@ -16,10 +16,15 @@
 //! 5. one registry op with the app's context (`Surface::App`), so the ledger records the act once with provenance
 //!    `{app:{}}` and source `{app: true}`; `--plan` is never used, and a refused op writes nothing.
 //!
-//! An approval act (`caster_core::owner::APPROVAL_ACTS`: allow protected paths) is refused while a proof job runs
-//! (docs/design/specialists.md §7.9: lane-built code runs then and can synthesize input into the owner's windows),
-//! with `RUN_ACTIVE` and the wait in the owner's words: before its dialog, after the owner check, and again by the op
-//! right before it records, so a job that starts while the dialog is open still refuses it.
+//! The accept of a rebaseline on Needs you (docs/design/specialists.md §6.5, SP19.f) is bound like the Allow to the
+//! commit its card showed, and to the proof whose candidates it showed: before the dialog and again after the
+//! confirm, `owner state` is read afresh and the act refused, writing nothing, when the slice's rebaseline is no longer
+//! that commit and that proof.
+//!
+//! An approval act (`caster_core::owner::APPROVAL_ACTS`: allow protected paths, accept a rebaseline) is refused while
+//! a proof job runs (docs/design/specialists.md §7.9: lane-built code runs then and can synthesize input into the
+//! owner's windows), with `RUN_ACTIVE` and the wait in the owner's words: before its dialog, after the owner check, and
+//! again by the op right before it records, so a job that starts while the dialog is open still refuses it.
 //!
 //! The machine act releases work and approves nothing, so a running proof job does not refuse it. It lets go every
 //! job the engine queued by the time it is recorded, so the app binds it to the jobs its card showed: before the dialog
@@ -80,6 +85,7 @@ pub const ACT_OPS: &[&str] = &[
     "signoff",
     "ask.answer",
     "allow-protected",
+    "baseline.accept",
     "attest-private",
     "queue.note",
     "engine.start",
@@ -566,6 +572,93 @@ pub fn act_allow_protected(
             texts: paths.clone(),
         })
     })
+}
+
+/// `act_baseline_accept`: Accept… on a rebaseline card of Needs you (docs/design/specialists.md §6.5): the owner
+/// accepts the candidate goldens slice `id`'s proof kept for the items its plan entry rebaselines.
+///
+/// `sha` is the full refused commit and `step` the proof step whose receipt the card showed, both as `owner state`'s
+/// `rebaseline` row gave them. Neither is forwarded: before the dialog the act reads that row again and refuses when
+/// it is gone (accepted, merged, or a new lane commit) or names another commit or another proof (a proof job ran again
+/// and its candidates were refused anew), since the accept would bind candidates the card did not show; after the
+/// confirm it reads it again, so a change while the dialog was open writes nothing. What the op records is the commit
+/// of that read, which it checks once more against the ledger ([`caster_core::owner::refused_commit_of`]). An
+/// approval act: refused while a proof job runs, before the dialog and by the op.
+pub fn act_baseline_accept(
+    core: &AppCore,
+    project: &str,
+    id: &str,
+    sha: &str,
+    step: &str,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    core.require_slot(project)?;
+    let shown_sha = capped(sha, SHA_MAX, "commit")?.to_ascii_lowercase();
+    let shown_step = capped(step, crate::feed::STEP_ID_MAX, "proof step")?;
+    if shown_sha.is_empty() || shown_step.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "the card's commit and proof step are required",
+        ));
+    }
+    let ctx = crate::reads::slice_ctx(core, project, id)?;
+    drop(ctx);
+    let id = id.to_string();
+    // The slice's rebaseline as `owner state` reads it now, when it is still the one the card showed.
+    let current = |ctx: &Ctx| -> Result<caster_contracts::state::RebaselineRequest, CasterError> {
+        let state = owner_state(core, ctx)?;
+        let Some(w) = state.rebaseline.into_iter().find(|w| w.id == id) else {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("{id} has no rebaseline waiting for your accept now; nothing was written"),
+            )
+            .with_run("caster owner state"));
+        };
+        if w.sha != shown_sha || w.step != shown_step {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!(
+                    "the rebaseline of {id} changed since the card was drawn (another commit, or a proof that ran \
+                     again); nothing was written: look at its candidates again"
+                ),
+            )
+            .with_run("caster owner state"));
+        }
+        Ok(w)
+    };
+    run_checked(
+        core,
+        project,
+        |_, ctx| {
+            proof_gate(ctx, ActKind::Accept)?;
+            let w = current(ctx)?;
+            let sha8: String = w.sha.chars().take(8).collect();
+            let subject8: String = w.subject.chars().take(8).collect();
+            let items = one_line(&w.items.join(", "));
+            let measured = if subject8.is_empty() {
+                format!("proof {}", w.step)
+            } else {
+                format!("proof {}, which measured commit {subject8}", w.step)
+            };
+            Ok(Plan {
+                op: "baseline.accept",
+                input: json!({ "id": id, "sha": w.sha }),
+                title: format!("Accept the new baseline of {id}"),
+                what: format!(
+                    "{id} rebaselines {}: the candidate goldens its {measured} kept become the goldens of these \
+                     items when it merges.\nCommit refused: {sha8}",
+                    shown(&items)
+                ),
+                writes: format!(
+                    "Records your accept of commit {sha8} in the ledger (provenance: app). It binds that commit and \
+                     that proof only: a new lane commit, or a proof that runs again, needs a new accept."
+                ),
+                verb: "Accept",
+                note: false,
+                texts: Vec::new(),
+            })
+        },
+        |_, ctx| current(ctx).map(drop),
+    )
 }
 
 /// `queue_note`: adds a note to today's queue; its dialog has Add and Cancel.

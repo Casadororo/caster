@@ -1086,3 +1086,127 @@ fn evidence_file_serves_rubric_goldens_from_the_integration_head() {
     let (data, _) = run(&tasted, "proof.show", json!({"id": PROVED}));
     assert_eq!(data["taste"], true, "{data:#}");
 }
+
+/// SP19.f (specialists §6.5): what the accept card reads. `proof show` marks a run in report mode (a candidate
+/// golden) and lists, after the rubric goldens, every file of the item's current golden directory at the receipt's
+/// integration head (`baseline`), and each judge's `from`; `evidence file golden` reads such a file from git there,
+/// and nothing of another item's golden directory. A receipt with no run in report mode lists no baseline golden.
+#[test]
+fn proof_show_lists_the_golden_a_candidate_replaces() {
+    let w = proof_world();
+    w.repo.write(
+        "specialists/alpha/proof/exam.toml",
+        "[items.\"alpha.shot\"]\nkind = \"producer\"\ntier = \"baseline\"\ninstrument = \"tools/proof/shot.sh\"\n\
+         args = \"{out}\"\n\n[items.\"alpha.look\"]\nkind = \"judge\"\ntier = \"baseline\"\n\
+         instrument = \"tools/proof/look.sh\"\nargs = \"{from} {out}\"\nfrom = \"alpha.shot\"\n\n\
+         [items.\"alpha.look\".threshold.flip]\nvalue = 0.1\ndirection = \"lower_is_tighter\"\n",
+    );
+    w.repo
+        .write("specialists/alpha/proof/golden/alpha.shot/frame.txt", "old frame\n");
+    w.repo
+        .write("specialists/alpha/proof/golden/alpha.shot/sub/side.txt", "old side\n");
+    w.repo
+        .write("specialists/alpha/proof/golden/alpha.look/map.txt", "another item's\n");
+    w.repo.git(&["add", "--", "specialists"]);
+    w.repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-02: alpha's goldens\n\nCaster-Stage: owner",
+    ]);
+    let a = subject(1);
+    let mut shot = proof_run(
+        "alpha.shot",
+        0.0,
+        ItemResult::Pass,
+        &format!("evidence/{PROVED}/{a}/alpha.shot"),
+    );
+    shot.value = None;
+    shot.report = true;
+    let look = proof_run(
+        "alpha.look",
+        0.3,
+        ItemResult::Fail,
+        &format!("evidence/{PROVED}/{a}/alpha.look"),
+    );
+    let r = proof_receipt(
+        &w,
+        "20260101-0001-proof-G1-S1",
+        &a,
+        ReceiptLabel::Failed,
+        vec![shot, look],
+    );
+    recorded(&w, 1, &r);
+    kept(&run_path(&w, &r, "alpha.shot"), &r, &[("frame.txt", b"new frame\n")]);
+
+    let (data, text) = run(&w, "proof.show", json!({"id": PROVED}));
+    let receipt = &data["receipts"][0];
+    assert_eq!(receipt["items"][0]["report"], true, "{receipt:#}");
+    assert!(receipt["items"][0].get("from").is_none(), "a producer: {receipt:#}");
+    assert!(receipt["items"][1].get("report").is_none(), "{receipt:#}");
+    assert_eq!(receipt["items"][1]["from"], "alpha.shot", "{receipt:#}");
+    assert_eq!(
+        receipt["goldens"],
+        json!([
+            {"item": "alpha.shot", "question": "", "path": "specialists/alpha/proof/golden/alpha.shot/frame.txt",
+             "baseline": true},
+            {"item": "alpha.shot", "question": "", "path": "specialists/alpha/proof/golden/alpha.shot/sub/side.txt",
+             "baseline": true},
+        ])
+    );
+    assert!(text.contains("(report mode: a candidate golden)"), "{text}");
+    assert!(
+        text.contains("  baseline  alpha.shot specialists/alpha/proof/golden/alpha.shot/frame.txt\n"),
+        "{text}"
+    );
+
+    // From git at the receipt's integration head, never the work tree's copy.
+    w.repo.write(
+        "specialists/alpha/proof/golden/alpha.shot/frame.txt",
+        "changed in the work tree\n",
+    );
+    let golden = "specialists/alpha/proof/golden/alpha.shot/frame.txt";
+    let (data, text) = run(
+        &w,
+        "evidence.file",
+        json!({"id": PROVED, "sha": &a[..8], "run": "golden", "file": golden}),
+    );
+    assert_eq!(text, "old frame\n");
+    assert_eq!(data["item"], "alpha.shot");
+    let (_, text) = run(
+        &w,
+        "evidence.file",
+        json!({"id": PROVED, "sha": &a[..8], "run": "golden", "file": "specialists/alpha/proof/golden/alpha.shot/sub/side.txt"}),
+    );
+    assert_eq!(text, "old side\n");
+    // Another item's golden directory, and the directory itself, are no golden of the receipt.
+    for file in [
+        "specialists/alpha/proof/golden/alpha.look/map.txt",
+        "specialists/alpha/proof/golden/alpha.shot",
+        "specialists/alpha/proof/golden/alpha.shot/",
+    ] {
+        let err = evidence_refusal(&w, &a, "golden", file);
+        assert_eq!(err.code, ErrorCode::NotFound, "{file:?}: {err}");
+    }
+
+    // A receipt whose runs ran in no report mode lists no baseline golden.
+    let b = subject(2);
+    let plain = proof_receipt(
+        &w,
+        "20260101-0002-proof-G1-S1",
+        &b,
+        ReceiptLabel::Passed,
+        vec![proof_run(
+            "alpha.shot",
+            0.0,
+            ItemResult::Pass,
+            &format!("evidence/{PROVED}/{b}/alpha.shot"),
+        )],
+    );
+    recorded(&w, 2, &plain);
+    let (data, _) = run(&w, "proof.show", json!({"id": PROVED}));
+    assert_eq!(data["receipts"][0]["step"], "20260101-0002-proof-G1-S1");
+    assert!(data["receipts"][0].get("goldens").is_none(), "{data:#}");
+    let err = evidence_refusal(&w, &b, "golden", golden);
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
+}

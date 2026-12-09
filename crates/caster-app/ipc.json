@@ -526,6 +526,54 @@
       "confirm": true
     },
     {
+      "name": "act_baseline_accept",
+      "about": "Accepts the candidate goldens of a slice's rebaseline after the native confirm, bound to the refused commit and the proof step the card showed (registry op `baseline.accept`); refused when either has moved, or while a proof job runs.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "id",
+          "ts": "id",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "slice_id"
+          }
+        },
+        {
+          "name": "sha",
+          "ts": "sha",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "sha",
+            "maxLength": 64
+          }
+        },
+        {
+          "name": "step",
+          "ts": "step",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "step_id",
+            "maxLength": 96
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeOwnerAct"
+      },
+      "confirm": true
+    },
+    {
       "name": "queue_note",
       "about": "Adds a note to today's queue after the native confirm (registry op `queue.note`).",
       "args": [

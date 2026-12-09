@@ -31,6 +31,7 @@
     "allow-act-signoff",
     "allow-act-answer",
     "allow-act-allow-protected",
+    "allow-act-baseline-accept",
     "allow-queue-note",
     "allow-adopt-view",
     "allow-adopt-plan",

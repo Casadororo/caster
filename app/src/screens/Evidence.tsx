@@ -9,7 +9,7 @@ import { useStore } from 'zustand';
 import type { ProofShowItem, ProofShowReceipt } from '../lib/gen/contracts';
 import * as api from '../lib/gen/ipc';
 import { useOwnerLanguage } from '../lib/engine';
-import { asText, decodeBase64, goldensOf, looseGoldens, mediaKind, receiptTone, receiptWords, size, TEXT_SHOWN, VIEW_MAX } from '../lib/evidence';
+import { asText, candidatePairs, candidateRuns, decodeBase64, goldenDir, goldensOf, looseGoldens, mapsOf, mediaKind, receiptTone, receiptWords, size, TEXT_SHOWN, VIEW_MAX } from '../lib/evidence';
 import { clock, sha7 } from '../lib/format';
 import { useAppStore } from '../lib/stores/app';
 import { proofShow, selected } from '../lib/stores/reads';
@@ -20,14 +20,14 @@ import { EmptyState } from '../components/ds/EmptyState';
 import { Icon } from '../components/ds/Icon';
 
 /** A file read for the viewer: its name, its bytes, and the SHA-256 Rust checked (none for the owner's own file). */
-interface Shown {
+export interface Shown {
   path: string;
   bytes: Uint8Array<ArrayBuffer>;
   sha256: string | null;
 }
 
 /** One side of a comparison: which entry it shows, and the file or why it is not there. */
-interface Side {
+export interface Side {
   entry: number;
   file?: Shown;
   error?: string;
@@ -38,7 +38,7 @@ function message(e: unknown): string {
 }
 
 /** Which receipt a read is of: its position in `proof_show`'s list, and the commit it measured. */
-interface At {
+export interface At {
   project: string;
   id: string;
   receipt: number;
@@ -52,7 +52,7 @@ const PIXELS_MAX = 50_000_000;
  * Reads entry `entry` of the run `run` (or of the goldens, `golden`) of the receipt `at`. Rust answers by position
  * from `proof show` read again: an answer for another file than the one shown (the lists moved since) is refused.
  */
-async function fetchEntry(at: At, run: string, entry: number, expect: { path: string; sha256?: string }): Promise<Shown> {
+export async function fetchEntry(at: At, run: string, entry: number, expect: { path: string; sha256?: string }): Promise<Shown> {
   const out = await api.evidenceFile(at.project, at.id, at.receipt, at.subject, run, entry);
   if (out.path !== expect.path || (expect.sha256 !== undefined && out.sha256 !== expect.sha256)) {
     throw new Error(`The receipts changed since they were shown (${out.path} came back for ${expect.path}): open the comparison again.`);
@@ -100,7 +100,7 @@ function Receipt({ at, receipt, taste, words }: { at: At; receipt: ProofShowRece
 function RunRow({ item, open, onToggle }: { item: ProofShowItem; open: boolean; onToggle: () => void }) {
   const args = Object.entries(item.args).map(([k, v]) => `${k}=${v}`).join(' ');
   const tone = item.result === 'pass' ? 'ok' : 'bad';
-  return <tr className="r" data-testid="ev-run"><td><Badge tone={tone}>{item.result.replace('_', ' ')}</Badge></td><td><b className="mono">{item.item}</b>{args && <span className="t3 mono"> {args}</span>}{item.note && <div className="rsn">{item.note}</div>}</td><td className="mono">{item.value ?? '—'}</td><td>{item.threshold ?? ''}</td><td><Button ghost small onClick={onToggle} aria-expanded={open}><Icon name="eye" size={13}/>{open ? 'Hide' : 'Compare'}</Button></td></tr>;
+  return <tr className="r" data-testid="ev-run"><td><Badge tone={tone}>{item.result.replace('_', ' ')}</Badge></td><td><b className="mono">{item.item}</b>{args && <span className="t3 mono"> {args}</span>}{item.report && <span className="t3" data-testid="ev-candidate" title="Run in report mode: its evidence is a candidate golden for your accept"> · candidate golden</span>}{item.note && <div className="rsn">{item.note}</div>}</td><td className="mono">{item.value ?? '—'}</td><td>{item.threshold ?? ''}</td><td><Button ghost small onClick={onToggle} aria-expanded={open}><Icon name="eye" size={13}/>{open ? 'Hide' : 'Compare'}</Button></td></tr>;
 }
 
 /** A run's evidence beside its golden and the owner's reference. */
@@ -173,7 +173,102 @@ function LooseGolden({ at, entry, path, question, item }: { at: At; entry: numbe
   return <div className="ev-lg"><div className="ev-lgh"><button type="button" className="ev-name" onClick={() => void show()}><Icon name="file" size={12}/>{path}</button>{item && <span className="mono t3">{item}</span>}</div>{question && <div className="rsn">{question}</div>}<Loaded side={side}/></div>;
 }
 
-function Loaded({ side }: { side: Side | null }) {
+/**
+ * The accept card's side-by-side view (specialists §6.5, SP19.f): for each run of `item` in report mode in the receipt,
+ * every candidate file beside the file of the item's current golden it replaces (`golden/<item>/`, read at the
+ * receipt's integration head), and the difference maps the evidence carries (a diff or FLIP image of the run, or of a
+ * judge reading it). Read by position, like the viewer; the first image pair and the first map open at once.
+ */
+export function CandidateBeside({ at, receipt, item }: { at: At; receipt: ProofShowReceipt; item: string }) {
+  const runs = candidateRuns(receipt, item);
+  return <div className="ev-beside" data-testid="accept-item" aria-label={`Candidates of ${item}`}>
+    <div className="ev-bh"><b className="mono">{item}</b><span className="t3">golden at integration {sha7(receipt.integration)}</span></div>
+    {runs.length === 0 ? <p className="t3">This receipt holds no run of {item} in report mode: nothing to show beside its golden.</p>
+      : runs.map((run) => <CandidateRun key={run.run || JSON.stringify(run.args)} at={at} receipt={receipt} run={run}/>)}
+  </div>;
+}
+
+function CandidateRun({ at, receipt, run }: { at: At; receipt: ProofShowReceipt; run: ProofShowItem }) {
+  const pairs = candidatePairs(receipt, run);
+  const maps = mapsOf(receipt, run);
+  const args = Object.entries(run.args).map(([k, v]) => `${k}=${v}`).join(' ');
+  const image = pairs.findIndex((p) => mediaKind(p.rel) === 'image');
+  const first = pairs.length === 0 ? null : image >= 0 ? image : 0;
+  /** The candidate file of a pair the view can read: kept, and within what the viewer shows. */
+  const usable = (n: number | null) => {
+    const c = n === null ? null : pairs[n]?.candidate ?? null;
+    return c && run.run && !run.over_cap && c.bytes <= VIEW_MAX ? c : null;
+  };
+  const [pick, setPick] = useState<number | null>(first);
+  const [candidate, setCandidate] = useState<Side | null>(() => { const c = usable(first); return c ? { entry: c.entry } : null; });
+  const [golden, setGolden] = useState<Side | null>(() => { const g = first === null ? null : pairs[first]?.golden; return g ? { entry: g.entry } : null; });
+  const [map, setMap] = useState<Side | null>(maps.length > 0 ? { entry: 0 } : null);
+  // The newest click wins: a late answer to an earlier pick is dropped.
+  const seq = useRef(0);
+  const mapSeq = useRef(0);
+  async function side(run: string, entry: number, expect: { path: string; sha256?: string }): Promise<Side> {
+    try {
+      return { entry, file: await fetchEntry(at, run, entry, expect) };
+    } catch (e) {
+      return { entry, error: message(e) };
+    }
+  }
+  /** Reads pair `n`'s two sides; only the newest pick's answers are shown. */
+  function readPair(n: number) {
+    const mine = ++seq.current;
+    const c = usable(n);
+    const g = pairs[n]?.golden;
+    if (c) void side(run.run ?? '', c.entry, { path: c.path, sha256: c.sha256 }).then((s) => { if (mine === seq.current) setCandidate(s); });
+    if (g) void side('golden', g.entry, { path: g.path }).then((s) => { if (mine === seq.current) setGolden(s); });
+  }
+  function readMap(n: number) {
+    const m = maps[n];
+    if (!m) return;
+    const mine = ++mapSeq.current;
+    void side(m.run, m.entry, { path: m.path, sha256: m.sha256 }).then((s) => { if (mine === mapSeq.current) setMap(s); });
+  }
+  function open(n: number) {
+    const c = usable(n);
+    const g = pairs[n]?.golden;
+    setPick(n);
+    setCandidate(c ? { entry: c.entry } : null);
+    setGolden(g ? { entry: g.entry } : null);
+    readPair(n);
+  }
+  function openMap(n: number) {
+    setMap({ entry: n });
+    readMap(n);
+  }
+  useEffect(() => {
+    if (first !== null) readPair(first);
+    if (maps.length > 0) readMap(0);
+    // Once per run shown: the lists are the receipt's, which the card's key pins.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const p = pick === null ? null : pairs[pick] ?? null;
+  return <div className="ev-crun" data-testid="accept-run">
+    {args && <div className="t3 mono">{args}</div>}
+    {pairs.length === 0 ? <p className="t3">{run.over_cap ? 'Its candidate was over the evidence cap: only its manifest was kept.' : 'Neither a candidate file nor a current golden file to show: its evidence is no longer kept, or its manifest does not check (`caster evidence file` says why).'}</p>
+      : <ul className="ev-files ev-pairs">{pairs.map((q, n) => <li key={q.rel} className={pick === n ? 'on' : ''}><button type="button" className="ev-name" data-testid="accept-pair" onClick={() => open(n)}><Icon name="file" size={12}/>{q.rel}</button><span className="t3">{q.candidate && q.golden ? 'replaces the golden' : q.candidate ? 'new: no golden file' : 'removed: the candidate has none'}</span></li>)}</ul>}
+    {p && <div className="ev-compare ev-pair">
+      <section className="ev-side" data-testid="accept-candidate" aria-label="Candidate">
+        <div className="ev-sh"><b>Candidate</b><span className="t3 mono">{run.run || 'no run'}</span></div>
+        {p.candidate ? <><code className="ev-hash" data-testid="accept-candidate-hash" title="SHA-256 in the run's manifest">{p.candidate.sha256}</code>{run.over_cap ? <p className="t3">Over the evidence cap: only its manifest was kept.</p> : p.candidate.bytes > VIEW_MAX && <p className="t3">Too large to show here: `caster evidence file` reads it.</p>}<Loaded side={candidate}/></> : <p className="t3">The candidate has no {p.rel}: the accept removes it from the golden.</p>}
+      </section>
+      <section className="ev-side" data-testid="accept-golden" aria-label="Current golden">
+        <div className="ev-sh"><b>Current golden</b><span className="t3 mono">{p.golden ? p.golden.path : goldenDir(run.item)}</span></div>
+        {p.golden ? <Loaded side={golden}/> : <p className="t3">No current golden file: the accept adds it.</p>}
+      </section>
+      <section className="ev-side" data-testid="accept-map" aria-label="Difference map">
+        <div className="ev-sh"><b>Difference</b><span className="t3">{maps.length ? 'the map the evidence carries' : 'no map'}</span></div>
+        {maps.length === 0 ? <p className="t3">Neither the run nor a judge reading it kept a diff or FLIP map.</p>
+          : <><ul className="ev-files">{maps.map((m, n) => <li key={`${m.run}/${m.path}`} className={map?.entry === n ? 'on' : ''}><button type="button" className="ev-name" onClick={() => openMap(n)}><Icon name="file" size={12}/>{m.run}/{m.path}</button></li>)}</ul><Loaded side={map}/></>}
+      </section>
+    </div>}
+  </div>;
+}
+
+export function Loaded({ side }: { side: Side | null }) {
   if (!side) return null;
   if (side.error) return <p className="ev-err" role="alert">{side.error}</p>;
   if (!side.file) return <p className="t3">Reading…</p>;

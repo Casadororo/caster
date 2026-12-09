@@ -12,6 +12,7 @@ import { Chip } from '../components/ds/Chip';
 import { EmptyState } from '../components/ds/EmptyState';
 import { Icon } from '../components/ds/Icon';
 import { Kbd } from '../components/ds/Kbd';
+import { RebaselineCard } from '../components/AcceptCard';
 
 export function NeedsYou() {
   const view = useAppStore((s) => s.view);
@@ -35,6 +36,8 @@ export function NeedsYou() {
   const gates = (owner?.gates ?? []).filter((g) => !g.signed_off);
   const readyGates = gates.filter((g) => g.waiting_on.length === 0);
   const protectedReqs = owner?.protected ?? [];
+  // The rebaselines that wait for the owner's accept (specialists §6.5, SP19.f), one card each.
+  const rebaselines = owner?.rebaseline ?? [];
   const waiting = (status?.sessions ?? []).filter((s) => s.needs !== '');
   const verdict = status?.card.budget.verdict ?? 'go';
   const rejected = (status?.slices ?? []).filter((r) => r.flags.includes('rejected') && !r.flags.includes('diagnose'));
@@ -44,6 +47,7 @@ export function NeedsYou() {
   const ready = owner !== null && asked !== null;
   const can = acts.canAct(info);
   const focusedQ = open.find((q) => q.n === focusedN) ?? open[0] ?? null;
+  const all = total + rebaselines.length;
 
   useEffect(() => { void ownerState.sync(); void questions.sync(); }, [status, refreshTick]);
   useEffect(() => acts.actKey.subscribe((key) => {
@@ -99,7 +103,7 @@ export function NeedsYou() {
   }
 
   return <div className="page" data-testid="screen-needs" data-ready={ready ? 'true' : undefined} aria-labelledby="needs-title"><div className="needs">
-    <div className="phead"><div><h1 id="needs-title">Needs you</h1><div className="sub">{total ? `${total} item${total > 1 ? 's wait' : ' waits'} on you` : 'Nothing waits on you'}</div></div><span className="t3" data-testid="needs-count">{total} open</span></div>
+    <div className="phead"><div><h1 id="needs-title">Needs you</h1><div className="sub">{all ? `${all} item${all > 1 ? 's wait' : ' waits'} on you` : 'Nothing waits on you'}</div></div><span className="t3" data-testid="needs-count">{all} open</span></div>
     <div className={`holdbar${hold?.active ? ' on' : ''}`} data-testid="needs-hold"><div className="hi"><Icon name="pause" size={16}/></div><div className="ht"><b>HOLD is {hold?.active ? 'on' : 'off'}</b><span>{hold?.active ? `Since ${clock(hold.since) || 'the last snapshot'}${hold.reason ? ` · ${hold.reason}` : ''}. Nothing new starts until you release it.` : 'Work flows normally. HOLD pauses every lane and merge until you release it.'}</span></div>{can && !hold?.active && <input className="inp" data-testid="hold-reason" aria-label="Hold reason (optional)" placeholder="Reason (optional)" maxLength={acts.REASON_MAX} value={holdReason} onChange={(e) => setHoldReason(e.target.value)}/>} {can && <Button primary={hold?.active} data-testid={hold?.active ? 'act-go' : 'act-hold'} disabled={acting} onClick={() => hold?.active ? void acts.go(project) : void acts.hold(project, holdReason).then((ok) => { if (ok) setHoldReason(''); })}>{hold?.active ? 'Release…' : 'Hold…'}<Kbd>{hold?.active ? 'G' : 'H'}</Kbd></Button>}</div>
     {steps.length > 0 && <><div className="sh"><h2>Engine steps waiting on you</h2><span className="n">{steps.length}</span></div><div className="box needs-steps" data-testid="needs-steps">{steps.map((w) => <div className="row" data-testid="needs-step" key={w.step}><Icon name="agent" size={14}/><b>{KIND_TEXT[w.kind] ?? w.kind}</b>{w.slice && <Chip id={w.slice}/>}<span>waits on {w.questions.length ? w.questions.join(', ') : 'your answers'}{w.since && <span className="t3"> · since {clock(w.since)}</span>}</span><span className="mono t3">{w.step}</span></div>)}<div className="row needs-steps-f"><span className="t3">Answer what you want first: an unanswered question takes its default, or is named for the agent to choose.</span><span className="sp"/>{can ? <Button primary data-testid="act-release" disabled={acting} onClick={() => void sendAnswers(project)}>Send answers…</Button> : <span className="t3" data-testid="release-off" title={actsOff(info)?.why}><Icon name="lock" size={12}/>{actsOff(info)?.label}</span>}</div></div></>}
     {machine && <><div className="sh"><h2>{lang === 'pt-BR' ? 'A máquina' : 'The machine'}</h2><span className="n">{machine.jobs.length}</span></div><div className="box needs-steps" data-testid="needs-machine"><div className="row"><Icon name="cpu" size={14}/><b data-testid="machine-headline">{machineHeadline(engine, machine, lang)}</b></div><div className="row">{machine.jobs.map((j) => <Chip id={j.slice} key={j.slice}/>)}<span className="t3" data-testid="machine-otherwise">{machineOtherwise(machine, lang)}</span></div><div className="row needs-steps-f"><span className="t3" data-testid="machine-only">{machineOnly(lang)}</span><span className="sp"/>{can ? <Button primary data-testid="act-machine" disabled={acting} onClick={() => void releaseMachine(project, machine)}>{machineButton(lang)}</Button> : <span className="t3" data-testid="machine-off" title={actsOff(info)?.why}><Icon name="lock" size={12}/>{actsOff(info)?.label}</span>}</div></div></>}
@@ -116,8 +120,9 @@ export function NeedsYou() {
     </article>)}
     {gates.length > 0 && <><div className="sh"><h2>Gates</h2><span className="n">{gates.length} waiting</span></div>{gates.map((g) => <div className="box gate" data-testid="needs-gate" key={g.name}><div className="gate-h"><span className="gi"><Icon name="flag" size={15}/></span><span className="gn">{g.name}</span><span className="t3">covers {g.covers.join(', ')}</span><span className="sp"/><Badge tone={g.waiting_on.length ? 'warn' : 'ok'}>{g.waiting_on.length ? 'waiting' : 'ready'}</Badge></div><div className="gw"><div className="lbl">Waits on</div>{g.waiting_on.length ? g.waiting_on.map((id) => <div className="gw-row" key={id}><Chip id={id}/><span>{status?.slices.find((s) => s.id === id)?.title}</span><span className="stl">{status?.slices.find((s) => s.id === id)?.stage.replace('_', ' ')}</span></div>) : <span className="t3">Every covered slice is merged.</span>}</div><div className="gate-f"><span>{g.waiting_on.length ? `waiting on ${g.waiting_on.join(', ')}` : 'Ready for owner sign-off.'}</span><span className="sp"/>{can && g.waiting_on.length === 0 && <Button small data-testid="act-signoff" disabled={acting} onClick={() => void acts.signoff(project, g.name)}>Sign off…{readyGates[0]?.name === g.name && <Kbd>S</Kbd>}</Button>}</div></div>)}</>}
     {protectedReqs.length > 0 && <><div className="sh"><h2>Protected paths</h2><span className="n">{protectedReqs.length}</span></div><div className="list needs-other">{protectedReqs.map((p) => <div className="row" data-testid="needs-protected" key={p.id}><Chip id={p.id}/><span>changes {p.paths.join(', ')}</span><span className="t3">refused at {clock(p.at)} ({p.code})</span>{p.sha && <span className="mono t3" data-testid="needs-protected-sha">commit {p.sha.slice(0, 8)}</span>}{can && <Button small data-testid="act-allow" disabled={acting} onClick={() => void acts.allowProtected(project, p.id, p.sha ?? '')}>Allow…</Button>}</div>)}</div></>}
+    {rebaselines.length > 0 && <><div className="sh"><h2>New baselines</h2><span className="n">{rebaselines.length}</span></div>{rebaselines.map((w) => <RebaselineCard key={`${project}|${w.id}|${w.sha}|${w.step}`} project={project} wait={w} can={can} acting={acting} off={actsOff(info)} onAccept={() => void acts.baselineAccept(project, w.id, w.sha, w.step)}/>)}</>}
     {(waiting.length > 0 || verdict !== 'go' || rejected.length > 0) && <><div className="sh"><h2>Also</h2></div><div className="list needs-other">{waiting.map((s) => <div className="row" data-testid="needs-session" key={s.session_id}><b>Session</b><span>{s.name} ({s.short_id}) waits for input: {s.needs}</span></div>)}{verdict !== 'go' && <div className="row" data-testid="needs-budget"><b>Budget</b><Badge tone={verdict === 'slow' ? 'warn' : 'bad'}>{verdict}</Badge><span>{status?.card.budget.window_used_pct ?? '—'} % of the window used</span></div>}{rejected.map((r) => <div className="row" data-testid="needs-rejected" key={r.id}><b>Rejected</b><Chip id={r.id}/><span>accepted: no; no diagnosis planned</span></div>)}</div></>}
     {answered.length > 0 && <><div className="sh"><h2>Answered</h2><span className="n">{answered.length}</span></div><div className="list">{answered.map((q) => <div className="ans-row" data-testid="needs-answered" key={q.n}><span className="ok-text"><Icon name="checkc" size={15}/></span><span className="mono t3">Q{q.n}</span><span><b>{q.title}</b> <span className="t3">→</span> {q.answer}</span></div>)}</div></>}
-    {ready && total === 0 && <p className="t3" data-testid="needs-empty">Nothing needs you in {project}. {count(0, 'item')} wait.</p>}
+    {ready && all === 0 && <p className="t3" data-testid="needs-empty">Nothing needs you in {project}. {count(0, 'item')} wait.</p>}
   </div></div>;
 }

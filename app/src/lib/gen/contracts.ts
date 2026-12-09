@@ -920,6 +920,11 @@ export interface OwnerState {
    * for the owner's go. Omitted when empty.
    */
   requests?: OwnerRequest[];
+  /**
+   * The rebaselines waiting for the owner's accept (docs/design/specialists.md §6.5), oldest refusal first. Omitted
+   * when empty.
+   */
+  rebaseline?: RebaselineRequest[];
 }
 
 /** What the owner is needed for (StatusCard `owner`). */
@@ -1061,6 +1066,12 @@ export interface ProofShowGolden {
    * with the `<RUN>` `golden`.
    */
   path: string;
+  /**
+   * A file of the current golden of an item the receipt ran in report mode (`specialists/<id>/proof/golden/<item>/`,
+   * specialists §6.5), which the owner's accept replaces with the run's candidate: `item` is that item, `question`
+   * is empty, and no rubric need name it.
+   */
+  baseline?: boolean;
 }
 
 /** One run of a `proof show` receipt. */
@@ -1089,6 +1100,16 @@ export interface ProofShowItem {
   files?: EvidenceFile[];
   /** Its files were over `[proof] evidence_cap_mb`: the manifest lists them and none was kept. */
   over_cap?: boolean;
+  /**
+   * It ran in report mode (the receipt's `report`): its item is one the slice's plan entry rebaselines, and its
+   * evidence is a candidate golden for the owner's accept (specialists §6.5).
+   */
+  report?: boolean;
+  /**
+   * The item whose artifacts it analyzes (`{from}`), from the exam at the receipt's integration head; empty for a
+   * producer, or when the exam does not read there.
+   */
+  from?: string;
 }
 
 /**
@@ -1111,8 +1132,8 @@ export interface ProofShowReceipt {
   items: ProofShowItem[];
   /**
    * The goldens the rubrics name at the integration head, of each specialist with a run in the receipt
-   * (specialists §7.4): the ones the reviewer's copy holds. Empty when no rubric there names one, or a rubric does
-   * not read.
+   * (specialists §7.4): the ones the reviewer's copy holds; then every file of the current golden of each item the
+   * receipt ran in report mode (`baseline`, §6.5). Empty when there is none, or the rubric or git does not read.
    */
   goldens?: ProofShowGolden[];
   variation: ProofVariation;
@@ -1237,6 +1258,27 @@ export interface ReadySets {
   merge: string[];
   /** Commits owed to the remote. */
   push: number;
+}
+
+/**
+ * A rebaseline waiting for the owner's accept (docs/design/specialists.md §6.5): a slice whose plan entry rebaselines
+ * exam items, which `merge stage` refused `REBASELINE_PENDING` at its lane head after the proof job that kept their
+ * candidate goldens, with no accept of that refusal yet. `caster baseline accept <id> <sha8>` accepts it; the
+ * candidates and the goldens they replace are `proof show`'s receipt `step`.
+ */
+export interface RebaselineRequest {
+  /** The slice. */
+  id: string;
+  /** The items its plan entry rebaselines, `<specialist>.<name>`, each once. */
+  items: string[];
+  /** The commit refused, in full: the slice's lane head, the one the accept binds to. */
+  sha: string;
+  /** The proof step whose receipt kept the candidates: the receipt the refusal answers. */
+  step: string;
+  /** The commit those runs measured (the receipt's `subject`): `evidence file` takes it as `<SHA>`. */
+  subject: string;
+  /** When the merge refused it. */
+  at: string;
 }
 
 /** A receipt's label (§7.1). */

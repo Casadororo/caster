@@ -1084,13 +1084,16 @@ fn running_proof_job_holds_the_leases_of_the_head_it_measures() {
 /// accept: an owner card, no merge. Once the receipt that stands ran them all, its merge is offered once (the merge
 /// records the `REBASELINE_PENDING` refusal the accept binds to); with that refusal open at the lane head, an owner
 /// card whose command is the accept with the lane head's sha8; after the accept, the merge, under another `why`. A
-/// proof job that runs again for the same lane head needs a new refusal and a new accept.
+/// proof job that runs again for the same lane head needs a new refusal and a new accept. `owner state` lists the
+/// rebaseline while (and only while) that card stands, with the refused commit and the receipt it answers (SP19.f).
 #[test]
 fn rebaselining_slice_waits_for_the_owner_not_for_a_merge() {
     use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::input::OwnerStateInput;
     use caster_contracts::ledger::MergeRefused;
     use caster_contracts::proof::{ItemResult, Receipt, ReceiptItem, ReceiptLabel};
-    use caster_contracts::state::{ActionKind, NextAction};
+    use caster_contracts::state::{ActionKind, NextAction, RebaselineRequest};
+    use caster_op::Op;
     let w = reviewed();
     assert_eq!(ranked(&w), [ActionKind::Merge]);
     let path = w.root().join(w.repo.project_config().paths.plan.clone());
@@ -1116,6 +1119,12 @@ fn rebaselining_slice_waits_for_the_owner_not_for_a_merge() {
         assert_eq!(a.len(), 1, "{a:#?}");
         assert_eq!(a[0].kind, kind, "{a:#?}");
         a[0].clone()
+    };
+    let waiting = || -> Vec<RebaselineRequest> {
+        caster_state::OwnerStateOp::run(&w.ctx(), OwnerStateInput::default())
+            .expect("owner state")
+            .0
+            .rebaseline
     };
     // No receipt ran them: nothing to accept.
     let a = one(ActionKind::AskOwner);
@@ -1155,7 +1164,9 @@ fn rebaselining_slice_waits_for_the_owner_not_for_a_merge() {
         std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
         w.event(minutes, Event::ProofRan(r));
     };
+    assert!(waiting().is_empty(), "nothing ran: nothing to accept");
     receipt("20260101-001-proof", 1);
+    assert!(waiting().is_empty(), "not refused yet");
     let a = one(ActionKind::Merge);
     assert!(
         a.why
@@ -1182,11 +1193,20 @@ fn rebaselining_slice_waits_for_the_owner_not_for_a_merge() {
         a.do_.cmd.as_deref(),
         Some(format!("caster baseline accept {ID} {}", &lane[..8]).as_str())
     );
+    // `owner state` lists it as the card stands: the refused commit in full and the receipt whose candidates it binds.
+    let listed = waiting();
+    assert_eq!(listed.len(), 1, "{listed:#?}");
+    assert_eq!(listed[0].id, ID);
+    assert_eq!(listed[0].items, ["alpha.check", "alpha.look"]);
+    assert_eq!(listed[0].sha, lane);
+    assert_eq!(listed[0].step, "20260101-001-proof");
+    assert_eq!(listed[0].at, w.now() + chrono::Duration::minutes(2));
     // The owner's accept of the refused commit: the merge, with its own `why`.
     let mut accept = World::act(ActKind::Accept);
     accept.id = Some(ID.into());
     accept.sha = Some(lane.clone());
     w.owner_act(3, accept.clone());
+    assert!(waiting().is_empty(), "accepted");
     let a = one(ActionKind::Merge);
     assert!(
         a.why
@@ -1207,6 +1227,7 @@ fn rebaselining_slice_waits_for_the_owner_not_for_a_merge() {
         );
     };
     unrefused(one(ActionKind::Merge));
+    assert!(waiting().is_empty(), "the older refusal answers an older receipt");
     w.owner_act(5, accept.clone());
     unrefused(one(ActionKind::Merge));
     // Refused for the new receipt: the card, until a new accept.
@@ -1216,7 +1237,11 @@ fn rebaselining_slice_waits_for_the_owner_not_for_a_merge() {
     again.sha = lane.clone();
     w.event(6, Event::MergeRefused(again));
     assert_eq!(one(ActionKind::AskOwner).do_.cmd, a_cmd(&lane));
+    let listed = waiting();
+    assert_eq!(listed.len(), 1, "{listed:#?}");
+    assert_eq!(listed[0].step, "20260101-002-proof", "the new candidates");
     w.owner_act(7, accept);
+    assert!(waiting().is_empty());
     assert_eq!(ranked(&w), [ActionKind::Merge]);
     let a = one(ActionKind::Merge);
     assert!(

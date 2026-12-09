@@ -27,7 +27,9 @@ use caster_contracts::owner::{
     AskAdd, AskAnswer, AskBoard, AskList, AskRelease, DecisionAdd, DecisionEntry, DecisionList, NewQuestion,
     OwnerActOutput, Question, QuestionOption, QueueNote, QueueShow,
 };
-use caster_contracts::state::{GateState, OwnerRequest, OwnerState, ProtectedRequest, RequestQuote, Stage};
+use caster_contracts::state::{
+    Flag, GateState, OwnerRequest, OwnerState, ProtectedRequest, RebaselineRequest, RequestQuote, Stage,
+};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::owner::AllowFault;
 use caster_io::ledger::{Filter, Ledger};
@@ -1138,7 +1140,59 @@ pub(crate) fn owner_state(ctx: &Ctx) -> Result<OwnerState, CasterError> {
     out.recent = acts[acts.len().saturating_sub(RECENT_ACTS)..].to_vec();
     out.protected = protected_requests(&p.config, &ledger);
     out.requests = owner_requests(p, &ledger);
+    out.rebaseline = rebaseline_requests(ctx, &ledger);
     Ok(out)
+}
+
+/// The rebaselines of `owner state` (specialists §6.5, SP19.f): each slice whose open `REBASELINE_PENDING` refusal
+/// names its lane head and answers the receipt that stands, with no accept of it, read by the rule `next`'s card
+/// reads ([`crate::next::rebaseline_at`]), oldest refusal first. The project's state is read only when `ledger` holds
+/// such a refusal no `merged` line of its slice follows; when it cannot be read, none is listed (`next` still names
+/// them), so the other owner cards stay.
+fn rebaseline_requests(ctx: &Ctx, ledger: &[LedgerLine]) -> Vec<RebaselineRequest> {
+    let code = ErrorCode::RebaselinePending;
+    let refused: std::collections::BTreeSet<&str> = ledger
+        .iter()
+        .filter_map(|l| match &l.event {
+            Event::MergeRefused(r) if r.code.trim() == code.as_str() => Some(r.id.trim()),
+            _ => None,
+        })
+        .collect();
+    if !refused
+        .iter()
+        .any(|id| caster_core::owner::open_refusal_of(ledger, id, code).is_some())
+    {
+        return Vec::new();
+    }
+    let Ok(p) = ctx.project() else {
+        return Vec::new();
+    };
+    let (Ok((g, c)), Ok(e)) = (crate::snapshot::grammar(p), crate::gather(ctx)) else {
+        return Vec::new();
+    };
+    // The slices `next` would merge (`next::rank`'s `would_merge`): a slice its proof blocks, one held, one whose proof
+    // is due (the integration head moved: its receipt is no longer the pair's), one whose receipt waits for the
+    // environment's re-measure (SP19.e) or that is no longer merge-ready gets no card, as `next` shows none, and an
+    // accept could bind candidates the next proof replaces.
+    let slices = crate::derive::derive_all(&e, &g, &c, ctx.now());
+    let proof = crate::proof::view(ctx, &e, &slices, &e.receipts);
+    let mergeable = |s: &&crate::SliceState| {
+        crate::next::merge_ready(s)
+            && !s.row.flags.contains(&Flag::Blocked)
+            && !proof.due.contains_key(&s.id.raw)
+            && !proof.held.contains_key(&s.id.raw)
+            && !crate::next::env_waits_at(&e, &proof.integration, s)
+    };
+    let mut out: Vec<RebaselineRequest> = slices
+        .iter()
+        .filter(mergeable)
+        .filter_map(|s| match crate::next::rebaseline_at(&e, &proof.integration, s) {
+            crate::next::Rebaseline::Pending(w) => Some(w),
+            _ => None,
+        })
+        .collect();
+    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+    out
 }
 
 /// The requests of `owner state` (specialists §5.1), by ID: each open one, and the one whose quote waits in

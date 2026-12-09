@@ -477,7 +477,8 @@ pub struct ProofShowInput {
 }
 
 /// `evidence file <ID> <SHA> <RUN> <FILE>`: one file of a run's evidence, by its manifest entry only, or one golden
-/// a rubric names at the receipt's integration head (docs/design/specialists.md §7.4, §9.3).
+/// of the receipt at its integration head, a rubric's or the current golden of an item it ran in report mode
+/// (docs/design/specialists.md §6.5, §7.4, §9.3).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]

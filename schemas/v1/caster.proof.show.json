@@ -69,7 +69,7 @@
           "default": []
         },
         "goldens": {
-          "description": "The goldens the rubrics name at the integration head, of each specialist with a run in the receipt\n(specialists §7.4): the ones the reviewer's copy holds. Empty when no rubric there names one, or a rubric does\nnot read.",
+          "description": "The goldens the rubrics name at the integration head, of each specialist with a run in the receipt\n(specialists §7.4): the ones the reviewer's copy holds; then every file of the current golden of each item the\nreceipt ran in report mode (`baseline`, §6.5). Empty when there is none, or the rubric or git does not read.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/ProofShowGolden"
@@ -170,6 +170,14 @@
         "over_cap": {
           "description": "Its files were over `[proof] evidence_cap_mb`: the manifest lists them and none was kept.",
           "type": "boolean"
+        },
+        "report": {
+          "description": "It ran in report mode (the receipt's `report`): its item is one the slice's plan entry rebaselines, and its\nevidence is a candidate golden for the owner's accept (specialists §6.5).",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "The item whose artifacts it analyzes (`{from}`), from the exam at the receipt's integration head; empty for a\nproducer, or when the exam does not read there.",
+          "type": "string"
         }
       },
       "required": [
@@ -261,6 +269,10 @@
           "description": "The golden, a repository path (`specialists/<id>/proof/golden/g1.png`): `evidence file` takes it as `<FILE>`\nwith the `<RUN>` `golden`.",
           "type": "string",
           "default": ""
+        },
+        "baseline": {
+          "description": "A file of the current golden of an item the receipt ran in report mode (`specialists/<id>/proof/golden/<item>/`,\nspecialists §6.5), which the owner's accept replaces with the run's candidate: `item` is that item, `question`\nis empty, and no rubric need name it.",
+          "type": "boolean"
         }
       },
       "required": [

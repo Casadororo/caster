@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen as dom } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen as dom, within } from '@testing-library/react';
 import { App } from '../src/App';
 import { setIpc, type TestIpc } from '../src/lib/ipc';
 import { reset, useAppStore } from '../src/lib/stores/app';
@@ -232,5 +232,104 @@ describe('the request box', () => {
     cleanup(); reset(); resetReads();
     await open('project', { project_status: waiting, owner_state: snapshot('owner_state', 'acts') });
     expect(dom.getByTestId('requests-none').textContent).toBe("1 open request. R1's quote waits for your go.");
+  });
+});
+
+describe('the accept card', () => {
+  const full = '0123456789abcdef0123456789abcdef01234567';
+  const subject = 'ab'.repeat(20);
+  const step = '20261101-0007-proof-G1-S1';
+  const sha = (c: string) => c.repeat(64);
+  const files = {
+    'alpha.shot': [{ path: 'frame.png', sha256: sha('a'), bytes: 10 }, { path: 'notes.txt', sha256: sha('b'), bytes: 4 }],
+    'alpha.look': [{ path: 'flip.png', sha256: sha('c'), bytes: 7 }],
+  } as Record<string, { path: string; sha256: string; bytes: number }[]>;
+  const receipt = {
+    ts: '2026-11-10T14:00:00Z', step, lane_head: full, integration: 'cd'.repeat(20), subject, label: 'failed',
+    items: [
+      { item: 'alpha.shot', args: {}, result: 'pass', run: 'alpha.shot', files: files['alpha.shot'], report: true },
+      { item: 'alpha.look', args: {}, result: 'fail', run: 'alpha.look', from: 'alpha.shot', files: files['alpha.look'] },
+    ],
+    goldens: [
+      { item: 'alpha.check', question: 'Is it calm?', path: 'specialists/alpha/proof/golden/g1.txt' },
+      { item: 'alpha.shot', question: '', path: 'specialists/alpha/proof/golden/alpha.shot/frame.png', baseline: true },
+      { item: 'alpha.shot', question: '', path: 'specialists/alpha/proof/golden/alpha.shot/old.txt', baseline: true },
+    ],
+    variation: {}, fingerprint: { os: '', commands: [] },
+  };
+  // Another receipt first, so the card's reads name the receipt by its position (1).
+  const shown = { id: 'G1-S1', receipts: [{ ...receipt, step: 'newer', subject: 'ef'.repeat(20), items: [], goldens: [] }, receipt] };
+  function owner() {
+    const o = snapshot<Record<string, unknown>>('owner_state', 'acts');
+    o.rebaseline = [{ id: 'G1-S1', items: ['alpha.shot'], sha: full, step, subject, at: '2026-11-10T14:05:00Z' }];
+    return o;
+  }
+  /** `evidence_file` answering by position, as Rust does from `proof show`. */
+  function evidence(a: Record<string, unknown>) {
+    const n = Number(a.entry);
+    const f = a.run === 'golden' ? { path: receipt.goldens[n]!.path, sha256: sha('9'), bytes: 3 } : files[String(a.run)]![n]!;
+    return { id: a.id, subject: a.subject, run: a.run, item: 'alpha.shot', path: f.path, sha256: f.sha256, bytes: f.bytes, content_base64: 'b2xkCg==' };
+  }
+
+  it('the card shows the candidate beside the golden and the sha8', async () => {
+    await open('needs', { owner_state: owner(), proof_show: () => shown, evidence_file: evidence, act_baseline_accept: recorded });
+    const card = dom.getByTestId('needs-rebaseline');
+    expect(card.textContent).toContain('G1-S1');
+    expect(card.textContent).toContain('alpha.shot');
+    expect(within(card).getByTestId('accept-sha').textContent).toBe('commit 01234567');
+    expect(card.textContent).not.toContain(full);
+    // Side by side: the candidate's file (by its manifest hash) and the current golden it replaces, and the judge's map.
+    const candidate = within(card).getByTestId('accept-candidate');
+    const golden = within(card).getByTestId('accept-golden');
+    expect(candidate.parentElement).toBe(golden.parentElement);
+    expect(within(candidate).getByTestId('accept-candidate-hash').textContent).toBe(sha('a'));
+    expect(golden.textContent).toContain('specialists/alpha/proof/golden/alpha.shot/frame.png');
+    expect(within(card).getByTestId('accept-map').textContent).toContain('alpha.look/flip.png');
+    // Every file of the item's golden directory with what the accept does to it.
+    expect(within(card).getAllByTestId('accept-pair').map((b) => b.textContent)).toEqual(['frame.png', 'notes.txt', 'old.txt']);
+    expect(card.textContent).toContain('replaces the golden');
+    expect(card.textContent).toContain('new: no golden file');
+    expect(card.textContent).toContain('removed: the candidate has none');
+    // Read by position from the receipt the card names, never by a name.
+    const reads = ipc.calls.filter((c) => c.cmd === 'evidence_file').map((c) => c.args);
+    expect(reads).toEqual([
+      { project: 'demo', id: 'G1-S1', receipt: 1, subject, run: 'alpha.shot', entry: 0 },
+      { project: 'demo', id: 'G1-S1', receipt: 1, subject, run: 'golden', entry: 1 },
+      { project: 'demo', id: 'G1-S1', receipt: 1, subject, run: 'alpha.look', entry: 0 },
+    ]);
+    // A text pair reads both sides when picked.
+    await fireEvent.click(within(card).getAllByTestId('accept-pair')[1]!);
+    await settle();
+    expect(within(within(card).getByTestId('accept-candidate')).getByTestId('ev-text').textContent).toBe('old\n');
+    expect(within(card).getByTestId('accept-golden').textContent).toContain('No current golden file');
+    // Accept… sends the full commit and the proof step the card showed.
+    await fireEvent.click(within(card).getByTestId('act-accept'));
+    await settle();
+    expect(sent('act_baseline_accept')).toEqual([{ project: 'demo', id: 'G1-S1', sha: full, step }]);
+    expect(dom.getByTestId('act-result').textContent).toContain("Accept of G1-S1's rebaseline: recorded.");
+  });
+
+  it('says why when the receipt is gone, accepts nothing it does not show, and offers no button with owner acts off', async () => {
+    await open('needs', { owner_state: owner(), proof_show: () => ({ id: 'G1-S1', receipts: [] }), act_baseline_accept: recorded });
+    const card = dom.getByTestId('needs-rebaseline');
+    expect(within(card).getByRole('alert').textContent).toContain(`The receipt of proof ${step} is no longer listed`);
+    expect((within(card).getByTestId('act-accept') as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.click(within(card).getByTestId('act-accept'));
+    await settle();
+    expect(sent('act_baseline_accept')).toEqual([]);
+    cleanup(); reset(); resetReads(); resetActs();
+    // A receipt whose run of the item is not in report mode shows no candidate: no accept either.
+    const unreported = { ...shown, receipts: [shown.receipts[0]!, { ...receipt, items: receipt.items.map((it) => ({ ...it, report: false })) }] };
+    await open('needs', { owner_state: owner(), proof_show: () => unreported, evidence_file: evidence });
+    expect(dom.getByTestId('needs-rebaseline').textContent).toContain('holds no run of alpha.shot in report mode');
+    expect((dom.getByTestId('act-accept') as HTMLButtonElement).disabled).toBe(true);
+    cleanup(); reset(); resetReads(); resetActs();
+    const info = snapshot<{ owner: { acts: boolean; reasons: string[] } }>('app_info');
+    info.owner.acts = false;
+    info.owner.reasons = ['an agent marker is set'];
+    await open('needs', { app_info: info, owner_state: owner(), proof_show: () => shown, evidence_file: evidence });
+    expect(dom.queryByTestId('act-accept')).toBeNull();
+    expect(dom.getByTestId('accept-off').textContent).toContain('Owner acts are off');
+    expect(dom.getByTestId('needs-rebaseline')).toBeTruthy();
   });
 });

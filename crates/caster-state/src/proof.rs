@@ -1163,6 +1163,27 @@ fn threshold_at(
     caster_core::proof::threshold_words(def, from_file).unwrap_or_default()
 }
 
+/// The item whose artifacts `item` analyzes (`from`) in the exam at `integration`, as [`threshold_at`] reads that
+/// exam; empty for a producer, or when it does not read there.
+fn from_at(
+    git: Option<&Git>,
+    exams: &mut BTreeMap<String, BTreeMap<String, Exam>>,
+    integration: &str,
+    item: &str,
+) -> String {
+    let Some(git) = git.filter(|_| full_sha(integration)) else {
+        return String::new();
+    };
+    let at = exams
+        .entry(integration.to_string())
+        .or_insert_with(|| exams_at(git, integration).unwrap_or_default());
+    item.split_once('.')
+        .and_then(|(specialist, _)| at.get(specialist))
+        .and_then(|x| x.items.get(item))
+        .map(|d| d.from.trim().to_string())
+        .unwrap_or_default()
+}
+
 /// The manifest of the run `run` of receipt `r` (its line `it`), under the ops dir `ops`: every part from
 /// `@ops/evidence/` down to it a real directory or file ([`walk`]), parsing, and naming that receipt's slice, step,
 /// commit, item and values.
@@ -1189,14 +1210,26 @@ fn manifest_of(
     Ok((bundle, m))
 }
 
+/// What [`goldens_at`] read, by integration head: each specialist's rubric goldens, and each item's golden directory.
+#[derive(Default)]
+struct GoldenCache {
+    rubrics: BTreeMap<(String, String), Vec<ProofShowGolden>>,
+    dirs: BTreeMap<(String, String), Vec<ProofShowGolden>>,
+}
+
+/// The most files [`baseline_goldens`] lists of one item's golden directory, and the deepest it looks.
+const BASELINE_FILES_MAX: usize = 4096;
+const BASELINE_DEPTH_MAX: usize = 16;
+
 /// The goldens the rubrics name at `integration` for each specialist with a run among `items` (specialists §7.4): the
 /// set the engine stages for the reviewer (`specialists/<id>/proof/rubric.toml`, a regular file of at most
 /// `RUBRIC_MAX_BYTES`, each `[[item]]`'s `golden` under `proof/`), each with the rubric item that names it and its
-/// question. A rubric that is not there or does not read gives none; `cache` keeps each (integration head,
-/// specialist)'s.
+/// question. A rubric that is not there or does not read gives none. Then, for each item a run among `items` ran in
+/// report mode (§6.5), the files of its current golden directory there ([`baseline_goldens`]): what the owner's
+/// accept replaces with the run's candidate. `cache` keeps each (integration head, specialist or item)'s.
 fn goldens_at(
     git: Option<&Git>,
-    cache: &mut BTreeMap<(String, String), Vec<ProofShowGolden>>,
+    cache: &mut GoldenCache,
     integration: &str,
     items: &[caster_contracts::proof::ReceiptItem],
 ) -> Vec<ProofShowGolden> {
@@ -1211,11 +1244,64 @@ fn goldens_at(
     let mut out = Vec::new();
     for s in specialists {
         let listed = cache
+            .rubrics
             .entry((integration.to_string(), s.to_string()))
             .or_insert_with(|| rubric_goldens(git, integration, s));
         out.extend(listed.iter().cloned());
     }
+    let reported: std::collections::BTreeSet<&str> =
+        items.iter().filter(|it| it.report).map(|it| it.item.trim()).collect();
+    for item in reported {
+        let listed = cache
+            .dirs
+            .entry((integration.to_string(), item.to_string()))
+            .or_insert_with(|| baseline_goldens(git, integration, item));
+        out.extend(listed.iter().cloned());
+    }
     out
+}
+
+/// The files of item `item`'s current golden at `integration` (specialists §6.5): every regular file under
+/// `specialists/<id>/proof/golden/<item>/` there, sorted, at most [`BASELINE_FILES_MAX`] and [`BASELINE_DEPTH_MAX`]
+/// directories down, each marked `baseline` with the item. None when the item's name is no plain directory name, the
+/// directory is not there, or git does not read; a link or a submodule there is not listed.
+fn baseline_goldens(git: &Git, integration: &str, item: &str) -> Vec<ProofShowGolden> {
+    let Some((s, _)) = item.split_once('.') else {
+        return Vec::new();
+    };
+    if !is_specialist_id(s) || item.contains('/') || !caster_formats::rubric::golden_ok(item) {
+        return Vec::new();
+    }
+    let mut files: Vec<String> = Vec::new();
+    let mut dirs: Vec<(String, usize)> = vec![(format!("{SPECIALISTS}/{s}/proof/golden/{item}"), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(entries) = git.children(integration, &dir) else {
+            continue;
+        };
+        for e in entries {
+            match e.mode.as_str() {
+                "100644" | "100755" => files.push(e.path),
+                "040000" if depth < BASELINE_DEPTH_MAX => dirs.push((e.path, depth + 1)),
+                _ => {}
+            }
+        }
+        // Well past any golden a run's evidence (`[proof] evidence_cap_mb`) makes: stop reading git there.
+        if files.len() > BASELINE_FILES_MAX * 4 {
+            break;
+        }
+    }
+    files.sort();
+    files.truncate(BASELINE_FILES_MAX);
+    files
+        .into_iter()
+        .map(|path| {
+            let mut g = ProofShowGolden::default();
+            g.item = item.to_string();
+            g.path = path;
+            g.baseline = true;
+            g
+        })
+        .collect()
 }
 
 /// The goldens of specialist `s`'s rubric at `integration` ([`goldens_at`]).
@@ -1282,7 +1368,7 @@ pub(crate) fn show(ctx: &Ctx, e: &Evidence, s: &SliceState) -> Result<ProofShow,
     let receipts = Receipts::index(&e.ledger, &crate::engine::read_steps(&p.ops_dir));
     let git = Git::open_with(&integration_dir(p), git_env(&ctx.env)).ok();
     let mut exams = BTreeMap::new();
-    let mut rubrics = BTreeMap::new();
+    let mut rubrics = GoldenCache::default();
     let mut out = ProofShow::default();
     out.id = id.to_string();
     out.taste = taste_class(&p.config, s);
@@ -1303,6 +1389,8 @@ pub(crate) fn show(ctx: &Ctx, e: &Evidence, s: &SliceState) -> Result<ProofShow,
             i.result = it.result;
             i.value = it.value;
             i.threshold = threshold_at(git.as_ref(), &mut exams, &r.integration, &it.item);
+            i.from = from_at(git.as_ref(), &mut exams, &r.integration, &it.item);
+            i.report = it.report;
             i.run = run_dir(id, &r.subject, &it.evidence).unwrap_or_default();
             i.note = it.note.clone();
             if !i.run.is_empty()
@@ -1326,8 +1414,8 @@ pub(crate) fn show(ctx: &Ctx, e: &Evidence, s: &SliceState) -> Result<ProofShow,
 /// (its files not kept); every part from `@ops/evidence/` down to the file must be a real directory or file, never
 /// a link or reparse point; the file's size must be the manifest's (and within `[proof] evidence_cap_mb`) and its
 /// SHA-256 the manifest's. Returns the bytes and, for the text form, the file as text when it is UTF-8 without NUL.
-/// With `run` [`GOLDEN_RUN`], `file` must be exactly a golden the rubrics of a receipt of that commit name
-/// ([`golden_file`]).
+/// With `run` [`GOLDEN_RUN`], `file` must be exactly a golden of a receipt of that commit: one its rubrics name, or a
+/// file of the current golden of an item it ran in report mode ([`golden_file`]).
 ///
 /// What it guards against is a name or a path that reads outside the run's kept files. The ops dir itself is
 /// trusted: nothing records a digest of a manifest, so whoever can write the ops dir can write a manifest and the
@@ -1446,8 +1534,8 @@ pub(crate) fn evidence_file(
 }
 
 /// One golden of a receipt among `receipts` (one commit's, newest first) (§7.4): `file` must be exactly a repository
-/// path [`goldens_at`] lists for one of them (a golden its rubrics name at its integration head; the newest such
-/// receipt is the one read), a regular file in that commit's tree within `[proof] evidence_cap_mb`, read from git
+/// path [`goldens_at`] lists for one of them (a golden its rubrics name at its integration head, or a file of the
+/// current golden of an item it ran in report mode, §6.5; the newest such receipt is the one read), a regular file in that commit's tree within `[proof] evidence_cap_mb`, read from git
 /// there (`git cat-file blob`), never from a work tree; a Git LFS pointer is read from the repository's LFS store and
 /// must hash to its oid, as the engine stages it for the reviewer. Its SHA-256 is the bytes'.
 fn golden_file(
@@ -1458,7 +1546,7 @@ fn golden_file(
 ) -> Result<(EvidenceFileOutput, Option<String>), CasterError> {
     let p = ctx.project()?;
     let git = Git::open_with(&integration_dir(p), git_env(&ctx.env))?;
-    let mut cache = BTreeMap::new();
+    let mut cache = GoldenCache::default();
     let found = receipts.iter().find_map(|r| {
         goldens_at(Some(&git), &mut cache, &r.integration, &r.items)
             .into_iter()
@@ -1468,7 +1556,7 @@ fn golden_file(
     let Some((r, g)) = found else {
         return Err(evidence_refused(
             ErrorCode::NotFound,
-            format!("{file:?} is no golden the rubrics of {id}'s receipts name: `caster proof show {id}` lists them"),
+            format!("{file:?} is no golden of {id}'s receipts: `caster proof show {id}` lists them"),
         ));
     };
     let at = r.integration.get(..8).unwrap_or(&r.integration);
