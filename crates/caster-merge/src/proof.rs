@@ -57,6 +57,15 @@
 //! must pass, else `RATCHET`, also before the accept. With the accept, `merge stage` writes them into
 //! `specialists/<id>/proof/golden/<item>/` ([`Judged::goldens`]), and `merge finish` counts the paths whose bytes
 //! are the candidate's as the accept's, never the lane's ([`accepted_paths`]).
+//!
+//! **The environment's hole** (§6.5, SP19.e): a run that ended `env_changed` neither passes nor blocks, and a receipt
+//! labelled `claimed` stands when only such runs kept it from passing, but only for the items the merge reads so
+//! itself ([`env_records`], `caster_core::proof::env_changed`): baseline items of a specialist whose `env.toml` at the
+//! integration head records a fingerprint other than the receipt's, and only under a fingerprint measured whole
+//! (`caster_io::receipts::fingerprint_failed`) that the engine's own re-measure on the integration head measured too
+//! (a receipt of id `remeasure` under the same digest). A metric, static or simulation item never; a specialist with
+//! no record never; and once the owner's accepted re-measure commits a new record, the receipt is
+//! stale (`env.toml` is one of a baseline item's dependencies) and the proof runs again.
 
 use crate::repo::Repo;
 use caster_contracts::config::ProjectConfig;
@@ -64,12 +73,14 @@ use caster_contracts::ledger::LedgerLine;
 use caster_contracts::proof::{EvidenceFile, EvidenceManifest, Exam, ItemResult, Receipt};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{CharterScope, is_specialist_id};
-use caster_core::proof::{ProofLine, Reason, Selection, rebaseline_unrun, select, shortfall, stale};
+use caster_core::proof::{
+    ProofLine, REMEASURE, Reason, Selection, env_changed, rebaseline_unrun, select, shortfall_env, stale,
+};
 use caster_formats::exam::{EXAM_MAX_BYTES, exam_path as exam_file};
 use caster_io::gitx::Git;
 use caster_io::receipts::{Receipts, Standing, blocked};
 use caster_io::text::one_line;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The exam's file name in a specialist's `proof/`.
@@ -1026,7 +1037,18 @@ fn judged(
     counted.runs.retain(|r| !report(&r.item));
     let mut measured = receipt.clone();
     measured.items.retain(|i| !report(&i.item));
-    let short = shortfall(&counted, &measured);
+    // The environment's hole (§6.5): read again here, from the integration head's records and exams, never from the
+    // receipt's marks; open only under a fingerprint measured whole that the engine's re-measure measured too on the
+    // integration head, so a failed or unsteady fingerprint command never opens it.
+    let digest = caster_io::receipts::fingerprint_digest(&receipt.fingerprint);
+    let env = if !caster_io::receipts::fingerprint_failed(&receipt.fingerprint)
+        && receipts.measured_under(REMEASURE, &digest)
+    {
+        env_changed(&exams, &env_records(&repo.git, head, &exams)?, &digest)
+    } else {
+        BTreeSet::new()
+    };
+    let short = shortfall_env(&counted, &measured, &env);
     if !short.is_empty() {
         out.proven = Proven::Missing(short);
     } else if let Some(b) = blocked(id, receipts.of(id)) {
@@ -1042,6 +1064,28 @@ fn judged(
 
 fn sha8(sha: &str) -> String {
     sha.trim().chars().take(8).collect()
+}
+
+/// The digest of the fingerprint each specialist of `exams` records for its goldens at `rev` (`env.toml`, §6.5), by
+/// specialist: only the records that are a regular file and parse; a specialist with none has no hole.
+pub(crate) fn env_records(
+    git: &Git,
+    rev: &str,
+    exams: &BTreeMap<String, Exam>,
+) -> Result<BTreeMap<String, String>, CasterError> {
+    let mut out = BTreeMap::new();
+    for specialist in exams.keys() {
+        let path = caster_formats::exam::env_path(specialist);
+        if let Some(text) = git.show_file(rev, &path)?
+            && let Ok(env) = caster_formats::exam::parse_env(&text)
+        {
+            out.insert(
+                specialist.clone(),
+                caster_io::receipts::fingerprint_digest(&env.fingerprint),
+            );
+        }
+    }
+    Ok(out)
 }
 
 /// The reasons of a proof refusal, the first [`SHOWN`] in full, apart by `; `.

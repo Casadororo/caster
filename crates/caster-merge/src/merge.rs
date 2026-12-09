@@ -1576,19 +1576,76 @@ fn kind_word(k: EngineCommitKind) -> &'static str {
         EngineCommitKind::KnownBad => "known_bad",
         EngineCommitKind::Golden => "golden",
         EngineCommitKind::Debt => "debt",
+        EngineCommitKind::Remeasure => "remeasure",
         _ => "other",
     }
 }
 
 /// Whether an engine commit of `kind` may write the repository path `path` under `cfg`, the integration head's
-/// config: a specialist's `proof/debt.toml` for debt, spelled exactly (`<id>` as `caster.toml` writes it). Every
-/// other kind writes nothing yet: each later change opens its own paths.
+/// config, spelled exactly (`<id>` as `caster.toml` writes it): a specialist's `proof/debt.toml` for debt; for a
+/// re-measure (specialists §6.5) its `proof/env.toml`, its `proof/exam.toml` (whose content [`engine_commit`] holds to
+/// the noise-floor citations) and a file under one of its golden directories, `proof/golden/<dir>/...`, each part
+/// plain (`caster_core::proof::plain_path`). Every other kind writes nothing yet: each later change opens its own
+/// paths.
 pub fn engine_path_ok(cfg: &ProjectConfig, kind: EngineCommitKind, path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     match (kind, parts.as_slice()) {
         (EngineCommitKind::Debt, ["specialists", id, "proof", "debt.toml"]) => cfg.specialists.contains_key(*id),
+        (EngineCommitKind::Remeasure, ["specialists", id, "proof", "env.toml" | "exam.toml"]) => {
+            cfg.specialists.contains_key(*id)
+        }
+        (EngineCommitKind::Remeasure, ["specialists", id, "proof", "golden", _dir, _file, ..]) => {
+            cfg.specialists.contains_key(*id) && caster_core::proof::plain_path(path).is_ok()
+        }
         _ => false,
     }
+}
+
+/// Why the files of a re-measure commit (specialists §6.5) may not land on the integration head `head`, or `None`:
+/// an exam that differs from the head's in anything but its thresholds' `noise_floor` citations (thresholds never
+/// move), an exam or a record (`env.toml`) that does not parse, or a golden file the head does not hold (a re-measure
+/// captures existing goldens again, it adds none).
+fn remeasure_problem(repo: &Repo, head: &str, c: &EngineCommit) -> Result<Option<String>, CasterError> {
+    for (path, bytes) in &c.files {
+        let text = || String::from_utf8_lossy(bytes).into_owned();
+        if path.ends_with("/proof/exam.toml") {
+            let Some(old) = repo.git.show_file(head, path)? else {
+                return Ok(Some(format!("{path} is not a file at {}", sha7(head))));
+            };
+            let (Ok(old), Ok(new)) = (caster_formats::exam::parse(&old), caster_formats::exam::parse(&text())) else {
+                return Ok(Some(format!("{path} does not parse, at {} or as written", sha7(head))));
+            };
+            if !citations_only(&old, &new) {
+                return Ok(Some(format!(
+                    "{path} would change more than its noise-floor citations: thresholds never move"
+                )));
+            }
+        } else if path.ends_with("/proof/env.toml") {
+            if caster_formats::exam::parse_env(&text()).is_err() {
+                return Ok(Some(format!("{path} does not parse")));
+            }
+        } else if repo.git.show_bytes(head, path)?.is_none() {
+            return Ok(Some(format!(
+                "{path} is no golden at {}: a re-measure captures goldens again, it adds none",
+                sha7(head)
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether two exams are the same but for their thresholds' `noise_floor` citations.
+pub fn citations_only(old: &caster_contracts::proof::Exam, new: &caster_contracts::proof::Exam) -> bool {
+    let bare = |e: &caster_contracts::proof::Exam| {
+        let mut e = e.clone();
+        for item in e.items.values_mut() {
+            for t in item.threshold.values_mut() {
+                t.noise_floor = None;
+            }
+        }
+        e
+    };
+    bare(old) == bare(new)
 }
 
 /// Makes an engine commit `c` in the integration worktree, through the commit path of `merge finish` (docs/design/
@@ -1626,6 +1683,17 @@ pub fn engine_commit(ctx: &Ctx, c: &EngineCommit) -> Result<String, CasterError>
             ));
         }
         paths.push(p.clone());
+    }
+    if c.kind == EngineCommitKind::Remeasure
+        && let Some(why) = remeasure_problem(&repo, &head, c)?
+    {
+        return Err(CasterError::new(
+            ErrorCode::PolicyDenied,
+            format!(
+                "an engine commit of remeasure does not write it: {}",
+                one_line(&why, 200)
+            ),
+        ));
     }
     let subject = one_line(&c.subject, 200);
     if subject.trim().is_empty() {

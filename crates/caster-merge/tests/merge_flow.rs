@@ -5528,3 +5528,199 @@ fn review_record_refuses_missing_item_verdict() {
     let e = w.stage(ID).unwrap_err();
     assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
 }
+
+// The environment's hole (SP19.e, specialists §6.5): a baseline run of a specialist whose goldens carry another
+// fingerprint than the step's ends `env_changed`, which neither passes nor blocks; the merge reads the hole again
+// from the integration head.
+
+/// alpha's baseline item beside [`PROOF_EXAM`]'s: it compares with alpha's goldens, and its `affected_by` is alpha's
+/// owned paths.
+const ENV_SHOT: &str = "[items.\"alpha.shot\"]\nkind = \"judge\"\ntier = \"baseline\"\n\
+     instrument = \"bench/judges/shot.py\"\nargs = \"--flip\"\n\
+     threshold = { flip = { value = 0.1, direction = \"lower_is_tighter\" } }\n";
+
+/// alpha's record of the environment its goldens were captured in, with the OS `os` and no command.
+fn env_record(os: &str) -> String {
+    format!(
+        "measured = \"{}\"\nstep = \"20260101-0009-proof-remeasure\"\ngolden = [\"golden/alpha.shot\"]\n\n\
+         [fingerprint]\nos = \"{os}\"\n",
+        "a".repeat(40)
+    )
+}
+
+/// A baseline run whose goldens carry another fingerprint is not judged and blocks nothing once the engine's re-measure
+/// measured that fingerprint on the integration head: with only such runs missing, the `claimed` receipt stages
+/// (R-SPEC-03 still holds for every other run). Never before that re-measure, never under a fingerprint with a failed
+/// command, never a metric run, never under the goldens' own fingerprint, never beside a real failure; once the
+/// accepted re-measure records the receipt's fingerprint, the receipt is stale and the proof runs again. No slice may
+/// change the record.
+#[test]
+fn env_change_marks_baseline_items_claimed() {
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    let env_path = format!("{ALPHA_PROOF}/env.toml");
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&charter_config())
+        .brief(ID);
+    repo.write(ALPHA_EXAM_PATH, &format!("{PROOF_EXAM}\n{ENV_SHOT}"));
+    repo.write(&env_path, &env_record("an older OS"));
+    repo.git(&["add", "--", ALPHA_EXAM_PATH, &env_path]);
+    let repo = repo
+        .commit(
+            "Owner 2026-01-01: the exam of alpha and its goldens' environment",
+            &[("Caster-Stage", "owner")],
+        )
+        .push()
+        .lane(ID, &[("docs/guide/a.md", "guide\n")]);
+    let w = World::new(repo);
+    reviewed(&w, ID);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let head = w.repo.head();
+    let receipt = |step: &str, os: &str, shot: ItemResult, style: ItemResult, label: ReceiptLabel| {
+        let mut r = proof_receipt(
+            ID,
+            &lane,
+            &head,
+            step,
+            &[("alpha.shot", shot), ("alpha.style", style)],
+            label,
+        );
+        r.fingerprint.os = os.into();
+        r
+    };
+
+    // The engine's re-measure on the integration head, under `os` and `commands` (command, output).
+    let remeasure = |step: &str, os: &str, commands: &[(&str, &str)]| {
+        let mut r = proof_receipt(
+            "remeasure",
+            &head,
+            &head,
+            step,
+            &[("alpha.shot", ItemResult::Pass), ("alpha.shot", ItemResult::Pass)],
+            ReceiptLabel::Passed,
+        );
+        r.fingerprint.os = os.into();
+        for (command, output) in commands {
+            let mut l = caster_contracts::proof::FingerprintLine::default();
+            l.command = (*command).into();
+            l.output = (*output).into();
+            r.fingerprint.commands.push(l);
+        }
+        r
+    };
+
+    // The goldens carry another fingerprint than the step's, but the engine has not measured that environment on the
+    // integration head yet: the hole is shut, and the baseline run did not pass.
+    w.proof_step(receipt(
+        "001",
+        "a newer OS",
+        ItemResult::EnvChanged,
+        ItemResult::Pass,
+        ReceiptLabel::Claimed,
+    ));
+    let e = stage_plan_only(&w, ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(e.message.contains("alpha.shot ended env_changed"), "{}", e.message);
+    // Once its re-measure measured the same fingerprint, the baseline run is not judged, and blocks nothing.
+    w.proof_step(remeasure("101", "a newer OS", &[]));
+    stage_plan_only(&w, ID).expect("only the baseline run kept it from passing");
+    assert!(proof_blockers(&w, ID).is_empty(), "{:?}", proof_blockers(&w, ID));
+    // Never under a fingerprint a command of which failed, even one the re-measure shared: no new environment.
+    let mut broken = receipt(
+        "006",
+        "a newer OS",
+        ItemResult::EnvChanged,
+        ItemResult::Pass,
+        ReceiptLabel::Claimed,
+    );
+    let mut l = caster_contracts::proof::FingerprintLine::default();
+    l.command = "tool --version".into();
+    l.output = "timed out".into();
+    broken.fingerprint.commands.push(l);
+    w.proof_step(remeasure("102", "a newer OS", &[("tool --version", "timed out")]));
+    w.proof_step(broken);
+    let e = stage_plan_only(&w, ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(e.message.contains("alpha.shot ended env_changed"), "{}", e.message);
+    // Never a metric run.
+    w.proof_step(receipt(
+        "002",
+        "a newer OS",
+        ItemResult::EnvChanged,
+        ItemResult::EnvChanged,
+        ReceiptLabel::Claimed,
+    ));
+    let e = stage_plan_only(&w, ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(e.message.contains("alpha.style ended env_changed"), "{}", e.message);
+    // Never under the goldens' own fingerprint.
+    w.proof_step(receipt(
+        "003",
+        "an older OS",
+        ItemResult::EnvChanged,
+        ItemResult::Pass,
+        ReceiptLabel::Claimed,
+    ));
+    let e = stage_plan_only(&w, ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(e.message.contains("alpha.shot ended env_changed"), "{}", e.message);
+    // Never beside a real failure.
+    w.proof_step(receipt(
+        "004",
+        "a newer OS",
+        ItemResult::EnvChanged,
+        ItemResult::Fail,
+        ReceiptLabel::Failed,
+    ));
+    let e = stage_plan_only(&w, ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(e.message.contains("alpha.style ended fail"), "{}", e.message);
+    assert!(!e.message.contains("alpha.shot"), "{}", e.message);
+
+    // The accepted re-measure records the newer fingerprint: the hole closes, and the receipt it excused is stale.
+    w.proof_step(receipt(
+        "005",
+        "a newer OS",
+        ItemResult::EnvChanged,
+        ItemResult::Pass,
+        ReceiptLabel::Claimed,
+    ));
+    stage_plan_only(&w, ID).expect("the hole stands until the accept");
+    w.repo.write(&env_path, &env_record("a newer OS"));
+    w.repo.git(&["add", "--", &env_path]);
+    w.repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "engine: the accepted re-measure\n\nCaster-Stage: engine",
+    ]);
+    let e = stage_plan_only(&w, ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofStale, "{}", e.message);
+    assert!(e.message.contains("env.toml"), "{}", e.message);
+
+    // No slice creates, changes or deletes the record, whatever the Allow.
+    let head: Vec<(&str, &str)> = GUARD_HEAD.to_vec();
+    let mut with_env = head.clone();
+    let record = env_record("an older OS");
+    with_env.push(("env.toml", record.as_str()));
+    let changed = env_record("the lane's OS");
+    let w = guard_world(
+        &with_env,
+        &[
+            ("DOC0-S1", &[("env.toml", changed.as_str())], &[]),
+            ("DOC0-S2", &[], &["env.toml"]),
+        ],
+    );
+    for id in ["DOC0-S1", "DOC0-S2"] {
+        allowed_at_head(&w, id);
+        guard_refused(
+            &w,
+            id,
+            &env_path,
+            "the slice changes the goldens' environment record; only the engine writes it",
+        );
+    }
+    let w = guard_world(&head, &[("DOC0-S1", &[("env.toml", record.as_str())], &[])]);
+    allowed_at_head(&w, "DOC0-S1");
+    guard_refused(&w, "DOC0-S1", &env_path, "the goldens' environment record");
+}

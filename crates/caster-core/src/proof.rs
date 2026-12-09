@@ -21,7 +21,7 @@
 //! | EX006 | an `instrument` or `uses` entry outside `[proof] instrument_paths` |
 //! | EX007 | an `inputs` entry or a `threshold_from` path inside the measured specialist's `owns`, or neither protected nor handed to it by another specialist's `produces` |
 //! | EX008 | a threshold with more than one metric, a bad metric name, no `direction` and no band, both, a band without both ends or with `min > max`, a number that is not finite, or a `threshold_from` that does not fit it |
-//! | EX009 | a `noise_floor` that is not `<slice>@<sha8>` |
+//! | EX009 | a `noise_floor` that is not `<slice>@<sha8>` (or `remeasure@<sha8>`, the environment's re-measure, §6.5) |
 //! | EX010 | a class, `[regression]` or `[nightly]` entry or a `from` that names no item of the exam; a `fail_to_pass` item outside its class's `required` |
 //! | EX011 | a quiet item (`lease = "quiet"` or in `[nightly]`) in a class or in `[regression]`; a `lease = "quiet"` item not in `[nightly]` |
 //! | EX012 | a `from` that names its own item or closes a cycle |
@@ -32,7 +32,8 @@ use crate::config::{PathScope, path_inside, paths_overlap, protected_paths};
 use crate::ids::IdGrammar;
 use caster_contracts::config::{ProjectConfig, SpecialistSection};
 use caster_contracts::proof::{
-    Exam, ExamItem, ExamLease, ExamThreshold, ItemResult, Receipt, ReceiptItem, ReceiptLabel, ThresholdDirection,
+    Exam, ExamItem, ExamLease, ExamThreshold, ExamTier, ItemResult, Receipt, ReceiptItem, ReceiptLabel,
+    ThresholdDirection,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -548,7 +549,9 @@ fn cites_receipt(n: &str, grammar: Option<&IdGrammar>) -> bool {
         return false;
     };
     let sha_ok = sha.len() == 8 && sha.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
-    let slice_ok = !slice.is_empty() && !slice.contains(char::is_whitespace) && grammar.is_none_or(|g| g.is_id(slice));
+    let slice_ok = !slice.is_empty()
+        && !slice.contains(char::is_whitespace)
+        && (slice == REMEASURE || grammar.is_none_or(|g| g.is_id(slice)));
     sha_ok && slice_ok
 }
 
@@ -627,6 +630,9 @@ pub enum Reason {
     /// A quiet item of the night job ([`select_nightly`], specialists §8): `[nightly]` lists it, or its lease is
     /// quiet.
     Nightly,
+    /// The environment's re-measure ([`remeasure_runs`], specialists §6.5) captures a golden of the item again, or
+    /// measures the noise floor one of its thresholds cites.
+    Remeasure,
 }
 
 /// One run the selection gives: an item and the value of each settable placeholder of its `args`. A receipt's run
@@ -1058,6 +1064,167 @@ pub fn rebaseline_unrun(rebaseline: &[String], receipt: Option<&Receipt>) -> Vec
     out
 }
 
+/// The name of the environment's re-measure (docs/design/specialists.md §6.5): the slice part of its proof step, the
+/// `id` of its receipt and of its evidence directory, and the slice part of a noise-floor citation of it
+/// (`remeasure@<sha8>`, `<sha8>` the integration head it ran on). No slice's: a citation of it counts only with the
+/// receipt of the engine's done re-measure step (a receipt that counts, `caster_io::receipts::Receipts`), accepted or
+/// not: it names a measurement of the noise, which the owner's accept of the goldens does not change.
+pub const REMEASURE: &str = "remeasure";
+
+/// The items whose `env_changed` stands (docs/design/specialists.md §6.5): every baseline item of a specialist whose
+/// goldens' recorded fingerprint, `records` (specialist to the SHA-256 of the fingerprint its `env.toml` at the
+/// integration head holds), differs from `digest`, the step's. A specialist with no record has none: its baseline
+/// items are judged as every item is. Never a metric, static or simulation item. The engine marks a run so, and the
+/// merge lets one through only when this gives its item.
+pub fn env_changed(
+    exams: &BTreeMap<String, Exam>,
+    records: &BTreeMap<String, String>,
+    digest: &str,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for exam in exams.values() {
+        out.extend(
+            exam.items
+                .iter()
+                .filter(|(name, i)| env_changed_item(name, i, records, digest))
+                .map(|(name, _)| name.clone()),
+        );
+    }
+    out
+}
+
+/// Whether the item `name`, defined `def`, is one [`env_changed`] gives: a baseline item whose specialist (its name's
+/// part before the `.`) records another fingerprint digest in `records` than `digest`.
+pub fn env_changed_item(name: &str, def: &ExamItem, records: &BTreeMap<String, String>, digest: &str) -> bool {
+    let Some((specialist, _)) = name.trim().split_once('.') else {
+        return false;
+    };
+    def.tier == Some(ExamTier::Baseline)
+        && records
+            .get(specialist)
+            .is_some_and(|recorded| !recorded.trim().is_empty() && !recorded.trim().eq_ignore_ascii_case(digest.trim()))
+}
+
+/// What the environment's re-measure of one specialist runs ([`remeasure_runs`], docs/design/specialists.md §6.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Remeasure {
+    /// The runs, each a run of the specialist's exam (`Reason::Remeasure`, or `Reason::Feeds` for a judge's source),
+    /// in this order: an item may run twice with the same arguments (a noise floor needs two values).
+    pub selection: Selection,
+    /// Each golden directory captured again, `golden/<name>`, with the run (by index) whose artifacts replace it.
+    pub goldens: Vec<(String, usize)>,
+    /// Each noise floor measured again: the item, the threshold's metric, the citation it holds, and its two runs.
+    pub floors: Vec<RemeasureFloor>,
+    /// Each golden directory not captured again, `golden/<name>`, and why.
+    pub skipped: Vec<(String, String)>,
+}
+
+/// A noise floor the re-measure measures again ([`Remeasure::floors`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RemeasureFloor {
+    pub item: String,
+    pub metric: String,
+    /// The citation the exam holds, `<slice>@<sha8>`.
+    pub cited: String,
+    /// The two runs of the item (by index), with the same arguments.
+    pub runs: [usize; 2],
+}
+
+/// The runs of the environment's re-measure of `specialist` (docs/design/specialists.md §6.5), pure, from its exam
+/// and the names of the golden directories the integration head holds under its `proof/golden/` (`dirs`):
+///
+/// - each directory `<item>` or `<item>@<scene>` whose item the exam defines: one run of it, with that scene when the
+///   item takes `{scene}` and lists it, else its first scene; a directory naming no item, or a scene the item does
+///   not take, is skipped with why (its golden stays as it is);
+/// - each threshold of the exam's items that cites a noise floor: two runs of its item with its first scene, the
+///   golden's run counting as one;
+/// - the source each judge among them reads through `from`, down the chain, once each, with its first scene.
+pub fn remeasure_runs(exam: &Exam, specialist: &str, dirs: &[String]) -> Remeasure {
+    let mut out = Remeasure::default();
+    let mut runs: Vec<SelectedRun> = Vec::new();
+    let push = |runs: &mut Vec<SelectedRun>, item: &str, args: BTreeMap<String, String>, why: Reason| {
+        runs.push(SelectedRun {
+            item: item.to_string(),
+            specialist: specialist.to_string(),
+            args,
+            reasons: vec![why],
+        });
+        runs.len() - 1
+    };
+    for dir in dirs {
+        let name = dir.trim();
+        let (item, scene) = match name.split_once('@') {
+            Some((item, scene)) => (item, Some(scene)),
+            None => (name, None),
+        };
+        let at = format!("golden/{name}");
+        let Some(def) = exam.items.get(item) else {
+            out.skipped
+                .push((at, format!("{item} is no item of {specialist}'s exam")));
+            continue;
+        };
+        let args = match scene {
+            None => first_scene(def),
+            Some(s) if takes_scene(def) && def.scenes.iter().any(|x| x == s) => scene_arg(s),
+            Some(s) => {
+                out.skipped.push((at, format!("{item} does not take the scene {s}")));
+                continue;
+            }
+        };
+        let i = match runs.iter().position(|r| r.item == item && r.args == args) {
+            Some(i) => i,
+            None => push(&mut runs, item, args, Reason::Remeasure),
+        };
+        out.goldens.push((at, i));
+    }
+    for (name, def) in &exam.items {
+        for (metric, t) in &def.threshold {
+            let Some(cited) = t.noise_floor.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
+                continue;
+            };
+            let args = first_scene(def);
+            let mut two: Vec<usize> = runs
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| &r.item == name && r.args == args)
+                .map(|(i, _)| i)
+                .take(2)
+                .collect();
+            while two.len() < 2 {
+                two.push(push(&mut runs, name, args.clone(), Reason::Remeasure));
+            }
+            out.floors.push(RemeasureFloor {
+                item: name.clone(),
+                metric: metric.clone(),
+                cited: cited.to_string(),
+                runs: [two[0], two[1]],
+            });
+        }
+    }
+    // Each judge's sources, down `from`, once each: one new run per item at most, so the walk ends.
+    let mut i = 0;
+    while i < runs.len() {
+        let judge = runs[i].item.clone();
+        if let Some(source) = exam
+            .items
+            .get(&judge)
+            .map(|d| d.from.trim().to_string())
+            .filter(|f| !f.is_empty() && f != &judge)
+            && let Some(sdef) = exam.items.get(&source)
+        {
+            let args = first_scene(sdef);
+            if !runs.iter().any(|r| r.item == source && r.args == args) {
+                push(&mut runs, &source, args, Reason::Feeds(judge));
+            }
+        }
+        i += 1;
+    }
+    out.selection.runs = runs;
+    out
+}
+
 /// What the receipt `r` lacks to pass `selection` (docs/design/specialists.md §7.1, §7.5, R-SPEC-03), each in words;
 /// empty when it passes. A passing receipt holds every selected run (its item and arguments) ended `pass`, and no run
 /// of its own ended otherwise: the selection is the merge's own, never the receipt's list, so a receipt that ran
@@ -1066,7 +1233,17 @@ pub fn rebaseline_unrun(rebaseline: &[String], receipt: Option<&Receipt>) -> Vec
 /// engine labels it; `claimed` never stands in where an exam covers the touched paths, and `failed` never passes. A
 /// brief's `proof:` line no exam accepts ([`Selection::refused`]) never passes: the brief is fixed, not the proof.
 pub fn shortfall(selection: &Selection, r: &Receipt) -> Vec<String> {
+    shortfall_env(selection, r, &BTreeSet::new())
+}
+
+/// [`shortfall`] with the environment's hole (§6.5): a run of an item `env` holds ([`env_changed`], the merge's own
+/// reading of the integration head) that ended `env_changed` neither passes nor counts as missing, and a receipt
+/// labelled `claimed` stands when every run that counts passed but such runs, at least one. Any other run that ended
+/// `env_changed` is a run that did not pass.
+pub fn shortfall_env(selection: &Selection, r: &Receipt, env: &BTreeSet<String>) -> Vec<String> {
     let mut out = Vec::new();
+    let excused = |run: &ReceiptItem| run.result == ItemResult::EnvChanged && env.contains(run.item.trim());
+    let passes = |run: &ReceiptItem| run.result == ItemResult::Pass || excused(run);
     let refused = |item: &str| selection.refused.iter().any(|l| l.line.item.trim() == item);
     for l in &selection.refused {
         out.push(format!(
@@ -1079,13 +1256,13 @@ pub fn shortfall(selection: &Selection, r: &Receipt) -> Vec<String> {
     for s in &selection.runs {
         let text = run_text(&s.item, &s.args);
         let mine: Vec<&ReceiptItem> = r.items.iter().filter(|run| same(run, s)).collect();
-        match mine.iter().find(|run| run.result != ItemResult::Pass) {
+        match mine.iter().find(|run| !passes(run)) {
             _ if mine.is_empty() => out.push(format!("{text} did not run")),
             Some(run) => out.push(format!("{text} ended {}", run.result.as_str())),
             None => {}
         }
     }
-    for run in r.items.iter().filter(|run| run.result != ItemResult::Pass) {
+    for run in r.items.iter().filter(|run| !passes(run)) {
         let item = run.item.trim();
         if refused(item) || selection.runs.iter().any(|s| same(run, s)) {
             continue;
@@ -1097,9 +1274,15 @@ pub fn shortfall(selection: &Selection, r: &Receipt) -> Vec<String> {
             .iter()
             .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
     });
+    // Only the environment's hole kept it from passing: every run that counts passed but those.
+    let held = r.items.iter().any(|run| !run.report && excused(run))
+        && r.items
+            .iter()
+            .filter(|run| !run.report)
+            .all(|run| run.result == ItemResult::Pass || excused(run));
     match r.label {
         ReceiptLabel::Passed => {}
-        ReceiptLabel::Claimed if !covered => {}
+        ReceiptLabel::Claimed if !covered || held => {}
         ReceiptLabel::Claimed => out.insert(
             0,
             "the receipt is labelled claimed, but an exam covers the touched paths".to_string(),
@@ -1112,8 +1295,9 @@ pub fn shortfall(selection: &Selection, r: &Receipt) -> Vec<String> {
 
 /// The paths and globs an item's measurement depends on at the integration head, under `cfg` and `exams`: its
 /// `affected_by` (undeclared: its specialist's `owns` and the Head's, any path for an exam of no configured
-/// specialist, as [`select`] reads it), its own exam file and debt (`debt.toml`, §6.2), its `instrument`, `uses`,
-/// `inputs` and `threshold_from` file, and `caster.toml`. `None` when no exam at the integration head defines it.
+/// specialist, as [`select`] reads it), its own exam file and debt (`debt.toml`, §6.2), for a baseline item its
+/// goldens' environment (`env.toml`, §6.5), its `instrument`, `uses`, `inputs` and `threshold_from` file, and
+/// `caster.toml`. `None` when no exam at the integration head defines it.
 fn depends(cfg: &ProjectConfig, exams: &BTreeMap<String, Exam>, name: &str) -> Option<Vec<String>> {
     let (specialist, _) = name.split_once('.')?;
     let item = exams.get(specialist)?.items.get(name)?;
@@ -1141,6 +1325,10 @@ fn depends(cfg: &ProjectConfig, exams: &BTreeMap<String, Exam>, name: &str) -> O
     out.push(format!("specialists/{specialist}/proof/exam.toml"));
     // A regression run that failed within the debt passed as debt (§6.2): a debt shrunk since no longer covers it.
     out.push(format!("specialists/{specialist}/proof/debt.toml"));
+    // A baseline run judged against the goldens' environment (§6.5): an accepted re-measure closes its hole.
+    if item.tier == Some(ExamTier::Baseline) {
+        out.push(format!("specialists/{specialist}/proof/env.toml"));
+    }
     out.push(item.instrument.clone());
     out.extend(item.uses.iter().cloned());
     out.extend(item.inputs.iter().cloned());
@@ -2673,6 +2861,131 @@ args       = "--out {out}"
         let why = shortfall(&with_line, &r2);
         assert_eq!(why.len(), 1, "{why:?}");
         assert!(why[0].contains("`proof: alpha.soak` cannot run"), "{why:?}");
+    }
+
+    #[test]
+    fn env_changed_excuses_only_baseline_runs_of_another_fingerprint() {
+        // Only alpha.capture is a baseline item; the Head records nothing.
+        let ex = exams();
+        let records = BTreeMap::from([("alpha".to_string(), "aa".to_string())]);
+        let env = env_changed(&ex, &records, "bb");
+        assert_eq!(env, BTreeSet::from(["alpha.capture".to_string()]));
+        assert!(env_changed(&ex, &records, "AA").is_empty(), "the same fingerprint");
+        assert!(
+            env_changed(&ex, &BTreeMap::new(), "bb").is_empty(),
+            "no record, no hole"
+        );
+        let blank = BTreeMap::from([("alpha".to_string(), " ".to_string())]);
+        assert!(env_changed(&ex, &blank, "bb").is_empty());
+        // A diff on alpha's paths selects alpha.capture for its `affected_by`: an exam covers the touched paths.
+        let s = sel(&["src/alpha/a.rs"], "");
+        assert!(s.runs.iter().any(|r| r.item == "alpha.capture"), "{s:?}");
+        let mut r = receipt_of(&s, ItemResult::Pass);
+        for i in r.items.iter_mut().filter(|i| i.item == "alpha.capture") {
+            i.result = ItemResult::EnvChanged;
+        }
+        r.label = ReceiptLabel::Claimed;
+        assert!(
+            shortfall_env(&s, &r, &env).is_empty(),
+            "{:?}",
+            shortfall_env(&s, &r, &env)
+        );
+        // Without the merge's own reading it is a run that did not pass, whatever the label.
+        assert!(
+            shortfall(&s, &r).iter().any(|w| w.contains("ended env_changed")),
+            "{:?}",
+            shortfall(&s, &r)
+        );
+        // A run of another tier never: the merge's reading does not hold it.
+        let mut metric = r.clone();
+        let mut other = ReceiptItem::default();
+        other.item = "alpha.measure".into();
+        other.result = ItemResult::EnvChanged;
+        metric.items.push(other);
+        assert_eq!(
+            shortfall_env(&s, &metric, &env),
+            [
+                "the receipt is labelled claimed, but an exam covers the touched paths",
+                "alpha.measure ended env_changed"
+            ]
+        );
+        // A real failure beside the hole keeps the receipt from passing.
+        let mut failed = r.clone();
+        let mut fail = ReceiptItem::default();
+        fail.item = "alpha.measure".into();
+        fail.result = ItemResult::Fail;
+        failed.items.push(fail);
+        failed.label = ReceiptLabel::Failed;
+        assert_eq!(shortfall_env(&s, &failed, &env), ["alpha.measure ended fail"]);
+        // `claimed` with every run passed stays the planner's display label only.
+        let mut claimed = receipt_of(&s, ItemResult::Pass);
+        claimed.label = ReceiptLabel::Claimed;
+        assert_eq!(
+            shortfall_env(&s, &claimed, &env),
+            ["the receipt is labelled claimed, but an exam covers the touched paths"]
+        );
+        // The citation of a re-measure's receipt lints clean; another lower-case word is no slice.
+        let g = crate::ids::IdGrammar::from_cfg(&cfg().ids).unwrap();
+        assert!(cites_receipt("remeasure@3f2a91c0", Some(&g)));
+        assert!(!cites_receipt("remeasured@3f2a91c0", Some(&g)));
+    }
+
+    #[test]
+    fn remeasure_runs_capture_goldens_and_noise_floors_again() {
+        let text = SEL.replace(
+            "threshold   = { delta = { min = 0.5, max = 2.0 } }",
+            "threshold   = { delta = { value = 1.0, direction = \"lower_is_tighter\", noise_floor = \"ALP0-S3@3f2a91c0\" } }",
+        );
+        let e = exam(&text);
+        let dirs: Vec<String> = ["alpha.capture", "alpha.capture@two", "alpha.capture@nine", "alpha.gone"]
+            .iter()
+            .map(|d| d.to_string())
+            .collect();
+        let r = remeasure_runs(&e, "alpha", &dirs);
+        let runs: Vec<(&str, &str, Vec<Reason>)> = runs(&r.selection);
+        assert_eq!(
+            runs,
+            [
+                ("alpha.capture", "one", vec![Reason::Remeasure]),
+                ("alpha.capture", "two", vec![Reason::Remeasure]),
+                ("alpha.measure", "", vec![Reason::Remeasure]),
+                ("alpha.measure", "", vec![Reason::Remeasure]),
+            ],
+            "the judge's source, alpha.capture with its first scene, runs already"
+        );
+        assert_eq!(
+            r.goldens,
+            [
+                ("golden/alpha.capture".to_string(), 0),
+                ("golden/alpha.capture@two".to_string(), 1)
+            ]
+        );
+        assert_eq!(r.floors.len(), 1);
+        assert_eq!(
+            (
+                r.floors[0].item.as_str(),
+                r.floors[0].metric.as_str(),
+                r.floors[0].cited.as_str(),
+                r.floors[0].runs
+            ),
+            ("alpha.measure", "delta", "ALP0-S3@3f2a91c0", [2, 3])
+        );
+        let skipped: Vec<&str> = r.skipped.iter().map(|(d, _)| d.as_str()).collect();
+        assert_eq!(skipped, ["golden/alpha.capture@nine", "golden/alpha.gone"]);
+        // A judge's source is added when no golden runs it.
+        let only = remeasure_runs(&e, "alpha", &[]);
+        assert_eq!(
+            runs_of(&only.selection),
+            [("alpha.measure", ""), ("alpha.measure", ""), ("alpha.capture", "one")]
+        );
+    }
+
+    /// Each run as `(item, scene or "")`.
+    fn runs_of(s: &Selection) -> Vec<(&str, &str)> {
+        s.runs
+            .iter()
+            .map(|r| (r.item.as_str(), r.args.get(SCENE).map_or("", String::as_str)))
+            .collect()
     }
 
     #[test]

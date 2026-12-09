@@ -21,7 +21,9 @@
 //!   what a run wrote there), checks the tree again with a fresh handle, then removes every untracked and ignored
 //!   file (`clean -ffdx`) except the `[proof] keep_caches` directories, each anchored at the tree's root. A kept
 //!   cache reached through a link is refused. Kept caches are not integrity-checked: what a run leaves there is
-//!   there for the next run, by design.
+//!   there for the next run, by design. Lane-built code writes them, so [`ProofTrees::clear_caches`] empties them in
+//!   both trees whenever a proof step's fingerprint differs from the one they were last cleared under, and once a week
+//!   whatever it is (§7.9); `.proof/caches.json` records when and under which.
 //! - **Unmeasured.** With `[proof] unmeasured`, the checkout is sparse: the tree's own `info/sparse-checkout`
 //!   (in its admin dir, so no config of the repository changes) holds everything but those globs, and only the
 //!   tree's checkout calls turn it on (`-c core.sparseCheckout=true`, non-cone). Git sets the skip-worktree mark
@@ -87,6 +89,20 @@ use std::time::Duration;
 
 /// The engine-owned directory under `<worktrees>` that holds the proof trees.
 pub const PROOF_DIR: &str = ".proof";
+
+/// The record under [`PROOF_DIR`] of the last time the kept caches were cleared ([`ProofTrees::clear_caches`]).
+pub const CACHES_FILE: &str = "caches.json";
+
+/// How long kept caches live under one fingerprint before they are cleared anyway (§7.9): a week, in seconds.
+pub const CACHES_MAX_AGE_SECS: i64 = 7 * 24 * 3600;
+
+/// `.proof/caches.json`: the fingerprint (its digest) the kept caches were last cleared under, and when.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct CachesMark {
+    fingerprint: String,
+    cleared: Option<chrono::DateTime<chrono::Utc>>,
+}
 
 /// The empty directory under [`PROOF_DIR`] every proof git call names as its hooks path.
 pub const NO_HOOKS_DIR: &str = "no-hooks";
@@ -444,6 +460,60 @@ impl ProofTrees {
             allowed: harness.allowed.map(str::to_string),
             items,
         })
+    }
+
+    /// Empties the kept caches (`[proof] keep_caches`) of both proof trees when `fingerprint` (the digest of a proof
+    /// step's fingerprint) is not the one they were last cleared under, or [`CACHES_MAX_AGE_SECS`] have passed since,
+    /// then records both in `.proof/caches.json` (§7.9: lane-built code writes them). A record that does not read is
+    /// none, so they are cleared. Each cache is removed as the tree holds it: a link on the way or in its place is
+    /// left (the next [`ProofTrees::prepare`] refuses it), and nothing under it is followed. Returns whether it
+    /// cleared. `CONFIG_INVALID` for a `keep_caches` entry `prepare` would refuse.
+    pub fn clear_caches(
+        &self,
+        proof: &ProofSection,
+        fingerprint: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, CasterError> {
+        let keep = keep_paths(&proof.keep_caches)?;
+        let mark_path = self.proof_dir().join(CACHES_FILE);
+        let mark: CachesMark = fs::symlink_metadata(&mark_path)
+            .ok()
+            .filter(|m| m.is_file() && !is_link(m) && m.len() <= 64 * 1024)
+            .and_then(|_| fs::read(&mark_path).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let fresh = mark.fingerprint == fingerprint
+            && mark
+                .cleared
+                .is_some_and(|t| t <= now && (now - t).num_seconds() < CACHES_MAX_AGE_SECS);
+        if fresh {
+            return Ok(false);
+        }
+        self.ensure_dirs()?;
+        for tree in [ProofTree::Display, ProofTree::Headless] {
+            let dir = self.tree_dir(tree);
+            if !real_dir(&dir) {
+                continue;
+            }
+            for parts in &keep {
+                let at = parts.iter().fold(dir.clone(), |p, part| p.join(part));
+                if caster_io::fsx::link_below(&dir, &at).is_some() || !real_dir(&at) {
+                    continue;
+                }
+                fs::remove_dir_all(&at).map_err(|e| io_error(&at, &e))?;
+            }
+        }
+        let next = CachesMark {
+            fingerprint: fingerprint.to_string(),
+            cleared: Some(now),
+        };
+        let bytes = serde_json::to_vec_pretty(&next)
+            .map_err(|_| CasterError::new(ErrorCode::Internal, "cannot serialise the caches record"))?;
+        if fs::symlink_metadata(&mark_path).is_ok_and(|m| !m.is_file() || is_link(&m)) {
+            return Err(denied(format!("{} is not a regular file", slash(&mark_path))));
+        }
+        fs::write(&mark_path, bytes).map_err(|e| io_error(&mark_path, &e))?;
+        Ok(true)
     }
 
     /// A pinned git handle at `dir`.

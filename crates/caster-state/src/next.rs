@@ -66,6 +66,30 @@ fn cmd(c: String) -> ActionDo {
     d
 }
 
+/// Whether slice `s`'s receipt for its lane head holds runs that ended `env_changed` (specialists §6.5) under a
+/// fingerprint measured whole that the engine has not re-measured on the integration head yet: the merge excuses
+/// them only once it has (`caster_merge`'s proof judge), so the merge waits for that re-measure, which the engine
+/// starts on its own, instead of failing its attempts.
+fn env_waits(i: &Inputs, s: &SliceState) -> bool {
+    let e = i.evidence;
+    let id = s.id.raw.as_str();
+    let lane = s.facts.lane_head.as_deref().unwrap_or("");
+    let receipt = e
+        .receipts
+        .for_pair(id, lane, &i.proof.integration)
+        .or_else(|| e.receipts.latest(id, lane));
+    receipt.is_some_and(|r| {
+        r.items
+            .iter()
+            .any(|x| !x.report && x.result == caster_contracts::proof::ItemResult::EnvChanged)
+            && !caster_io::receipts::fingerprint_failed(&r.fingerprint)
+            && !e.receipts.measured_under(
+                caster_core::proof::REMEASURE,
+                &caster_io::receipts::fingerprint_digest(&r.fingerprint),
+            )
+    })
+}
+
 /// Where a slice's rebaseline stands at its lane head (specialists §6.5), as the merge judges it
 /// (`caster_merge`'s `REBASELINE_PENDING`): what [`rebaseline_of`] reads.
 enum Rebaseline {
@@ -181,8 +205,9 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     let held = |s: &SliceState| i.proof.held.contains_key(&s.id.raw);
     // A merge refused for protected paths at the lane head waits for the owner's Allow (`owner state`'s card): a merge
     // started meanwhile is refused again, and two refusals in a row leave the merge to the owner for the engine's run.
+    // A receipt that waits for the environment's re-measure ([`env_waits`]) waits for it here too.
     let allow = awaiting_allow(cfg, &e.ledger, i.slices);
-    let would_merge = |s: &SliceState| merge_ready(s) && !proof_due(s) && !blocked(s) && !held(s);
+    let would_merge = |s: &SliceState| merge_ready(s) && !proof_due(s) && !blocked(s) && !held(s) && !env_waits(i, s);
     let mergeable = |s: &SliceState| would_merge(s) && !allow.contains_key(&s.id.raw);
     for s in i.slices.iter().filter(|s| mergeable(s)) {
         let f = s.facts.findings;

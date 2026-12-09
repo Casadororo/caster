@@ -59,6 +59,9 @@
 //!   removed, and a failing path from an entry that lists paths; an entry added, a value changed, a path added, an
 //!   entry turned between per path and per item, the measured head or step changed, or the file created is refused
 //!   (the engine alone writes debt, through its own commit);
+//! - `env.toml` (§6.5): never created, changed or deleted by a slice, never loosened: the engine writes it on the
+//!   owner's accept of a re-measure, and a record of another fingerprint would make the specialist's baseline items
+//!   non-gating;
 //! - `golden/**`: every file stays, with the same content (only the owner's accept replaces one: the merge writes it
 //!   and counts it as the accept's, never this check's, `crate::proof::accepted_paths`, SP19.d); a new golden
 //!   is never empty nor the content of one of the specialist's known-bads at the integration head, and needs its
@@ -662,6 +665,9 @@ enum Guarded {
     KnownBad,
     /// `debt.toml`: the engine's record of a first exam's failures over existing work (§6.2), which only shrinks.
     Debt,
+    /// `env.toml`: the engine's record of the environment the goldens were captured in (§6.5): no slice creates,
+    /// changes or deletes it, since a record of another fingerprint would open the environment's hole.
+    Env,
 }
 
 /// The largest rubric or mutant specs the ratchet reads, as an exam.
@@ -711,6 +717,7 @@ fn guarded(cfg: &ProjectConfig, scope: &CharterScope, path: &str) -> Option<(Gua
         ("rubric.toml", 1) => (Guarded::Rubric, "rubric.toml"),
         ("mutants.toml", 1) => (Guarded::Mutants, "mutants.toml"),
         ("debt.toml", 1) => (Guarded::Debt, "debt.toml"),
+        ("env.toml", 1) => (Guarded::Env, "env.toml"),
         ("golden", n) if n > 1 => (Guarded::Golden, "golden"),
         ("known-bad", n) if n > 1 => (Guarded::KnownBad, "known-bad"),
         // A short name for a directory below `proof/`: which one it reads as is not known, so it is refused.
@@ -1581,6 +1588,13 @@ fn guarded_weakenings(
                 Guarded::Rubric => rubric(repo, at, head, path, specialist)?,
                 Guarded::Mutants => mutants(repo, at, head, path)?,
                 Guarded::Debt => debt(repo, at, head, path)?,
+                // Any change: a record of another fingerprint makes the specialist's baseline items non-gating.
+                Guarded::Env => vec![(
+                    "the slice changes the goldens' environment record; only the engine writes it, on the owner's \
+                     accept of a re-measure (caster baseline accept --env)"
+                        .to_string(),
+                    None,
+                )],
                 Guarded::Golden | Guarded::KnownBad => artifact(repo, at, head, (path, *kind, specialist), &mut seen)?,
             }
         };

@@ -6417,3 +6417,494 @@ fn engine_commit_records_engine_committed() {
     assert_eq!(committed[1].0.sha, landed_amended);
     assert!(!recover(&ctx).unwrap(), "no lock left");
 }
+
+// The environment (SP19.e, specialists §6.5, §7.9): a baseline run of a specialist whose goldens were captured under
+// another fingerprint is not judged (`env_changed`) and blocks nothing; the engine re-measures the goldens and noise
+// floors on the integration head and asks the owner, whose `caster baseline accept --env` lets it commit them through
+// its own commit path, no threshold moved. The proof trees' kept caches go when the fingerprint changes.
+
+/// The noise floor alpha's exam cites in the environment tests.
+const ENV_CITED: &str = "G1-S9@0123abcd";
+
+/// alpha's exam in the environment tests: one baseline producer, `alpha.shot`, affected by `src/**`, run by
+/// `tools/proof/shot.sh`; its `score` passes at most 1 and cites the noise floor [`ENV_CITED`].
+const ENV_EXAM: &str = "[items.\"alpha.shot\"]\nkind = \"producer\"\ntier = \"baseline\"\nlabel = \"the shot\"\n\
+     instrument = \"tools/proof/shot.sh\"\nuses = [\"tools/proof/shot.sh\"]\nargs = \"{out}\"\n\
+     affected_by = [\"src/**\"]\n\n[items.\"alpha.shot\".threshold.score]\nvalue = 1.0\n\
+     direction = \"lower_is_tighter\"\nnoise_floor = \"G1-S9@0123abcd\"\n";
+
+/// An instrument that shoots `new shot` and scores a tenth per run so far (one `x` added to `count` each time), so
+/// two runs of it differ; shell builtins only.
+fn env_script(count: &Path) -> String {
+    format!(
+        "printf x >> {c}\nread -r n < {c} || true\nprintf 'new shot\\n' > \"$1/shot.txt\"\n\
+         printf '{{\"value\": 0.%s}}' \"${{#n}}\" > \"$1/result.json\"\n",
+        c = sh_quoted(count)
+    )
+}
+
+/// alpha's goldens' record: measured at `measured`, under the OS `os` and no command.
+fn env_toml(measured: &str, os: &str) -> String {
+    format!(
+        "measured = \"{measured}\"\nstep = \"20260101-0001-proof-remeasure\"\ngolden = [\"golden/alpha.shot\"]\n\n\
+         [fingerprint]\nos = \"{os}\"\n"
+    )
+}
+
+/// A team project whose integration head holds [`ENV_EXAM`], its instrument [`env_script`] (counting in `count`),
+/// alpha's golden `golden/alpha.shot/shot.txt` (`old shot`) and its record [`env_toml`], captured under an OS no
+/// machine reports. The slice `G1-S1` is briefed to add `src/greeting.txt`.
+fn env_project(count: &Path) -> Project {
+    let project = Project::new();
+    project.team("");
+    project.configure("\n[proof]\ninstrument_paths = [\"tools/proof/**\"]\n");
+    let head = project.git(&["rev-parse", "main"]);
+    let env = env_toml(&head, "an older machine");
+    let script = env_script(count);
+    owner_commits(
+        &project,
+        &[
+            (&format!("{KILL_PROOF}/exam.toml"), ENV_EXAM),
+            (&format!("{KILL_PROOF}/golden/alpha.shot/shot.txt"), "old shot\n"),
+            (&format!("{KILL_PROOF}/env.toml"), env.as_str()),
+            ("tools/proof/shot.sh", script.as_str()),
+        ],
+        "Owner 2026-01-01: alpha's exam, its golden and the environment it was captured in",
+    );
+    project.briefed(S1, "Add the greeting", "src/greeting.txt");
+    project.push();
+    project
+}
+
+/// The engine's re-measure steps.
+fn remeasures(project: &Project) -> Vec<StepRecord> {
+    files::read_steps(&project.ops())
+        .into_iter()
+        .filter(|s| s.kind == StepKind::Proof && s.slice.as_deref() == Some(caster_state::proof::REMEASURE))
+        .collect()
+}
+
+/// A slice's baseline run under another fingerprint than its goldens' is `env_changed` and its receipt `claimed`; the
+/// engine then re-measures the golden and the noise floor on the integration head (once: it waits for the owner),
+/// asks the owner with old against new, and on `caster baseline accept --env <sha8>` commits the golden captured
+/// again, the record under the new fingerprint and the citation of the re-measure, through its own commit path, once;
+/// the threshold stays. The new record matches the newest receipt, so no re-measure follows.
+#[test]
+fn env_remeasure_commits_goldens_on_accept() {
+    use caster_contracts::ledger::EngineCommitKind;
+    use caster_contracts::proof::{ItemResult as Run, ReceiptLabel};
+    let scratch = tempfile::tempdir().unwrap();
+    let project = env_project(&scratch.path().join("shots"));
+    let head = project.git(&["rev-parse", "main"]);
+    let (sha7, sha8) = (&head[..7], &head[..8]);
+    let bin = worker_bin(project.repo.scratch());
+    let mut engine = project.engine_with_jobs(
+        Box::new(ScriptedAgents::new(Script {
+            steps: vec![ftp_build(S1, "src/greeting.txt"), ftp_review(S1)],
+            ..Script::default()
+        })),
+        Box::new(ProcessJobs::new(&bin)),
+    );
+    let guard = engine.open().unwrap();
+    ticks_while_jobs_run(&mut engine, &project, "the re-measure ends", 1200, || {
+        remeasures(&project)
+            .first()
+            .is_some_and(|s| matches!(s.state, StepState::Done | StepState::Failed))
+    });
+
+    // The slice's baseline run is not judged: the receipt is claimed, and says why.
+    let first = proofs_of(&project, S1).remove(0);
+    let r = receipt_of(&project, &first);
+    assert_eq!(r.label, ReceiptLabel::Claimed, "{r:#?}");
+    assert_eq!(r.items.len(), 1, "{r:#?}");
+    let shot = &r.items[0];
+    assert_eq!(
+        (shot.item.as_str(), shot.result, shot.value),
+        ("alpha.shot", Run::EnvChanged, Some(0.1))
+    );
+    assert!(
+        shot.note
+            .starts_with("not judged: alpha's goldens carry another environment"),
+        "{}",
+        shot.note
+    );
+
+    // The re-measure ran on the integration head: the golden's run and the noise floor's second, which differ.
+    let rec = remeasures(&project).remove(0);
+    assert_eq!(
+        rec.state,
+        StepState::Done,
+        "{rec:#?}\n{}",
+        worker_log(&project, &rec.step)
+    );
+    let m = receipt_of(&project, &rec);
+    assert_eq!(
+        (m.id.as_str(), m.integration.as_str(), m.lane_head.as_str()),
+        ("remeasure", head.as_str(), head.as_str())
+    );
+    let runs: Vec<_> = m.items.iter().map(|i| (i.item.as_str(), i.result, i.value)).collect();
+    assert_eq!(
+        runs,
+        [
+            ("alpha.shot", Run::Pass, Some(0.2)),
+            ("alpha.shot", Run::Pass, Some(0.3))
+        ],
+        "{m:#?}"
+    );
+    assert_ne!(
+        m.items[0].evidence, m.items[1].evidence,
+        "each run keeps its own evidence"
+    );
+    assert_eq!(m.fingerprint, r.fingerprint);
+
+    // The owner's card: old against new, and the accept that commits them.
+    let questions = project.op("ask.list", json!({}));
+    let card = questions["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["title"] == format!("Re-measure at {sha7}: the proof environment changed"))
+        .unwrap_or_else(|| panic!("{questions:#}"))
+        .clone();
+    let question = card["question"].as_str().unwrap();
+    assert!(
+        question.contains(&format!("caster baseline accept --env {sha8}")),
+        "{question}"
+    );
+    assert!(question.contains("alpha: OS an older machine -> "), "{question}");
+    let context = card["context"].as_str().unwrap();
+    assert!(
+        context.contains("specialists/alpha/proof/golden/alpha.shot: new bytes for shot.txt"),
+        "{context}"
+    );
+    assert!(
+        context.contains(&format!(
+            "alpha.shot score: 0.2 and 0.3 now; cites remeasure@{sha8} instead of {ENV_CITED}"
+        )),
+        "{context}"
+    );
+
+    // It waits for the owner: no second re-measure, nothing committed.
+    for _ in 0..5 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(remeasures(&project).len(), 1, "{:#?}", remeasures(&project));
+    assert!(engine_commits(&project).is_empty());
+    assert!(
+        engine_reason(&project).contains(&format!(
+            "the re-measure at {sha7} waits for the owner: caster baseline accept --env {sha8}"
+        )),
+        "{}",
+        engine_reason(&project)
+    );
+
+    // The owner accepts: the engine commits what it captured, once.
+    let out = project.op("baseline.accept", json!({"env": sha8}));
+    assert_eq!(out["act"]["act"], "accept", "{out:#}");
+    assert_eq!(out["act"]["sha"], head.as_str(), "{out:#}");
+    assert!(out["act"]["id"].is_null(), "{out:#}");
+    ticks_until(&mut engine, &project, "the accepted re-measure is committed", || {
+        !engine_commits(&project).is_empty()
+    });
+    for _ in 0..5 {
+        engine.tick().unwrap();
+    }
+    let committed = engine_commits(&project);
+    assert_eq!(committed.len(), 1, "{committed:#?}");
+    assert_eq!(
+        remeasures(&project).len(),
+        1,
+        "the new record matches the newest receipt"
+    );
+    engine.shutdown("test over").unwrap();
+    drop(guard);
+
+    let (line, by_engine) = &committed[0];
+    assert!(by_engine, "the engine's own line");
+    assert_eq!(line.commit_kind, EngineCommitKind::Remeasure);
+    assert!(!line.act.is_empty(), "it carries out the owner's act");
+    let sha = line.sha.clone();
+    assert_eq!(project.git(&["rev-parse", "main"]), sha);
+    assert_eq!(project.git(&["rev-parse", &format!("{sha}^1")]), head);
+    assert_eq!(
+        project.git(&["log", "-1", "--format=%(trailers:key=Caster-Stage,valueonly)", &sha]),
+        "engine"
+    );
+    let names = project.git(&["show", "--name-only", "--format=", &sha]);
+    let mut names: Vec<&str> = names.lines().collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            format!("{KILL_PROOF}/env.toml"),
+            format!("{KILL_PROOF}/exam.toml"),
+            format!("{KILL_PROOF}/golden/alpha.shot/shot.txt")
+        ]
+    );
+    assert_eq!(
+        project.git(&["show", &format!("{sha}:{KILL_PROOF}/golden/alpha.shot/shot.txt")]),
+        "new shot"
+    );
+    let env =
+        caster_formats::exam::parse_env(&project.git(&["show", &format!("{sha}:{KILL_PROOF}/env.toml")])).unwrap();
+    assert_eq!(
+        (env.measured.as_str(), env.step.as_str()),
+        (head.as_str(), rec.step.as_str())
+    );
+    assert_eq!(env.golden, ["golden/alpha.shot"]);
+    assert_eq!(env.fingerprint, r.fingerprint);
+    // Only the citation moved: the threshold is the one the owner wrote.
+    assert_eq!(
+        project.git(&["show", &format!("{sha}:{KILL_PROOF}/exam.toml")]),
+        ENV_EXAM.replace(ENV_CITED, &format!("remeasure@{sha8}")).trim_end()
+    );
+    let done = remeasures(&project).remove(0);
+    assert!(
+        done.result
+            .starts_with(&format!("accepted and committed at {}", &sha[..7])),
+        "{}",
+        done.result
+    );
+    // The slice's proof runs again under the new record.
+    let actions = caster_state::next(&project.ctx(), 20).unwrap();
+    assert!(
+        actions
+            .iter()
+            .any(|a| a.kind == ActionKind::Proof && a.id.as_deref() == Some(S1)),
+        "{actions:#?}"
+    );
+}
+
+/// The re-measure's commit moves no threshold: an exam that differs from the head's in anything but its noise-floor
+/// citations, a path its kind does not name, a golden the head does not hold or a record that does not parse is
+/// refused, nothing written; the engine's own rewrite changes only the citations, and refuses a citation another
+/// threshold shares. The commit that only re-cites lands, the threshold the head's.
+#[test]
+fn remeasure_never_moves_a_threshold() {
+    use caster_contracts::ledger::EngineCommitKind;
+    use caster_engine::commit::{EngineCommit, land, recite, remeasure_citation, remeasure_commit};
+    let scratch = tempfile::tempdir().unwrap();
+    let project = env_project(&scratch.path().join("shots"));
+    let ctx = project.ctx();
+    let head = project.git(&["rev-parse", "main"]);
+    let exam_path = format!("{KILL_PROOF}/exam.toml");
+    let golden = format!("{KILL_PROOF}/golden/alpha.shot/shot.txt");
+    let env_path = format!("{KILL_PROOF}/env.toml");
+    let new = remeasure_citation(&head);
+    assert_eq!(new, format!("remeasure@{}", &head[..8]));
+    let record = env_toml(&head, "this machine");
+    let commit = |exam: &str, extra: &[(&str, &str)]| -> EngineCommit {
+        let mut c = EngineCommit::default();
+        c.kind = EngineCommitKind::Remeasure;
+        c.subject = "engine: the accepted re-measure".into();
+        c.act = "2026-01-01T00:00:00+00:00".into();
+        c.files = vec![
+            (golden.clone(), b"new shot\n".to_vec()),
+            (env_path.clone(), record.clone().into_bytes()),
+            (exam_path.clone(), exam.as_bytes().to_vec()),
+        ];
+        c.files
+            .extend(extra.iter().map(|(p, t)| ((*p).to_string(), t.as_bytes().to_vec())));
+        c
+    };
+    let refused = |c: &EngineCommit, why: &str| {
+        let e = land(&ctx, c).unwrap_err();
+        assert_eq!(e.code, ErrorCode::PolicyDenied, "{}", e.message);
+        assert!(e.message.contains(why), "{why}: {}", e.message);
+    };
+    let moved = "would change more than its noise-floor citations: thresholds never move";
+    let recited = ENV_EXAM.replace(ENV_CITED, &new);
+    // A threshold looser, tighter or turned, with or without the new citation; anything else of the exam.
+    for (from, to) in [
+        ("value = 1.0", "value = 2.0"),
+        ("value = 1.0", "value = 0.5"),
+        ("direction = \"lower_is_tighter\"", "direction = \"higher_is_tighter\""),
+        ("label = \"the shot\"", "label = \"another shot\""),
+        ("affected_by = [\"src/**\"]", "affected_by = [\"docs/**\"]"),
+    ] {
+        refused(&commit(&ENV_EXAM.replace(from, to), &[]), moved);
+        refused(&commit(&recited.replace(from, to), &[]), moved);
+    }
+    // A path a re-measure does not write, a golden the head does not hold, a record that does not parse.
+    refused(
+        &commit(&recited, &[(&format!("{KILL_PROOF}/debt.toml"), "measured = \"\"\n")]),
+        &format!("an engine commit of remeasure does not write {KILL_PROOF}/debt.toml"),
+    );
+    refused(
+        &commit(&recited, &[("src/greeting.txt", "hello\n")]),
+        "an engine commit of remeasure does not write src/greeting.txt",
+    );
+    refused(
+        &commit(
+            &recited,
+            &[(&format!("{KILL_PROOF}/golden/alpha.shot/extra.txt"), "x\n")],
+        ),
+        "is no golden at",
+    );
+    let mut bad = commit(&recited, &[]);
+    bad.files[1].1 = b"measured = 1\n".to_vec();
+    refused(&bad, &format!("{env_path} does not parse"));
+    assert_eq!(project.git(&["rev-parse", "main"]), head, "nothing committed");
+    assert!(engine_commits(&project).is_empty());
+    assert!(project.git(&["status", "--porcelain"]).is_empty());
+
+    // The engine's rewrite changes the citations it re-measured and nothing else, or leaves the exam as it is.
+    let updates = vec![("alpha.shot".to_string(), "score".to_string(), ENV_CITED.to_string())];
+    assert_eq!(recite(ENV_EXAM, &updates, &new).unwrap(), recited);
+    let shared = format!(
+        "{ENV_EXAM}\n[items.\"alpha.size\"]\nkind = \"judge\"\ntier = \"metric\"\nlabel = \"the shot is small\"\n\
+         instrument = \"tools/proof/shot.sh\"\nfrom = \"alpha.shot\"\nargs = \"{{from}} {{out}}\"\n\n\
+         [items.\"alpha.size\".threshold.chars]\nvalue = 100.0\ndirection = \"lower_is_tighter\"\n\
+         noise_floor = \"{ENV_CITED}\"\n"
+    );
+    let e = recite(&shared, &updates, &new).unwrap_err();
+    assert!(e.contains(&format!("alpha.size's chars cites {ENV_CITED} too")), "{e}");
+
+    // What the engine commits for a re-measure at the head that measured a variation: the golden, the record under
+    // the new fingerprint, the exam re-cited; it lands, through the hooks, the threshold the owner wrote.
+    let mut fingerprint = caster_contracts::proof::Fingerprint::default();
+    fingerprint.os = "this machine".into();
+    let m = caster_engine::proof::Remeasured {
+        head: head.clone(),
+        step: "20260101-0002-proof-remeasure".into(),
+        fingerprint,
+        specialists: vec!["alpha".into()],
+        goldens: vec![caster_engine::proof::Captured {
+            specialist: "alpha".into(),
+            dir: "golden/alpha.shot".into(),
+            files: vec![(golden.clone(), b"new shot\n".to_vec())],
+        }],
+        kept: Vec::new(),
+        floors: vec![(
+            caster_engine::proof::RemeasureFloorPlan {
+                item: "alpha.shot".into(),
+                metric: "score".into(),
+                cited: ENV_CITED.into(),
+                runs: [0, 1],
+            },
+            Ok((0.2, 0.3)),
+        )],
+    };
+    let (c, lines) = remeasure_commit(&ctx, &m, "2026-01-01T00:00:00+00:00").unwrap();
+    assert_eq!(c.kind, EngineCommitKind::Remeasure);
+    let written: Vec<&str> = c.files.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(written, [golden.as_str(), exam_path.as_str(), env_path.as_str()]);
+    assert_eq!(c.files[1].1, recited.as_bytes());
+    assert!(
+        lines.contains(&format!("alpha.shot score: 0.2 and 0.3, cites {new}")),
+        "{lines:#?}"
+    );
+    let sha = land(&ctx, &c).unwrap();
+    assert_eq!(project.git(&["rev-parse", "main"]), sha);
+    let exam = caster_formats::exam::parse(&project.git(&["show", &format!("{sha}:{exam_path}")])).unwrap();
+    let t = &exam.items["alpha.shot"].threshold["score"];
+    assert_eq!(
+        (t.value, t.min, t.max, t.noise_floor.as_deref()),
+        (Some(1.0), None, None, Some(new.as_str()))
+    );
+    let env = caster_formats::exam::parse_env(&project.git(&["show", &format!("{sha}:{env_path}")])).unwrap();
+    assert_eq!(
+        (env.measured.as_str(), env.fingerprint.os.as_str()),
+        (head.as_str(), "this machine")
+    );
+    let committed = engine_commits(&project);
+    assert_eq!(committed.len(), 1, "{committed:#?}");
+    assert_eq!(
+        (committed[0].0.commit_kind, committed[0].0.act.as_str()),
+        (EngineCommitKind::Remeasure, "2026-01-01T00:00:00+00:00")
+    );
+    // An accept that comes after the specialist's proof directory changed captures nothing over the change.
+    let e = remeasure_commit(&ctx, &m, "2026-01-01T00:00:01+00:00").unwrap_err();
+    assert!(
+        e.contains(&format!(
+            "changed on the integration branch since the re-measure ran at {}",
+            &head[..7]
+        )),
+        "{e}"
+    );
+}
+
+/// Lane-built code writes the proof trees' kept caches (§7.9): under the fingerprint they were cleared under they
+/// stay, and the worker empties them before a step's runs when its fingerprint is another, or a week has passed.
+#[test]
+fn fingerprint_change_clears_proof_caches() {
+    use caster_flow::proof::{CACHES_FILE, ProofTree, ProofTrees};
+    let scratch = tempfile::tempdir().unwrap();
+    let log = scratch.path().join("runs");
+    // `cold` when the tree holds no cache yet, else `warm`; each run leaves one and says which it was.
+    let script = format!(
+        "if [ -f cache/seen ]; then v=0.7; w=warm; else v=0.2; w=cold; fi\nmkdir -p cache\nprintf x > cache/seen\n\
+         printf '%s\\n' \"$w\" >> {}\nprintf '{{\"value\": %s}}' \"$v\" > \"$1/result.json\"\n",
+        sh_quoted(&log)
+    );
+    let project = proof_project(&script, "keep_caches = [\"cache\"]\n");
+    let bin = worker_bin(project.repo.scratch());
+    let runs = || -> Vec<String> {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+
+    // The first proof runs cold and leaves its cache, cleared under its fingerprint.
+    let first = ftp_proved(
+        &project,
+        &bin,
+        vec![ftp_build(S1, "src/greeting.txt"), ftp_review(S1)],
+        S1,
+    );
+    let r1 = receipt_of(&project, &first);
+    assert_eq!(r1.items[0].value, Some(0.2), "{r1:#?}");
+    assert_eq!(runs(), ["cold"]);
+    let job = proof_job(&first);
+    let trees = ProofTrees::new(&project.ctx(), project.root(), Path::new(&job.worktrees));
+    let seen = trees.tree_dir(ProofTree::Headless).join("cache").join("seen");
+    assert!(seen.is_file(), "the run's cache is kept");
+    let mark = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(trees.proof_dir().join(CACHES_FILE)).unwrap()).unwrap()
+    };
+    let d1 = caster_io::receipts::fingerprint_digest(&r1.fingerprint);
+    assert_eq!(mark()["fingerprint"], d1.as_str());
+    // Under the same fingerprint, within the week, they stay.
+    let mut proof = caster_contracts::config::ProofSection::default();
+    proof.keep_caches = vec!["cache".into()];
+    assert!(!trees.clear_caches(&proof, &d1, Utc::now()).unwrap());
+    assert!(seen.is_file());
+
+    // A fingerprint command added: the next proof's runs start cold, the ones after it warm again.
+    let toml = std::fs::read_to_string(project.root().join("caster.toml")).unwrap();
+    let toml = toml.replacen(
+        "keep_caches = [\"cache\"]\n",
+        "keep_caches = [\"cache\"]\nfingerprint = [\"git --version\"]\n",
+        1,
+    );
+    owner_commits(
+        &project,
+        &[("caster.toml", toml.as_str())],
+        "Owner 2026-01-01: a fingerprint command",
+    );
+    project.briefed(S2, "Add the farewell", "src/farewell.txt");
+    project.push();
+    let second = ftp_proved(
+        &project,
+        &bin,
+        vec![ftp_build(S2, "src/farewell.txt"), ftp_review(S2), ftp_review(S1)],
+        S2,
+    );
+    let r2 = receipt_of(&project, &second);
+    assert_eq!(r2.fingerprint.commands.len(), 1, "{r2:#?}");
+    let d2 = caster_io::receipts::fingerprint_digest(&r2.fingerprint);
+    assert_ne!(d2, d1);
+    let after = runs()[1..].to_vec();
+    assert_eq!(after.first().map(String::as_str), Some("cold"), "{after:?}");
+    assert!(after[1..].iter().all(|w| w == "warm"), "{after:?}");
+    assert_eq!(mark()["fingerprint"], d2.as_str());
+
+    // A week later they go whatever the fingerprint, once.
+    let later = Utc::now() + chrono::Duration::days(8);
+    assert!(seen.is_file());
+    assert!(trees.clear_caches(&proof, &d2, later).unwrap());
+    assert!(!seen.exists());
+    assert!(!trees.clear_caches(&proof, &d2, later).unwrap(), "cleared once");
+}

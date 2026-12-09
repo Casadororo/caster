@@ -657,7 +657,7 @@ export interface Integration {
 }
 
 /** How a run ended (§7.1): only `pass` passes; a timeout, crash, missing result or unarmed item is a failure. */
-export type ItemResult = 'pass' | 'fail' | 'timeout' | 'crash' | 'missing' | 'not_armed';
+export type ItemResult = 'pass' | 'fail' | 'timeout' | 'crash' | 'missing' | 'not_armed' | 'env_changed';
 
 /** A reviewer's verdict on one rubric item of its review packet (docs/design/specialists.md §7.8). */
 export interface ItemVerdict {

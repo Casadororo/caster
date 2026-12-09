@@ -77,6 +77,17 @@
 //!   stays failed; a class-required, planned or brief run is never judged by debt. The job that measures a first
 //!   exam's debt ([`start_debt`], [`measured_debt`]) runs the exam's regression runs on the integration head itself,
 //!   with no subject commit; `crate::commit` commits what it measured.
+//! - **The environment** (§6.5, SP19.e). The job reads, at its start, the fingerprint each specialist of its baseline
+//!   runs records for its goldens at the integration head (`env.toml`, [`ProofJob::env`]). A baseline run judged
+//!   `pass` or `fail` whose specialist records another fingerprint than the step's ends `env_changed`
+//!   (`caster_core::proof::env_changed_item`): not passed and not blocking; a receipt whose counted runs all passed but
+//!   those is `claimed`. A timeout, crash, missing result or unarmed run stays the failure it is. The re-measure
+//!   ([`start_remeasure`], slice part `caster_core::proof::REMEASURE`) runs on the integration head itself: each golden
+//!   directory's item again and each cited noise floor's item twice (`caster_core::proof::remeasure_runs`); its
+//!   receipt is a `proof.ran` like any, which a noise-floor citation `remeasure@<sha8>` names, and what it captured
+//!   ([`remeasured`]) waits for the owner's `caster baseline accept --env <sha8>` (`crate::commit`). The worker clears
+//!   the proof trees' kept caches when the step's fingerprint is not the one they were last cleared under, and weekly
+//!   (`caster_flow::proof::ProofTrees::clear_caches`, §7.9).
 
 use crate::jobs::{self, ItemResult as JobResult, JobItem, JobSpec, JobTask};
 use caster_contracts::config::ProofSection;
@@ -300,6 +311,56 @@ pub struct ProofJob {
     /// read there at the start): a regression run that fails within it passes as debt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub debt: Vec<DebtEntry>,
+    /// The digest of the fingerprint each specialist of the job's baseline runs records for its goldens at the
+    /// integration head (`env.toml`, §6.5), by specialist, read at the start: a baseline run of one whose record
+    /// differs from the step's fingerprint ends `env_changed`. Empty for the re-measure, and when none records one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// The environment's re-measure the job runs (module docs, §6.5); none for every other job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remeasure: Option<RemeasurePlan>,
+}
+
+/// What the environment's re-measure captures again (§6.5), decided at its start from the integration head.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemeasurePlan {
+    /// The specialists re-measured, sorted: each records another fingerprint than the newest receipt's.
+    pub specialists: Vec<String>,
+    /// Each golden directory captured again.
+    #[serde(default)]
+    pub goldens: Vec<RemeasureGolden>,
+    /// Each noise floor measured again.
+    #[serde(default)]
+    pub floors: Vec<RemeasureFloorPlan>,
+    /// Each golden directory not captured again, `specialists/<id>/proof/golden/<name>`, and why.
+    #[serde(default)]
+    pub skipped: Vec<(String, String)>,
+}
+
+/// A golden directory the re-measure captures again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemeasureGolden {
+    pub specialist: String,
+    /// The directory, `golden/<name>` under the specialist's `proof/`.
+    pub dir: String,
+    /// The run (by index into the job's `runs`) whose artifacts replace it.
+    pub run: usize,
+    /// Its files at the integration head, `/`-separated under the directory, sorted: the capture must give each,
+    /// and only those are written.
+    pub files: Vec<String>,
+}
+
+/// A noise floor the re-measure measures again: its item's two runs, by index into the job's `runs`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemeasureFloorPlan {
+    pub item: String,
+    pub metric: String,
+    /// The citation the exam holds.
+    pub cited: String,
+    pub runs: [usize; 2],
 }
 
 /// The kill table of a proof step (§7.6), all of it decided at the step's start: the candidate exams read at the
@@ -689,6 +750,117 @@ pub(crate) fn start_debt(
     Ok(started)
 }
 
+/// The step of the environment's re-measure (§6.5, module docs) of `specialists` (each with a usable exam at the
+/// integration head of `view`): every golden directory its exam's items name captured again and every cited noise
+/// floor's item run twice (`caster_core::proof::remeasure_runs`), planned as a slice's proof runs are, on the
+/// integration head itself, its evidence under `evidence/remeasure/<integration>/`. A golden directory that holds
+/// anything but regular files is not captured again. `NOT_FOUND` when no specialist is left to re-measure.
+pub(crate) fn start_remeasure(
+    ctx: &Ctx,
+    p: &ProjectHandle,
+    view: &ProofView,
+    ops: &Path,
+    step: &str,
+    specialists: &[String],
+) -> Result<Started, CasterError> {
+    let at = sha7(&view.integration);
+    if !full_sha(&view.integration) {
+        return Err(CasterError::new(
+            ErrorCode::NotFound,
+            "no integration head to re-measure",
+        ));
+    }
+    let git = caster_io::gitx::Git::open_with(&p.main_root, caster_state::paths::git_env(&ctx.env))?;
+    let tree = git.tree_files(&view.integration)?;
+    let mut plan = RemeasurePlan::default();
+    let mut selection = caster_state::proof::Selection::default();
+    for sp in specialists {
+        let Some(exam) = view.exams.get(sp).filter(|_| !view.invalid.contains_key(sp)) else {
+            continue;
+        };
+        // The golden directories at the integration head, each with its files; one holding a link, a gitlink or
+        // anything but a regular file is not captured again.
+        let prefix = format!("specialists/{sp}/proof/golden/");
+        let mut dirs: BTreeMap<String, (Vec<String>, bool)> = BTreeMap::new();
+        for f in tree.iter().filter(|f| f.path.starts_with(&prefix)) {
+            let Some((name, rel)) = f.path[prefix.len()..].split_once('/') else {
+                continue;
+            };
+            let entry = dirs.entry(name.to_string()).or_default();
+            entry.0.push(rel.to_string());
+            if !matches!(f.mode.as_str(), "100644" | "100755") {
+                entry.1 = true;
+            }
+        }
+        let mut names = Vec::new();
+        for (name, (_, odd)) in &dirs {
+            if *odd {
+                plan.skipped.push((
+                    format!("{prefix}{name}"),
+                    "it holds a link, a submodule or another entry that is no regular file".into(),
+                ));
+            } else {
+                names.push(name.clone());
+            }
+        }
+        let r = caster_state::proof::remeasure_runs(exam, sp, &names);
+        let offset = selection.runs.len();
+        for (dir, i) in &r.goldens {
+            let name = dir.strip_prefix("golden/").unwrap_or(dir);
+            let mut files = dirs.get(name).map(|d| d.0.clone()).unwrap_or_default();
+            files.sort();
+            plan.goldens.push(RemeasureGolden {
+                specialist: sp.clone(),
+                dir: dir.clone(),
+                run: offset + i,
+                files,
+            });
+        }
+        for f in &r.floors {
+            plan.floors.push(RemeasureFloorPlan {
+                item: f.item.clone(),
+                metric: f.metric.clone(),
+                cited: f.cited.clone(),
+                runs: [offset + f.runs[0], offset + f.runs[1]],
+            });
+        }
+        plan.skipped.extend(
+            r.skipped
+                .iter()
+                .map(|(d, why)| (format!("specialists/{sp}/proof/{d}"), why.clone())),
+        );
+        selection.runs.extend(r.selection.runs);
+        plan.specialists.push(sp.clone());
+    }
+    if plan.specialists.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::NotFound,
+            format!("no specialist with a usable exam at {at} is left to re-measure"),
+        ));
+    }
+    plan.specialists.sort();
+    let mut due = Due::default();
+    due.lane_head = view.integration.clone();
+    due.selection = selection;
+    let mut started = plan_job(
+        ctx,
+        p,
+        view,
+        ops,
+        step,
+        caster_state::proof::REMEASURE,
+        &due,
+        &view.integration,
+        false,
+        "",
+    )?;
+    if let Some(job) = started.task.proof.as_mut() {
+        job.env.clear();
+        job.remeasure = Some(plan);
+    }
+    Ok(started)
+}
+
 /// The runs, job items and `job.json` proof part of a proof step that measures `due` on `subject` (module docs): a
 /// slice's (on its would-be merge commit), the night job's (`night`: every run counts as measured, and the job names
 /// no slice), or a debt job's, whose specialist `measures` names (both on the integration head itself).
@@ -894,6 +1066,25 @@ fn plan_job(
         .filter(|(i, r)| r.reasons.contains(&Reason::Rebaseline) && job.runs[*i].n.is_some())
         .map(|(i, r)| (r.item.clone(), i))
         .collect();
+    // The environment the goldens of the baseline runs' specialists were captured in (§6.5), read at the integration
+    // head: a record that is not a file or does not parse is none, so the runs are judged as every run is.
+    if slice != caster_state::proof::REMEASURE {
+        let specialists: std::collections::BTreeSet<&str> = job
+            .items
+            .iter()
+            .filter(|(_, d)| d.tier == Some(caster_contracts::proof::ExamTier::Baseline))
+            .filter_map(|(name, _)| name.split_once('.').map(|(sp, _)| sp))
+            .collect();
+        for sp in specialists {
+            let text = git.show_file(&view.integration, &caster_formats::exam::env_path(sp));
+            if let Ok(Some(env)) = text.map(|t| t.and_then(|t| caster_formats::exam::parse_env(&t).ok())) {
+                job.env.insert(
+                    sp.to_string(),
+                    caster_io::receipts::fingerprint_digest(&env.fingerprint),
+                );
+            }
+        }
+    }
     // The kill table (§7.6): planned now, from the subject's exam data, its rows numbered after the selection's runs.
     let mut kill = if due.kill || !rebaselined.is_empty() {
         let mut f = caster_io::ledger::Filter::default();
@@ -1032,8 +1223,13 @@ fn plan_job(
         number.insert(*i, n);
         job.runs[*i].n = Some(n);
         let pl = &job.runs[*i];
+        // Two runs of one item with the same arguments (a re-measure's noise floor, §6.5) keep their evidence apart.
+        let mut name = run_name(&pl.item, &pl.args, n);
+        if items.iter().any(|it| it.name == name) {
+            name = format!("run-{n}");
+        }
         items.push(JobItem {
-            name: run_name(&pl.item, &pl.args, n),
+            name,
             timeout_secs: timeout,
             run: Some(ProofRun {
                 item: pl.item.clone(),
@@ -1147,8 +1343,11 @@ fn run_proof(
     let ctx = caster::context_in(main_root, env.clone())?;
     let trees = ProofTrees::new(&ctx, main_root, Path::new(&job.worktrees));
     if run.item.is_empty() {
+        let fingerprint = trees.fingerprint(&spec.step, &job.proof)?;
+        // Lane-built code writes the kept caches (§7.9): a new fingerprint, or a week, clears them before any run.
+        trees.clear_caches(&job.proof, &fingerprint_digest(&fingerprint), Utc::now())?;
         return Ok(ProofResult {
-            fingerprint: Some(trees.fingerprint(&spec.step, &job.proof)?),
+            fingerprint: Some(fingerprint),
             ..ProofResult::default()
         });
     }
@@ -1422,7 +1621,13 @@ pub(crate) fn receipt(
     let job = spec.proof.as_ref().ok_or("the step's job is no proof job")?;
     let by_n: BTreeMap<u32, &JobResult> = results.iter().map(|r| (r.n, r)).collect();
     let fingerprint = recorded_fingerprint(&by_n)?;
+    // A fingerprint with a failed command is no new environment: under it every run is judged (§6.5).
     let digest = fingerprint_digest(&fingerprint);
+    let env_digest = if caster_io::receipts::fingerprint_failed(&fingerprint) {
+        String::new()
+    } else {
+        digest.clone()
+    };
     let mut items = Vec::new();
     for pl in &job.runs {
         let mut it = ReceiptItem::default();
@@ -1436,7 +1641,22 @@ pub(crate) fn receipt(
             Some(n) => {
                 let r = by_n.get(&n).ok_or_else(|| format!("job item {n} has no result"))?;
                 judge(job, pl, r, &mut it);
-                if pl.regression && it.result == ItemResult::Fail {
+                if env_changed(job, pl, &it, &env_digest) {
+                    let sp = pl.item.split_once('.').map_or("", |(sp, _)| sp);
+                    let recorded = job.env.get(sp).map_or("", String::as_str);
+                    it.result = ItemResult::EnvChanged;
+                    it.note = format!(
+                        "not judged: {sp}'s goldens carry another environment (fingerprint {}, this step's {}); \
+                         the owner's accept of the re-measure closes this (caster baseline accept --env){}",
+                        recorded.get(..8).unwrap_or(recorded),
+                        digest.get(..8).unwrap_or(&digest),
+                        if it.note.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; it read {}", it.note)
+                        }
+                    );
+                } else if pl.regression && it.result == ItemResult::Fail {
                     as_debt(job, pl, r, &mut it);
                 }
             }
@@ -1449,12 +1669,17 @@ pub(crate) fn receipt(
         it.report = pl.report;
         items.push(it);
     }
-    // A run in report mode counts toward no label: its result is the owner's to judge, against the old golden.
+    // A run in report mode counts toward no label: its result is the owner's to judge, against the old golden. Runs
+    // not judged for their goldens' environment (§6.5) neither pass nor fail: with only them missing, it is claimed.
     let counted: Vec<&ReceiptItem> = items.iter().filter(|i| !i.report).collect();
     let passed = counted.iter().all(|i| i.result == ItemResult::Pass);
+    let env_only = counted
+        .iter()
+        .all(|i| matches!(i.result, ItemResult::Pass | ItemResult::EnvChanged));
     let label = match (passed, job.covered) {
         (true, true) => ReceiptLabel::Passed,
         (true, false) => ReceiptLabel::Claimed,
+        _ if env_only => ReceiptLabel::Claimed,
         _ => ReceiptLabel::Failed,
     };
     let mut out = Receipt::default();
@@ -1469,14 +1694,20 @@ pub(crate) fn receipt(
     out.fingerprint = fingerprint;
     out.label = label;
     let good = counted.iter().filter(|i| i.result == ItemResult::Pass).count();
+    let unjudged = counted.iter().filter(|i| i.result == ItemResult::EnvChanged).count();
     let reported = items.len() - counted.len();
     let mut lines = vec![format!(
-        "{}: {good} of {} proof runs passed on {} (lane {}, integration {}){}",
+        "{}: {good} of {} proof runs passed on {} (lane {}, integration {}){}{}",
         label.as_str(),
         counted.len(),
         sha7(&job.subject),
         sha7(&job.lane_head),
         sha7(&job.integration),
+        match unjudged {
+            0 => String::new(),
+            1 => "; 1 run not judged (env_changed)".to_string(),
+            n => format!("; {n} runs not judged (env_changed)"),
+        },
         match reported {
             0 => String::new(),
             1 => "; 1 run in report mode".to_string(),
@@ -1499,6 +1730,19 @@ pub(crate) fn receipt(
     }
     out.items = items;
     Ok((out, lines))
+}
+
+/// Whether run `pl`, judged `it`, ends `env_changed` (§6.5): a value the engine judged (`pass` or `fail`) of a
+/// baseline item whose specialist records another fingerprint for its goldens than the step's (`digest`, empty when
+/// the step's fingerprint was not measured whole: never then), never in report mode.
+fn env_changed(job: &ProofJob, pl: &Planned, it: &ReceiptItem, digest: &str) -> bool {
+    !pl.report
+        && !digest.is_empty()
+        && matches!(it.result, ItemResult::Pass | ItemResult::Fail)
+        && job
+            .items
+            .get(&pl.item)
+            .is_some_and(|d| caster_state::proof::env_changed_item(&pl.item, d, &job.env, digest))
 }
 
 /// A run's receipt line from its job result: the engine's comparison of the value with the threshold.
@@ -1730,6 +1974,159 @@ pub(crate) fn measured_debt(
     Ok((debt, lines))
 }
 
+// ───────────────────────────── the environment's re-measure (§6.5)
+
+/// One golden directory the re-measure captured again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Captured {
+    pub specialist: String,
+    /// `golden/<name>` under the specialist's `proof/`.
+    pub dir: String,
+    /// Each file the integration head holds there: its repository path and the bytes the capture gave it.
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// What a re-measure measured, read back from its job ([`remeasured`]): what the owner's accept commits.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Remeasured {
+    /// The integration head it ran on, a full SHA.
+    pub head: String,
+    /// Its proof step.
+    pub step: String,
+    /// The fingerprint its step recorded.
+    pub fingerprint: Fingerprint,
+    /// The specialists re-measured, sorted.
+    pub specialists: Vec<String>,
+    /// The golden directories captured again.
+    pub goldens: Vec<Captured>,
+    /// The golden directories not captured again, by repository path, and why: they stay as they are.
+    pub kept: Vec<(String, String)>,
+    /// Each noise floor and the values of its two runs, or why it gave none.
+    pub floors: Vec<(RemeasureFloorPlan, FloorValues)>,
+}
+
+/// The values of a noise floor's two runs in a re-measure ([`Remeasured::floors`]), or why it gave none.
+pub type FloorValues = Result<(f64, f64), String>;
+
+/// The largest evidence manifest a re-measure's golden is read back by.
+const REMEASURE_MANIFEST_MAX: u64 = 4 * 1024 * 1024;
+
+/// What the re-measure of step `rec` captured (§6.5, module docs), from its job's `spec` and `results`: each golden
+/// directory whose run passed its own threshold with its evidence kept, every file the integration head holds there
+/// read back from that evidence (a regular file under the evidence directory, no link on the way, its bytes the
+/// SHA-256 its manifest names, the manifest the step's run's); the rest kept as they are, with why. Each noise floor's
+/// two values. `Err` when the job is no re-measure or its fingerprint was not recorded or not measured whole
+/// (`caster_io::receipts::fingerprint_failed`).
+pub(crate) fn remeasured(rec: &StepRecord, spec: &JobSpec, results: &[JobResult]) -> Result<Remeasured, String> {
+    let job = spec.proof.as_ref().ok_or("the step's job is no proof job")?;
+    let plan = job.remeasure.as_ref().ok_or("the step's job is no re-measure")?;
+    let by_n: BTreeMap<u32, &JobResult> = results.iter().map(|r| (r.n, r)).collect();
+    let fingerprint = recorded_fingerprint(&by_n)?;
+    if caster_io::receipts::fingerprint_failed(&fingerprint) {
+        return Err(
+            "its fingerprint was not measured whole (no OS, or a command that failed): it records no environment"
+                .into(),
+        );
+    }
+    let mut out = Remeasured {
+        head: job.integration.clone(),
+        step: rec.step.clone(),
+        fingerprint,
+        specialists: plan.specialists.clone(),
+        ..Remeasured::default()
+    };
+    out.kept.clone_from(&plan.skipped);
+    let cap = u64::from(job.proof.evidence_cap_mb.max(1)) * 1024 * 1024;
+    for g in &plan.goldens {
+        let at = format!("specialists/{}/proof/{}", g.specialist, g.dir);
+        match captured(job, rec, &by_n, g, cap) {
+            Ok(files) => out.goldens.push(Captured {
+                specialist: g.specialist.clone(),
+                dir: g.dir.clone(),
+                files: files
+                    .into_iter()
+                    .map(|(rel, bytes)| (format!("{at}/{rel}"), bytes))
+                    .collect(),
+            }),
+            Err(why) => out.kept.push((at, why)),
+        }
+    }
+    for f in &plan.floors {
+        let value = |i: usize| -> Result<f64, String> {
+            let pl = job.runs.get(i).ok_or("its run is not in the job")?;
+            let n = pl.n.ok_or_else(|| format!("its run did not run: {}", pl.note))?;
+            let p = by_n
+                .get(&n)
+                .and_then(|r| r.proof.as_ref())
+                .ok_or("its run left no result")?;
+            match (p.end, p.value) {
+                (RunEnd::Value, Some(v)) if v.is_finite() => Ok(v),
+                _ => Err(format!("its run gave no value: {}", p.why)),
+            }
+        };
+        let read = value(f.runs[0]).and_then(|a| value(f.runs[1]).map(|b| (a, b)));
+        out.floors.push((f.clone(), read));
+    }
+    Ok(out)
+}
+
+/// The files of golden directory `g` as its re-measure run captured them (module docs of [`remeasured`]), each
+/// `/`-separated under the directory with its bytes; `Err` says why the directory is kept as it is.
+fn captured(
+    job: &ProofJob,
+    rec: &StepRecord,
+    by_n: &BTreeMap<u32, &JobResult>,
+    g: &RemeasureGolden,
+    cap: u64,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let pl = job.runs.get(g.run).ok_or("its run is not in the job")?;
+    let n = pl.n.ok_or_else(|| format!("its run did not run: {}", pl.note))?;
+    let r = by_n.get(&n).ok_or("its run left no result")?;
+    let mut it = ReceiptItem::default();
+    judge(job, pl, r, &mut it);
+    if it.result != ItemResult::Pass {
+        return Err(format!(
+            "its run of {} ended {}: {}",
+            pl.item,
+            it.result.as_str(),
+            it.note
+        ));
+    }
+    let p = r.proof.as_ref().ok_or("its run left no result")?;
+    if p.over_cap || p.evidence.is_empty() {
+        return Err("its run kept no evidence".into());
+    }
+    let ops = Path::new(&job.ops);
+    let dir = ops.join(&p.evidence);
+    if caster_io::fsx::link_below(ops, &dir).is_some() || !caster_io::fsx::real_dir(&dir) {
+        return Err("its evidence directory is not a real directory under the ops dir".into());
+    }
+    let m: EvidenceManifest = read_capped(&dir.join(MANIFEST_FILE), REMEASURE_MANIFEST_MAX)
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or("its evidence manifest does not read")?;
+    if m.step != rec.step || m.item != pl.item || m.args != pl.args {
+        return Err("its evidence manifest is not its run's".into());
+    }
+    let mut out = Vec::new();
+    for rel in &g.files {
+        let entry = m
+            .files
+            .iter()
+            .find(|f| &f.path == rel)
+            .ok_or_else(|| format!("the capture gives no {rel}, which the golden holds"))?;
+        let path = dir.join(rel);
+        if caster_io::fsx::link_below(&dir, &path).is_some() {
+            return Err(format!("{rel} is reached through a link"));
+        }
+        let bytes = read_capped(&path, cap).ok_or_else(|| format!("{rel} does not read"))?;
+        if caster_io::fsx::sha256_hex(&bytes) != entry.sha256 {
+            return Err(format!("{rel} is not the file its manifest names"));
+        }
+        out.push((rel.clone(), bytes));
+    }
+    Ok(out)
+}
+
 fn over_cap(job: &ProofJob, bytes: u64) -> String {
     format!(
         "{}: its evidence is {bytes} bytes, over the {} MB cap; only its manifest was kept",
@@ -1754,9 +2151,10 @@ fn recorded_fingerprint(by_n: &BTreeMap<u32, &JobResult>) -> Result<Fingerprint,
     }
 }
 
-/// The SHA-256 of a fingerprint's JSON: two steps measured under the same fingerprint when their digests are equal.
+/// The SHA-256 of a fingerprint's JSON: two steps measured under the same fingerprint when their digests are equal
+/// (`caster_io::receipts::fingerprint_digest`, which the merge reads `env.toml` by).
 pub(crate) fn fingerprint_digest(f: &Fingerprint) -> String {
-    caster_io::fsx::sha256_hex(&serde_json::to_vec(f).unwrap_or_default())
+    caster_io::receipts::fingerprint_digest(f)
 }
 
 // ───────────────────────────── fail-to-pass

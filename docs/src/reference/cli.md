@@ -1764,7 +1764,8 @@ Commands: accept
 Usage: caster baseline [OPTIONS] <COMMAND>
 
 Commands:
-  accept  Accept the candidate goldens a slice rebaselines, at the refused commit (owner act)
+  accept  Accept the candidate goldens a slice rebaselines, or the environment's re-measure (owner
+          act)
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1785,22 +1786,24 @@ Global options:
 ## `caster baseline accept`
 
 ```text
-Accept the candidate goldens a slice rebaselines, at the refused commit (owner act)
+Accept the candidate goldens a slice rebaselines, or the environment's re-measure (owner act)
 
-Usage: caster baseline accept [OPTIONS] <ID> <SHA>
+Usage: caster baseline accept [OPTIONS] [ID] [SHA]
 
 Arguments:
-  <ID>
-  <SHA>  The refused commit: at least the first 8 hex digits of the sha the slice's
+  [ID]   The slice; not with --env
+  [SHA]  The refused commit: at least the first 8 hex digits of the sha the slice's
          `REBASELINE_PENDING` refusal prints
 
 Options:
-  -h, --help  Print help
+      --env <SHA>  The environment's re-measure instead: at least the first 8 hex digits of the
+                   integration head it ran on, as its card prints them
+  -h, --help       Print help
 
 Global options:
       --json             Print exactly one JSON envelope on stdout
-      --plan             Print the plan and change nothing [alias: --dry-run]
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+      --plan             Print the plan and change nothing [alias: --dry-run]
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
       --yes              Answer yes to every confirmation

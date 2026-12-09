@@ -401,6 +401,49 @@ fn debt_parse_is_strict_and_renders_back() {
     }
 }
 
+/// The goldens' environment (`proof/env.toml`, specialists §6.5) parses strictly, and what `render_env` writes reads
+/// back as it was, a multi-line command output included: `measured` is a full SHA, each golden `golden/<name>`.
+#[test]
+fn golden_env_parse_is_strict_and_renders_back() {
+    let sha = "b".repeat(40);
+    let ok = r#"measured = "SHA"
+step = "20260101-0001-proof-remeasure"
+golden = ["golden/alpha.shot"]
+
+[fingerprint]
+os = "linux 6.1 x86_64"
+
+[[fingerprint.commands]]
+command = "tool --version"
+output = "tool 1.2\nbuilt today"
+"#
+    .replace("SHA", &sha);
+    let e = exam::parse_env(&ok).expect("a record parses");
+    assert_eq!(
+        (e.measured.as_str(), e.golden.as_slice()),
+        (sha.as_str(), &["golden/alpha.shot".to_string()][..])
+    );
+    assert_eq!(e.fingerprint.commands[0].output, "tool 1.2\nbuilt today");
+    assert_eq!(exam::parse_env(&exam::render_env(&e).unwrap()).unwrap(), e);
+    // An unknown key is refused where it stands, as in the top-level table.
+    let extra = ok.replace("step =", "extra = 1\nstep =");
+    assert!(matches!(exam::parse_env(&extra), Err(FormatError::Syntax { .. })));
+    let bad = r#"measured = "abc"
+golden = ["golden/a/b", "shot", "golden/.."]
+"#;
+    let Err(FormatError::Invalid(msg)) = exam::parse_env(bad) else {
+        panic!("{bad} parsed");
+    };
+    for want in [
+        "`measured` is not a full commit SHA",
+        "\"golden/a/b\" is not golden/<name>",
+        "\"shot\" is not golden/<name>",
+        "\"golden/..\" is not golden/<name>",
+    ] {
+        assert!(msg.contains(want), "{want} in {msg}");
+    }
+}
+
 /// The argument grammar (§7.3 step 5, BR011): a value is `[a-z0-9][a-z0-9._=-]*`, so none reads as an option, a
 /// path or a quoted word; the placeholders are exactly `{scene}`, `{out}`, `{from}`, `{input:N}` and `{seed}`, and
 /// only `{scene}` is settable.

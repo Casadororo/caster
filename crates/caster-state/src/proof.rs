@@ -60,9 +60,9 @@ use caster_op::Ctx;
 use std::collections::BTreeMap;
 
 pub use caster_core::proof::{
-    INSTRUMENT_EXTENSIONS, ProofLine, Reason, RefusedLine, SelectedRun, Selection, Unusable, is_regression,
-    kill_table_dir, meets, no_worse, regression_runs, run_text, select, select_nightly, threshold_value,
-    threshold_words,
+    INSTRUMENT_EXTENSIONS, ProofLine, REMEASURE, Reason, RefusedLine, Remeasure, RemeasureFloor, SelectedRun,
+    Selection, Unusable, env_changed, env_changed_item, is_regression, kill_table_dir, meets, no_worse,
+    regression_runs, remeasure_runs, run_text, select, select_nightly, threshold_value, threshold_words,
 };
 
 /// The directory of every specialist at the root of a project.
@@ -70,7 +70,9 @@ const SPECIALISTS: &str = "specialists";
 
 /// The receipts that count and the digest a proof step record keeps of its receipt: one reading for `next`, the
 /// engine and the merge (`caster_io::receipts`).
-pub use caster_io::receipts::{Blocked, KillTables, Receipts, Standing, blocked, kill_table_digest, receipt_digest};
+pub use caster_io::receipts::{
+    Blocked, KillTables, Receipts, Standing, blocked, fingerprint_digest, kill_table_digest, receipt_digest,
+};
 
 /// The title of a block's owner card: the slice and the first lane head of the block, so a block lifted by a passing
 /// receipt and come back is a new card, and one block is one card.

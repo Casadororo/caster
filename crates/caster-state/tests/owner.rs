@@ -1498,3 +1498,67 @@ fn baseline_accept_op_binds_the_rebaseline_refusal() {
         act.provenance
     );
 }
+
+/// The engine's re-measure step `n`, in `state`, measured on `head`.
+fn remeasure_step(w: &World, n: u32, state: caster_contracts::engine::StepState, head: &str) {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord};
+    let mut r = StepRecord::default();
+    r.step = format!("20261101-{n}-proof-remeasure");
+    r.kind = StepKind::Proof;
+    r.slice = Some("remeasure".into());
+    r.state = state;
+    let mut pair = StepProof::default();
+    pair.lane_head = head.into();
+    pair.integration = head.into();
+    r.proof = Some(pair);
+    let path = caster_io::opsfs::steps_dir(&w.ops).join(format!("{}.json", r.step));
+    caster_io::opsfs::write_json(&path, &r).unwrap();
+}
+
+/// Specialists §6.5: `caster baseline accept --env <SHA>` records the integration head a done re-measure step measured,
+/// in full, with no slice; digits no done re-measure's head begins, or that begin two, are refused, and so is a slice
+/// beside `--env`, with nothing recorded.
+#[test]
+fn baseline_accept_env_names_the_remeasured_head() {
+    use caster_contracts::engine::StepState;
+    let w = world();
+    let ctx = owner_terminal(&w);
+    let r = registry();
+    let accept = |sha: &str| r.run_json(&ctx, "baseline.accept", json!({"env": sha}));
+    let e = accept(&NEW[..8]).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert!(e.message.contains("no re-measure the engine ran"), "{}", e.message);
+    // One still running counts for nothing; one done does.
+    remeasure_step(&w, 1, StepState::Running, NEW);
+    assert!(accept(&NEW[..8]).is_err());
+    remeasure_step(&w, 2, StepState::Done, NEW);
+    remeasure_step(&w, 3, StepState::Done, &format!("{}{}", &NEW[..8], "1".repeat(32)));
+    for (sha, why) in [
+        (&NEW[..7], "is not a commit"),
+        ("zz8e7d6c", "is not a commit"),
+        (&OLD[..8], "no re-measure the engine ran"),
+        (&NEW[..8], "begins more than one re-measured head"),
+    ] {
+        let e = accept(sha).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{sha}");
+        assert!(e.message.contains(why), "{sha}: {}", e.message);
+    }
+    let e = r
+        .run_json(&ctx, "baseline.accept", json!({"id": "G1-S1", "env": &NEW[..12]}))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "{}", e.message);
+    assert!(e.message.contains("not both"), "{}", e.message);
+    assert_eq!(owner_acts(&w), 0, "nothing recorded");
+    let out = accept(&NEW[..12]).expect("the re-measured head");
+    assert_eq!(out.json["act"]["sha"], json!(NEW), "{}", out.json);
+    let (_, act) = act_lines(&w).pop().unwrap();
+    assert_eq!(
+        (act.act, act.id.as_deref(), act.sha.as_deref()),
+        (ActKind::Accept, None, Some(NEW))
+    );
+    assert!(
+        matches!(act.provenance, Some(Provenance::Tty(_))),
+        "{:?}",
+        act.provenance
+    );
+}

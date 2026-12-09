@@ -756,7 +756,8 @@ impl Op for AllowProtectedOp {
 }
 
 /// `caster baseline accept` (an owner act): accept the candidate goldens a slice's plan entry rebaselines, at the
-/// commit its `REBASELINE_PENDING` refusal names (specialists §6.5).
+/// commit its `REBASELINE_PENDING` refusal names; with `--env`, the environment's re-measure the engine ran on an
+/// integration head (specialists §6.5).
 pub struct BaselineAcceptOp;
 
 impl Op for BaselineAcceptOp {
@@ -764,13 +765,24 @@ impl Op for BaselineAcceptOp {
     const CLI: &'static [&'static str] = &["baseline", "accept"];
     const FAMILY: Family = Family::Owner;
     const EFFECT: Effect = Effect::Owner;
-    const ABOUT: &'static str = "Accept the candidate goldens a slice rebaselines, at the refused commit (owner act)";
+    const ABOUT: &'static str =
+        "Accept the candidate goldens a slice rebaselines, or the environment's re-measure (owner act)";
     const DATA_CONTRACT: &'static str = "caster.owner.act/1";
     type Input = BaselineAcceptInput;
     type Output = Out<OwnerActOutput>;
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
-        owner::baseline_accept(ctx, &input.id, &input.sha).map(Into::into)
+        match (input.env.as_deref(), input.id.as_deref(), input.sha.as_deref()) {
+            (Some(env), None, None) => owner::remeasure_accept(ctx, env).map(Into::into),
+            (Some(_), _, _) => Err(CasterError::new(
+                ErrorCode::Usage,
+                "caster baseline accept: name a slice and its refused commit, or --env and the re-measure's head, \
+                 not both",
+            )),
+            (None, id, sha) => {
+                owner::baseline_accept(ctx, id.unwrap_or_default(), sha.unwrap_or_default()).map(Into::into)
+            }
+        }
     }
 }
 

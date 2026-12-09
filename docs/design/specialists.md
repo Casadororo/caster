@@ -686,6 +686,41 @@ candidate lacks); other bytes are the lane's. The proof judged last still wants 
 merges. The table judged is the receipt's step's, not the pair's: a receipt that stands across integration-head moves
 keeps its table.
 
+As built (SP19.e): the environment a specialist's goldens were captured in is `specialists/<id>/proof/env.toml`
+(`GoldenEnv`: `measured`, the integration head; `step`; `golden`, the directories; `[fingerprint]`, the receipt
+fingerprint), one per specialist, written only by the engine (the ratchet refuses a slice that creates, changes or
+deletes it). A specialist without one is not tracked: nothing is `env_changed` and nothing is re-measured (SP19.d's
+accepted goldens should write it). A proof job reads the records of its baseline runs' specialists at its start
+(`ProofJob.env`); a baseline run judged `pass` or `fail` whose specialist's record holds another fingerprint digest
+than the step's ends `env_changed` (`caster_core::proof::env_changed_item`), never in report mode, never a metric or
+static item, never under a fingerprint not measured whole (no OS, or a command that failed or timed out:
+`caster_io::receipts::fingerprint_failed`); a timeout, crash, missing or unarmed run stays a failure. The receipt is
+`claimed` when every counted run passed but those. The merge judges the hole itself
+(`caster_core::proof::shortfall_env`, the records read at the integration head): an `env_changed` run is excused only
+for such an item, only
+under a whole fingerprint the engine's own re-measure measured too (a receipt of id `remeasure` under the same digest,
+`Receipts::measured_under`: a failed or unsteady fingerprint command opens nothing), and `claimed` passes only when one
+was excused and every other counted run passed; until that re-measure exists `next` offers no merge of the slice, so
+its attempts are not spent. `depends` names `env.toml` for baseline items, so the accepted re-measure makes the
+receipts it excused stale. The re-measure is due when a record differs from the newest receipt's whole fingerprint and
+no re-measure under that fingerprint waits (`crate::commit::remeasure_due`, `remeasure_waiting`): one proof job
+(slice part and receipt id `remeasure`, `caster_core::proof::remeasure_runs`) on the integration head runs each golden
+directory's item once (`golden/<item>[@<scene>]`), each cited noise floor's item twice (the golden's run counting as
+one) and the judges' sources; it ends done and raises one card, old against new per golden and noise floor. The
+owner's `caster baseline accept --env <sha8>` (an `accept` with no `id`, the re-measured head in `sha`; terminal only
+for now) lets the engine commit, through `land`, the kind `remeasure` (`EngineCommitKind::Remeasure`, the act's time
+in `act`): each golden file the head holds there from the run's evidence (sha-checked against its manifest), each
+re-measured specialist's `env.toml`, and the noise floors whose two values differ cited `remeasure@<sha8>` (EX009 and
+the ratchet's citation check read it as the receipt of id `remeasure` at that lane head). `engine_commit` refuses a
+`remeasure` exam that differs from the head's in anything but `noise_floor` (`caster_merge::merge::citations_only`),
+a golden file the head does not hold and a record that does not parse. The engine commits nothing when the
+specialist's `proof/` directory or the instrument paths changed between the re-measured head and the integration head
+(an accepted rebaseline is never overwritten), and a re-measure whose fingerprint was not measured whole fails (its
+attempts count) and asks nothing. A commit refused for good spends that re-measure (a new one runs); a dirty tree or a
+staged merge waits. A golden directory not captured again (its run did not pass, it holds a link) is kept as it is
+under the new record, named on the card: its baseline item is judged against it again, which errs toward failing.
+No FLIP map yet: the card names the files whose bytes changed.
+
 A change of taste ("menos saturado") is a charter change of the standards (one Allow) plus a production slice with
 `rebaseline` items (one accept). A sweep listing merged work that fails the new reference comes later.
 
@@ -1274,6 +1309,11 @@ known-bads from escapes, the Allow card's table, the table in `caster proof show
   never reaches the session), and say that the terminal form does not wait. Nothing is recorded.
 - **Caches** kept between proof runs are written by lane-built code, so they are cleared on every fingerprint change
   and weekly.
+
+  As built (SP19.e): the worker calls `caster_flow::proof::ProofTrees::clear_caches` after it records the step's
+  fingerprint and before any run: when the fingerprint's digest is not the one `.proof/caches.json` records, or seven
+  days have passed since, it removes each `[proof] keep_caches` directory of both trees (never through a link) and
+  records the digest and the time; a record that does not read counts as none. A failure fails the job.
 - **Product code can special-case measurement** (detect the capture camera). Run-time variation, review's Goodhart lens,
   samples and escapes reduce it; nothing closes it. caster is not a sandbox.
 

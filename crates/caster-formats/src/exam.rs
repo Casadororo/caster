@@ -17,9 +17,12 @@
 //!
 //! **Debt.** [`parse_debt`] reads `specialists/<id>/proof/debt.toml` (§6.2), the engine's record of what the
 //! specialist's regression items failed on existing work, as strictly; [`render_debt`] writes it.
+//!
+//! **The goldens' environment.** [`parse_env`] reads `specialists/<id>/proof/env.toml` (§6.5), the engine's record of
+//! the fingerprint the specialist's goldens were captured under, as strictly; [`render_env`] writes it.
 
 use crate::{FormatError, invisible};
-use caster_contracts::proof::{Debt, Exam, ExamItem, MutantRange, Mutants};
+use caster_contracts::proof::{Debt, Exam, ExamItem, GoldenEnv, MutantRange, Mutants};
 
 /// The placeholder keys a value from outside the exam may fill: a brief's `proof:` line and `[regression] args`.
 pub const SETTABLE: &[&str] = &["scene"];
@@ -43,6 +46,12 @@ pub fn mutants_path(id: &str) -> String {
 /// The path of the specialist `id`'s debt over existing work: `specialists/<id>/proof/debt.toml` (§6.2).
 pub fn debt_path(id: &str) -> String {
     format!("specialists/{id}/proof/debt.toml")
+}
+
+/// The path of the record of the environment the specialist `id`'s goldens were captured in:
+/// `specialists/<id>/proof/env.toml` (§6.5).
+pub fn env_path(id: &str) -> String {
+    format!("specialists/{id}/proof/env.toml")
 }
 
 /// The most characters of one path a `result.json` lists as `failing`.
@@ -111,6 +120,52 @@ pub fn render_debt(debt: &Debt) -> Result<String, FormatError> {
     Ok(format!(
         "# Written by the caster engine (docs/design/specialists.md §6.2): the regression runs that failed on the\n\
          # integration head when this exam first merged. A slice may only remove entries or paths.\n{body}"
+    ))
+}
+
+/// Reads `specialists/<id>/proof/env.toml` (§6.5) strictly: an unknown key is an error with its line; then `measured`
+/// is a full lower-case SHA, `step` holds no invisible character, and each `golden` directory is `golden/<name>`, one
+/// plain part under `golden/`.
+pub fn parse_env(text: &str) -> Result<GoldenEnv, FormatError> {
+    let env: GoldenEnv = toml::from_str(text).map_err(|e| FormatError::Syntax {
+        line: e.span().map_or(1, |s| line_at(text, s.start)),
+        message: e.message().trim().to_string(),
+    })?;
+    let mut problems = Vec::new();
+    let sha =
+        |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !sha(&env.measured) {
+        problems.push("`measured` is not a full commit SHA".to_string());
+    }
+    if env.step.chars().any(invisible) {
+        problems.push("`step` holds an invisible character".to_string());
+    }
+    for d in &env.golden {
+        let name = d.strip_prefix("golden/").unwrap_or_default();
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains(':')
+            || name == "."
+            || name == ".."
+            || name.chars().any(invisible)
+        {
+            problems.push(format!("`golden` entry {d:?} is not golden/<name>"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(env)
+    } else {
+        Err(FormatError::Invalid(problems.join("; ")))
+    }
+}
+
+/// `env.toml`'s text for `env`, which [`parse_env`] reads back, under a comment that says who writes it.
+pub fn render_env(env: &GoldenEnv) -> Result<String, FormatError> {
+    let body = toml::to_string(env).map_err(|e| FormatError::Invalid(format!("the record does not serialise: {e}")))?;
+    Ok(format!(
+        "# Written by the caster engine (docs/design/specialists.md §6.5) on the owner's accept of a re-measure: the\n\
+         # environment these goldens were captured in. No slice may change it.\n{body}"
     ))
 }
 

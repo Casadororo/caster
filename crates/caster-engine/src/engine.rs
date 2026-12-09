@@ -433,6 +433,10 @@ fn took_in(steps: &[StepRecord], why: &str, since: Option<DateTime<Utc>>) -> boo
 /// action's attempts (its slice part names the specialist).
 pub const DEBT_WHY: &str = "debt: a first exam's regression items run on the integration head";
 
+/// The `why` of every re-measure (specialists §6.5), so the re-measure and its retries count as one action's
+/// attempts.
+pub const REMEASURE_WHY: &str = "remeasure: the proof environment changed; goldens and noise floors run again";
+
 /// The `why` of every cleanup step, so the cleanup after a merge and its retries count as one action's attempts.
 pub const CLEANUP_WHY: &str = "merged: the lane's worktree and branch go";
 
@@ -1220,6 +1224,14 @@ pub struct Engine {
     /// engine is stopped still lets go what an engine had queued before it. A proof that became due while no engine
     /// ran is queued at the next start, after such an act, and waits for a new one.
     machine: Vec<MachineWait>,
+    /// The integration head and newest receipt step at which no re-measure was due ([`crate::commit::remeasure_due`]):
+    /// the records are not read again until either moves.
+    remeasure_quiet: Option<String>,
+    /// The re-measure steps whose accepted commit was refused for good this run: none of them waits for the owner
+    /// any more, so a new re-measure runs.
+    remeasure_spent: BTreeSet<String>,
+    /// What the tick's carrying out of an accepted re-measure has to say, for the plan's reason.
+    remeasure_note: Option<String>,
 }
 
 impl Engine {
@@ -1249,6 +1261,9 @@ impl Engine {
             batch: BTreeMap::new(),
             debt_quiet: None,
             machine: Vec::new(),
+            remeasure_quiet: None,
+            remeasure_spent: BTreeSet::new(),
+            remeasure_note: None,
         }
     }
 
@@ -1377,6 +1392,10 @@ impl Engine {
         if self.flush(&ctx, &view) {
             view = caster_state::tick_view(&ctx)?;
         }
+        // The owner's accept of a re-measure, carried out (specialists §6.5).
+        if self.carry_remeasure(&ctx, &view) {
+            view = caster_state::tick_view(&ctx)?;
+        }
         if self.limited_until.is_some_and(|u| u <= ctx.now()) {
             self.limited_until = None;
         }
@@ -1420,6 +1439,14 @@ impl Engine {
             self.started_at,
         );
         self.plan_debt(&ctx, &p, &view, &steps, &mut plan);
+        self.plan_remeasure(&ctx, &p, &view, &steps, &mut plan);
+        if let Some(note) = self.remeasure_note.take() {
+            plan.reason = if plan.reason.is_empty() {
+                note
+            } else {
+                format!("{}; {note}", plan.reason)
+            };
+        }
         self.word = plan.state;
         self.reason = plan.reason;
         for s in plan.starts {
@@ -2374,7 +2401,11 @@ impl Engine {
         let mut rec = self.record_for(ctx, StepKind::Proof, s);
         // A debt job measures the integration head itself, read with no slice (specialists §6.2), and so does the night
         // job (specialists §8).
-        let debt = crate::proof::debt_of(&slice).map(|sp| (sp.to_string(), caster_state::proof::head_view(ctx)));
+        let remeasure = slice == caster_state::proof::REMEASURE;
+        let debt = crate::proof::debt_of(&slice)
+            .map(str::to_string)
+            .or_else(|| remeasure.then(String::new))
+            .map(|sp| (sp, caster_state::proof::head_view(ctx)));
         let pair = match (&debt, view.proof.due.get(&slice)) {
             _ if night => Some((view.proof.integration.clone(), view.proof.integration.clone())),
             (Some((_, hv)), _) => Some((hv.integration.clone(), hv.integration.clone())),
@@ -2391,6 +2422,13 @@ impl Engine {
         let mut conflicts = Vec::new();
         let started = match &debt {
             _ if night => crate::proof::start_night(ctx, p, &view.proof, &self.ops, &step),
+            // The environment's re-measure (specialists §6.5): every specialist due now, read again.
+            Some((_, hv)) if remeasure => {
+                let receipts = caster_state::proof::Receipts::read(&self.ops).unwrap_or_default();
+                let records = crate::commit::env_records(ctx, p, hv);
+                let (due, _) = crate::commit::remeasure_due(&records, &receipts);
+                crate::proof::start_remeasure(ctx, p, hv, &self.ops, &step, &due)
+            }
             Some((sp, hv)) => crate::proof::start_debt(ctx, p, hv, &self.ops, &step, sp),
             None => crate::proof::start(ctx, p, &view.proof, &self.ops, &step, &slice, &mut conflicts),
         };
@@ -2490,9 +2528,35 @@ impl Engine {
                 rec.error = Some(why);
             }
         }
+        // A re-measure that ended with its receipt (specialists §6.5): what it measured, for the owner's card; one
+        // that cannot be accepted (its fingerprint not measured whole) fails, so its attempts count.
+        let remeasured = match &spec {
+            Some(spec)
+                if rec.state == StepState::Done && spec.proof.as_ref().is_some_and(|j| j.remeasure.is_some()) =>
+            {
+                match crate::proof::remeasured(rec, spec, &end.results) {
+                    Ok(m) => Some(m),
+                    Err(why) => {
+                        rec.state = StepState::Failed;
+                        rec.error = Some(format!("the re-measure cannot be accepted: {why}"));
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         self.end(rec);
         if let Some(spec) = &spec {
             crate::proof::after_proof(&self.ops, rec, spec, &end.results);
+            // The owner's card, old against new.
+            if let Some(m) = remeasured
+                && let Ok(ctx) = self.ctx()
+                && let Ok(p) = ctx.project()
+            {
+                let hv = caster_state::proof::head_view(&ctx);
+                let records = crate::commit::env_records(&ctx, p, &hv);
+                crate::commit::ask_remeasure(&self.registry, &ctx, &m, &records);
+            }
         }
     }
 
@@ -2682,6 +2746,214 @@ impl Engine {
             } else {
                 format!("{}; {notes}", plan.reason)
             };
+        }
+    }
+
+    /// The environment's re-measure a tick starts (specialists §6.5, [`crate::commit::remeasure_due`]): when a
+    /// specialist's goldens' record holds another fingerprint than the newest receipt's and no re-measure under that
+    /// fingerprint waits for the owner, while no proof job runs or starts for the night or a debt, the owner's hold is
+    /// not active and no lease its items take is held; it goes before the slices' proofs this tick starts (theirs are
+    /// not judged until it is accepted). After `max_attempts` failures in a row it is left to the owner. Each wait is
+    /// named in the plan's reason.
+    fn plan_remeasure(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView, steps: &[StepRecord], plan: &mut Plan) {
+        if view.hold.active
+            || plan
+                .starts
+                .iter()
+                .any(|s| s.kind == StepKind::Proof && s.slice.as_deref().is_none_or(|x| x.contains('@')))
+        {
+            return;
+        }
+        let proof_running = steps.iter().any(|s| {
+            s.kind == StepKind::Proof
+                && matches!(
+                    s.state,
+                    StepState::Queued | StepState::Running | StepState::WaitingOwner | StepState::Limited
+                )
+        });
+        if proof_running {
+            return;
+        }
+        let Ok(receipts) = caster_state::proof::Receipts::read(&self.ops) else {
+            return;
+        };
+        let branch = format!("refs/heads/{}", p.config.git.integration_branch);
+        let Ok(head) = mech::git_ok(ctx, &p.main_root, &["rev-parse", "--verify", &branch]) else {
+            return;
+        };
+        let key = format!("{head} {}", receipts.newest().map_or("", |r| r.step.as_str()));
+        if self.remeasure_quiet.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let hv = caster_state::proof::head_view(ctx);
+        let records = crate::commit::env_records(ctx, p, &hv);
+        let (due, digest) = crate::commit::remeasure_due(&records, &receipts);
+        if due.is_empty() {
+            self.remeasure_quiet = Some(key);
+            return;
+        }
+        let slice = caster_state::proof::REMEASURE.to_string();
+        let note = if let Some(r) = crate::commit::remeasure_waiting(&receipts, &digest, &self.remeasure_spent) {
+            Some(format!(
+                "the re-measure at {} waits for the owner: caster baseline accept --env {}",
+                r.integration.get(..7).unwrap_or_default(),
+                r.integration.get(..8).unwrap_or_default()
+            ))
+        } else {
+            let t = tries(
+                steps,
+                StepKind::Proof,
+                false,
+                Some(&slice),
+                REMEASURE_WHY,
+                self.started_at,
+            );
+            let takes: BTreeSet<&str> = due
+                .iter()
+                .filter_map(|id| hv.exams.get(id))
+                .flat_map(|e| e.items.values())
+                .filter_map(|i| i.lease)
+                .filter_map(caster_state::lease_token)
+                .collect();
+            if t.failed_in_row >= self.opts.max_attempts.max(1) {
+                Some(left_note("the re-measure", Some(&slice), &t))
+            } else if let Some(t) = takes
+                .iter()
+                .find(|t| view.leases.held.get(**t).is_some_and(|h| !h.is_empty()))
+            {
+                Some(format!("the re-measure waits for `{t}`, which is held"))
+            } else {
+                let mut action = own_action(REMEASURE_WHY);
+                action.id = Some(slice.clone());
+                plan.starts.retain(|s| s.kind != StepKind::Proof);
+                plan.starts.push(Start {
+                    kind: StepKind::Proof,
+                    launch: false,
+                    slice: Some(slice),
+                    attempt: t.all + 1,
+                    action,
+                    request: None,
+                });
+                None
+            }
+        };
+        if let Some(note) = note {
+            plan.reason = if plan.reason.is_empty() {
+                note
+            } else {
+                format!("{}; {note}", plan.reason)
+            };
+        }
+    }
+
+    /// Carries out the owner's accept of the environment's re-measure (specialists §6.5, [`crate::commit`]): the
+    /// newest re-measure receipt that counts, an `accept` act with no slice naming its integration head recorded after
+    /// it, and no `engine.committed` of kind `remeasure` for that act yet: what it captured is committed through the
+    /// engine's commit path. A commit refused because a merge is staged or the integration worktree holds a change
+    /// waits for the next tick; any other refusal spends that re-measure (a new one runs) and is named in the reason.
+    /// Never while the owner's hold is active. Returns whether a commit landed.
+    fn carry_remeasure(&mut self, ctx: &Ctx, view: &TickView) -> bool {
+        if view.hold.active {
+            return false;
+        }
+        let Ok(receipts) = caster_state::proof::Receipts::read(&self.ops) else {
+            return false;
+        };
+        let Some(r) = receipts.of(caster_state::proof::REMEASURE).last() else {
+            return false;
+        };
+        if self.remeasure_spent.contains(&r.step) {
+            return false;
+        }
+        let mut f = caster_io::ledger::Filter::default();
+        f.kinds = vec!["proof.ran".into(), "owner.act".into(), "engine.committed".into()];
+        let Ok(lines) = caster_io::ledger::Ledger::open(&self.ops).and_then(|l| l.read(&f)) else {
+            return false;
+        };
+        let Some(at) = lines
+            .iter()
+            .rposition(|l| matches!(&l.event, Event::ProofRan(x) if x.step == r.step && x == r))
+        else {
+            return false;
+        };
+        // Every accept of this re-measure's head recorded after its receipt; the newest is carried out, once any of
+        // them was.
+        let accepts: Vec<String> = lines[at..]
+            .iter()
+            .filter_map(|l| match &l.event {
+                Event::OwnerAct(a)
+                    if a.act == caster_contracts::ledger::ActKind::Accept
+                        && a.provenance.is_some()
+                        && a.id.as_deref().is_none_or(|i| i.trim().is_empty())
+                        && a.sha
+                            .as_deref()
+                            .is_some_and(|s| s.trim().eq_ignore_ascii_case(r.integration.trim())) =>
+                {
+                    Some(l.ts.to_rfc3339())
+                }
+                _ => None,
+            })
+            .collect();
+        let Some(act) = accepts.last().cloned() else {
+            return false;
+        };
+        let done = lines.iter().any(|l| {
+            matches!(&l.event, Event::EngineCommitted(c)
+                if c.commit_kind == caster_contracts::ledger::EngineCommitKind::Remeasure && accepts.contains(&c.act))
+        });
+        if done {
+            return false;
+        }
+        let step = r.step.clone();
+        let rec = files::read_steps(&self.ops).into_iter().find(|s| s.step == step);
+        let made = rec
+            .as_ref()
+            .and_then(|rec| rec.job.as_ref().map(|j| (rec, j)))
+            .ok_or_else(|| "its step or job is not on record".to_string())
+            .and_then(|(rec, j)| {
+                let (spec, results) = jobs::finished(Path::new(&j.dir), &j.digest)?;
+                crate::proof::remeasured(rec, &spec, &results)
+            })
+            .and_then(|m| crate::commit::remeasure_commit(ctx, &m, &act));
+        let (commit, lines) = match made {
+            Ok(made) => made,
+            Err(why) => {
+                self.remeasure_spent.insert(step);
+                self.remeasure_note = Some(format!(
+                    "the accepted re-measure was not committed: {why}; a new re-measure runs"
+                ));
+                return false;
+            }
+        };
+        match crate::commit::land(ctx, &commit) {
+            Ok(sha) => {
+                if let Some(mut rec) = rec {
+                    let mut said = vec![format!(
+                        "accepted and committed at {}",
+                        sha.get(..7).unwrap_or_default()
+                    )];
+                    said.extend(lines);
+                    said.push(rec.result.clone());
+                    rec.result = clip(&said.join("\n"));
+                    self.persist(&rec);
+                }
+                true
+            }
+            Err(e) if e.code == ErrorCode::DirtyTree => {
+                self.remeasure_note = Some(format!(
+                    "the accepted re-measure waits to commit: {}",
+                    crate::commit::refusal(&e)
+                ));
+                false
+            }
+            Err(e) => {
+                self.remeasure_spent.insert(step);
+                self.remeasure_note = Some(format!(
+                    "the accepted re-measure was not committed: {}; a new re-measure runs",
+                    crate::commit::refusal(&e)
+                ));
+                false
+            }
         }
     }
 

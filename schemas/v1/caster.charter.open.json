@@ -212,7 +212,7 @@
           "const": "hire"
         },
         {
-          "description": "`baseline accept <ID> <sha8>`: the owner accepts the candidate goldens of the items a slice's plan entry\nrebaselines (specialists §6.5). The slice rides in `id`, the refused lane head it binds to, in full, in `sha`.",
+          "description": "`baseline accept <ID> <sha8>`: the owner accepts the candidate goldens of the items a slice's plan entry\nrebaselines (specialists §6.5). The slice rides in `id`, the refused lane head it binds to, in full, in `sha`.\n`baseline accept --env <sha8>` accepts the environment's re-measure instead: no `id`, and in `sha` the\nintegration head the re-measure ran on, in full.",
           "type": "string",
           "const": "accept"
         },

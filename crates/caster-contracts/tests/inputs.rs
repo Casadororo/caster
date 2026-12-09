@@ -180,10 +180,17 @@ fn inputs_parse_the_documented_command_lines() {
     assert_eq!(ap.loosen, ["exam.capture.threshold=0.08", "exam.capture.tier=metric"]);
     assert_eq!(ap.paths, ["specialists/alpha/proof/**"]);
 
-    // Specialists §6.5: the slice and the refused commit, both required.
+    // Specialists §6.5: the slice and the refused commit, both required; or the re-measure's head alone.
     let ba: BaselineAcceptInput = parse(&["G1-S2", "0a1b2c3d"]).unwrap();
-    assert_eq!((ba.id.as_str(), ba.sha.as_str()), ("G1-S2", "0a1b2c3d"));
+    assert_eq!(
+        (ba.id.as_deref(), ba.sha.as_deref(), ba.env.as_deref()),
+        (Some("G1-S2"), Some("0a1b2c3d"), None)
+    );
     assert!(parse::<BaselineAcceptInput>(&["G1-S2"]).is_err());
+    let env: BaselineAcceptInput = parse(&["--env", "0a1b2c3d"]).unwrap();
+    assert_eq!((env.id, env.sha, env.env.as_deref()), (None, None, Some("0a1b2c3d")));
+    assert!(parse::<BaselineAcceptInput>(&["G1-S2", "0a1b2c3d", "--env", "0a1b2c3d"]).is_err());
+    assert!(parse::<BaselineAcceptInput>(&[]).is_err());
 
     // Specialists §5.1: one or more names, then the text; the text is the last argument.
     let rq: RequestInput = parse(&["head", "plan the next milestone"]).unwrap();

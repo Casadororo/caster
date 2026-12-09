@@ -321,6 +321,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         MutantSpec,
         Debt,
         DebtEntry,
+        GoldenEnv,
         Receipt,
         ReceiptItem,
         EvidenceManifest,
@@ -1616,6 +1617,7 @@ fn engine_committed_line_round_trips() {
         (ledger::EngineCommitKind::KnownBad, "known_bad"),
         (ledger::EngineCommitKind::Golden, "golden"),
         (ledger::EngineCommitKind::Debt, "debt"),
+        (ledger::EngineCommitKind::Remeasure, "remeasure"),
     ] {
         assert_eq!(serde_json::to_value(k).unwrap(), word);
     }

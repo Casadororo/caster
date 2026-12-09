@@ -161,6 +161,11 @@
           "description": "Nothing ran: the item cannot pass yet (no arguments, no threshold, or `{scene}` with no scenes).",
           "type": "string",
           "const": "not_armed"
+        },
+        {
+          "description": "Not judged (docs/design/specialists.md §6.5): a baseline item whose specialist's goldens carry another\nfingerprint than the step's (its `env.toml` at the integration head), so its value says nothing\nuntil the owner accepts the environment's re-measure. It does not pass and it does not block: the one\ndeliberate non-gating result, which the merge checks again (a baseline item, a record with another fingerprint)\nbefore it lets one through.",
+          "type": "string",
+          "const": "env_changed"
         }
       ]
     },
@@ -235,7 +240,7 @@
           "const": "failed"
         },
         {
-          "description": "No exam covers the touched paths (or only runs in report mode do): a display label, which proves nothing.",
+          "description": "No exam covers the touched paths (or only runs in report mode do), or every run that counts passed but the\n`env_changed` ones: a display label, which proves nothing.",
           "type": "string",
           "const": "claimed"
         }

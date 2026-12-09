@@ -702,6 +702,19 @@ pub fn load_spec(dir: &Path, digest: &str) -> Result<JobSpec, String> {
     Ok(spec)
 }
 
+/// A finished job's `job.json` (checked against `digest`) and the result of every item, in item order: what the
+/// engine reads back after the step ended (the environment's re-measure, accepted later). `Err` when the spec does
+/// not read or an item has no readable result.
+pub(crate) fn finished(dir: &Path, digest: &str) -> Result<(JobSpec, Vec<ItemResult>), String> {
+    let spec = load_spec(dir, digest)?;
+    let r = read_results(dir, &spec)?;
+    if !r.unreadable.is_empty() || r.by_item.iter().any(Option::is_none) {
+        return Err("the job's results are not all there".into());
+    }
+    let results = r.by_item.into_iter().flatten().collect();
+    Ok((spec, results))
+}
+
 /// The results of a job's directory, by item.
 #[derive(Debug, Default)]
 struct Results {

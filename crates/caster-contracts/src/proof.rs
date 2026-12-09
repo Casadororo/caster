@@ -2,8 +2,9 @@
 //! §3.3), the receipt of a proof step, the ledger line `proof.ran` (`caster.receipt/1`, §7.3 step 9), and the kill
 //! table of a candidate exam, the ledger line `ratchet.ran` (§7.6).
 //!
-//! The rubric (`rubric.toml`), the mutant specs (`mutants.toml`) and the debt over existing work (`debt.toml`, §6.2)
-//! of the same directory are read here too, with no schema: their changes are the ratchet's (§7.6).
+//! The rubric (`rubric.toml`), the mutant specs (`mutants.toml`), the debt over existing work (`debt.toml`, §6.2) and
+//! the environment of the goldens (`env.toml`, §6.5) of the same directory are read here too, with no schema: their
+//! changes are the ratchet's (§7.6).
 //!
 //! The exam is read, never written, by caster: a charter slice writes it and the owner's Allow merges it. Its parse
 //! is strict (`caster_formats::exam::parse`): every struct here refuses an unknown key (`deny_unknown_fields`), so a
@@ -305,6 +306,27 @@ pub struct DebtEntry {
     pub failing: Vec<String>,
 }
 
+/// The environment a specialist's goldens were captured in, `specialists/<id>/proof/env.toml` (docs/design/
+/// specialists.md §6.5): the fingerprint of the re-measure that captured them, which the engine committed on the
+/// owner's accept (`engine.committed`, `commit_kind = "remeasure"`). While a step's fingerprint differs from it, the
+/// specialist's baseline items end `env_changed`; a specialist without one has nothing to compare, and its baseline
+/// items are judged as every item is. Read strictly (`caster_formats::exam::parse_env`); no slice may create, change or
+/// delete it (the ratchet, §7.6). A file, not a contract with a schema.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct GoldenEnv {
+    /// The integration head the re-measure ran on, a full SHA.
+    pub measured: String,
+    /// The engine's proof step that ran it, by step ID.
+    pub step: String,
+    /// The golden directories it captured again, under the specialist's `proof/` (`golden/<item>`), sorted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub golden: Vec<String>,
+    /// The fingerprint the step recorded.
+    pub fingerprint: Fingerprint,
+}
+
 /// `proof.ran` (`caster.receipt/1`, docs/design/specialists.md §7.3 step 9): one proof step's receipt for one (lane
 /// head, integration head) pair. The items ran on the would-be merge commit (`subject`) with their definitions, the
 /// trusted paths and the thresholds read at the integration head; the engine compared each value with its threshold
@@ -396,6 +418,12 @@ pub enum ItemResult {
     Missing,
     /// Nothing ran: the item cannot pass yet (no arguments, no threshold, or `{scene}` with no scenes).
     NotArmed,
+    /// Not judged (docs/design/specialists.md §6.5): a baseline item whose specialist's goldens carry another
+    /// fingerprint than the step's (its `env.toml` at the integration head), so its value says nothing
+    /// until the owner accepts the environment's re-measure. It does not pass and it does not block: the one
+    /// deliberate non-gating result, which the merge checks again (a baseline item, a record with another fingerprint)
+    /// before it lets one through.
+    EnvChanged,
 }
 
 impl ItemResult {
@@ -407,6 +435,7 @@ impl ItemResult {
             Self::Crash => "crash",
             Self::Missing => "missing",
             Self::NotArmed => "not_armed",
+            Self::EnvChanged => "env_changed",
         }
     }
 }
@@ -421,7 +450,8 @@ pub enum ReceiptLabel {
     /// A run that counts did not pass. The default, so a receipt without a label never passes.
     #[default]
     Failed,
-    /// No exam covers the touched paths (or only runs in report mode do): a display label, which proves nothing.
+    /// No exam covers the touched paths (or only runs in report mode do), or every run that counts passed but the
+    /// `env_changed` ones: a display label, which proves nothing.
     Claimed,
 }
 

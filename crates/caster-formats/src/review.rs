@@ -322,11 +322,12 @@ pub fn add_proof_findings(r: &mut Review, receipts: &[Receipt]) -> Result<u32, F
         return Ok(0);
     };
     // A run in report mode (an item the plan entry rebaselines) is no failure of the lane: the owner judges its
-    // candidate golden, and the merge waits for that.
+    // candidate golden, and the merge waits for that. Nor is a baseline run its goldens' environment kept from being
+    // judged (`env_changed`, §6.5): it waits for the owner's accept of the re-measure, and blocks nothing.
     let mut found: Vec<Finding> = receipt
         .items
         .iter()
-        .filter(|i| !i.report && i.result != ItemResult::Pass)
+        .filter(|i| !i.report && !matches!(i.result, ItemResult::Pass | ItemResult::EnvChanged))
         .map(|i| proof_finding(receipt, Some(i)))
         .collect();
     if found.is_empty() && receipt.label != ReceiptLabel::Passed {
@@ -373,6 +374,7 @@ fn proof_finding(receipt: &Receipt, run: Option<&ReceiptItem>) -> Finding {
         ItemResult::Crash => "crashed",
         ItemResult::Missing => "gave no result",
         ItemResult::NotArmed => "is not armed",
+        ItemResult::EnvChanged => "was not judged (its goldens carry another environment)",
         _ => "did not pass",
     };
     f.summary = text(format!("proof item {}{args} {ended} at {sha7}", i.item));

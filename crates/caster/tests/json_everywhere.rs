@@ -122,6 +122,7 @@ fn run_line(entry: &OpEntry, w: &World) -> Vec<String> {
         "lane.clean" => vec!["--merged".into()],
         "workflow.render" => vec!["--ids".into(), "G1-S1".into()],
         "run" => vec!["--executor".into(), "kimi".into()],
+        "baseline.accept" => vec!["G1-S1".into(), "0123abcd".into()],
         _ => Vec::new(),
     };
     line.extend(extra);

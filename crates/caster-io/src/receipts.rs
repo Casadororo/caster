@@ -20,7 +20,7 @@ use crate::gitx::Git;
 use caster_contracts::CasterError;
 use caster_contracts::engine::{StepKind, StepRecord, StepState};
 use caster_contracts::ledger::{Event, LedgerLine};
-use caster_contracts::proof::{ItemResult, KillTable, Receipt, ReceiptLabel};
+use caster_contracts::proof::{Fingerprint, ItemResult, KillTable, Receipt, ReceiptLabel};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,6 +29,35 @@ use std::path::Path;
 /// receipt's JSON as the ledger holds it, so the engine's line and a reader's parse of it give the same digest.
 pub fn receipt_digest(r: &Receipt) -> String {
     crate::fsx::sha256_hex(&serde_json::to_vec(r).unwrap_or_default())
+}
+
+/// The SHA-256 of a fingerprint's JSON: two steps measured under the same fingerprint when their digests are equal,
+/// and a specialist's goldens carry another one than a step's when the digest of its `env.toml`'s differs
+/// (docs/design/specialists.md §6.5).
+pub fn fingerprint_digest(f: &Fingerprint) -> String {
+    crate::fsx::sha256_hex(&serde_json::to_vec(f).unwrap_or_default())
+}
+
+/// Whether fingerprint `f` was not measured whole (docs/design/specialists.md §6.5): no OS, or a command that gave no
+/// output of its own, which `caster_flow::proof::ProofTrees::fingerprint` records in its place as `not found on the
+/// proof PATH`, `cannot start: ...`, `timed out`, `exit <code>: ...` or `killed: ...`. Such a fingerprint excuses no
+/// run as `env_changed`, asks for no re-measure and is never recorded for goldens: a slow or missing tool is no new
+/// environment. An output that only looks like a failure counts as one, which errs toward judging.
+pub fn fingerprint_failed(f: &Fingerprint) -> bool {
+    f.os.trim().is_empty()
+        || f.commands.iter().any(|c| {
+            let o = c.output.trim();
+            o == "not found on the proof PATH"
+                || o == "timed out"
+                || o.starts_with("cannot start:")
+                || o.starts_with("killed:")
+                || o.strip_prefix("exit ")
+                    .and_then(|r| r.split_once(':'))
+                    .is_some_and(|(code, _)| {
+                        let code = code.strip_prefix('-').unwrap_or(code);
+                        !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit())
+                    })
+        })
 }
 
 /// The receipts that count ([`Receipts::index`]), by slice, in ledger order.
@@ -131,6 +160,30 @@ impl Receipts {
     /// Every receipt that counts, by slice, in ledger order within each.
     pub fn all(&self) -> impl Iterator<Item = &Receipt> {
         self.by_slice.values().flatten()
+    }
+
+    /// The receipt that counts recorded last, of any slice or step, whose fingerprint was measured whole
+    /// ([`fingerprint_failed`]; the latest of equal times in ledger order within its slice): the environment the
+    /// newest proof step measured in (docs/design/specialists.md §6.5).
+    pub fn newest(&self) -> Option<&Receipt> {
+        self.by_slice
+            .iter()
+            .flat_map(|(slice, rs)| {
+                let times = self.times.get(slice).map_or(&[][..], Vec::as_slice);
+                times.iter().zip(rs)
+            })
+            .filter(|(_, r)| !fingerprint_failed(&r.fingerprint))
+            .max_by_key(|(t, _)| **t)
+            .map(|(_, r)| r)
+    }
+
+    /// Whether a receipt of `slice` that counts was measured under the fingerprint whose digest is `digest`, measured
+    /// whole ([`fingerprint_failed`]): with `slice` the environment's re-measure, whether the engine measured that
+    /// environment on the integration head itself (docs/design/specialists.md §6.5).
+    pub fn measured_under(&self, slice: &str, digest: &str) -> bool {
+        self.of(slice)
+            .iter()
+            .any(|r| !fingerprint_failed(&r.fingerprint) && fingerprint_digest(&r.fingerprint) == digest)
     }
 
     /// Every receipt of `slice` that counts, on any lane head, newest first (the reverse of the ledger's order), each
@@ -291,7 +344,7 @@ pub fn blocked(id: &str, receipts: &[Receipt]) -> Option<Blocked> {
         .map(|r| {
             r.items
                 .iter()
-                .filter(|i| !i.report && i.result != ItemResult::Pass)
+                .filter(|i| !i.report && !matches!(i.result, ItemResult::Pass | ItemResult::EnvChanged))
                 .map(|i| {
                     let args: Vec<String> = i.args.iter().map(|(k, v)| format!("{k}={v}")).collect();
                     if args.is_empty() {
@@ -491,5 +544,52 @@ mod tests {
         let steps = [table_record(&pass), table_record(&newer)];
         let t = KillTables::index(&[table_line(&pass), table_line(&newer)], &steps);
         assert_eq!(t.for_pair("A1-S1", "L1", "I1"), Some(&newer));
+    }
+
+    #[test]
+    fn fingerprint_failed_reads_the_flow_failure_texts() {
+        use caster_contracts::proof::FingerprintLine;
+        let of = |os: &str, outputs: &[&str]| {
+            let mut f = Fingerprint::default();
+            f.os = os.into();
+            f.commands = outputs
+                .iter()
+                .map(|o| {
+                    let mut l = FingerprintLine::default();
+                    l.command = "tool --version".into();
+                    l.output = (*o).into();
+                    l
+                })
+                .collect();
+            f
+        };
+        assert!(!fingerprint_failed(&of("Windows 11", &[])));
+        assert!(!fingerprint_failed(&of(
+            "Windows 11",
+            &["tool 1.2", "exit code is 0", "exited: fine"]
+        )));
+        assert!(fingerprint_failed(&of("", &[])));
+        for failed in [
+            "not found on the proof PATH",
+            "timed out",
+            "cannot start: access denied",
+            "killed: half a line",
+            "killed:",
+            "exit 3: usage",
+            "exit 3:",
+            "exit -1073741819: crashed",
+        ] {
+            assert!(fingerprint_failed(&of("Windows 11", &["tool 1.2", failed])), "{failed}");
+        }
+        // The newest receipt that counts skips one measured under such a fingerprint, and so does `measured_under`.
+        let mut whole = receipt("s1", "L1", "I1");
+        whole.fingerprint = of("Windows 11", &["tool 1.2"]);
+        let mut broken = receipt("s2", "L1", "I1");
+        broken.fingerprint = of("Windows 11", &["timed out"]);
+        let r = Receipts::index(&[line(&whole), line(&broken)], &[record(&whole), record(&broken)]);
+        assert_eq!(r.newest().map(|x| x.step.as_str()), Some("s1"));
+        assert!(r.measured_under("A1-S1", &fingerprint_digest(&whole.fingerprint)));
+        assert!(!r.measured_under("A1-S1", &fingerprint_digest(&broken.fingerprint)));
+        assert!(!r.measured_under("A2-S1", &fingerprint_digest(&whole.fingerprint)));
     }
 }

@@ -277,6 +277,59 @@ pub(crate) fn baseline_accept(ctx: &Ctx, id: &str, sha: &str) -> Result<OwnerAct
     record_act(ctx, "baseline.accept", a)
 }
 
+/// `baseline accept --env <sha8>` (an owner act, specialists §6.5): the owner accepts the environment's re-measure the
+/// engine ran on the integration head the digits begin (8 to 64 hex digits): a done re-measure step
+/// ([`caster_core::proof::REMEASURE`]) measured it, and no other such step's head begins with them. The act records the
+/// head in full in `sha`, with no `id`; the engine then commits what that re-measure captured
+/// (`engine.committed`, `commit_kind = "remeasure"`), or nothing when a newer re-measure or commit has passed it.
+pub(crate) fn remeasure_accept(ctx: &Ctx, given: &str) -> Result<OwnerActOutput, CasterError> {
+    let p = ctx.project()?;
+    ctx.caps.require(Capability::OwnerAct)?;
+    let given = given.trim();
+    if given.len() < caster_core::owner::SHA_PREFIX_MIN
+        || given.len() > 64
+        || !given.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(usage(format!(
+            "caster baseline accept --env: `{}` is not a commit: give at least the first {} hex digits of the \
+             integration head the re-measure's card names",
+            given.chars().filter(|c| !c.is_control()).take(40).collect::<String>(),
+            caster_core::owner::SHA_PREFIX_MIN
+        )));
+    }
+    let mut heads: Vec<String> = caster_io::opsfs::read_steps(&p.ops_dir)
+        .into_iter()
+        .filter(|s| {
+            s.kind == caster_contracts::engine::StepKind::Proof
+                && s.state == StepState::Done
+                && s.slice.as_deref() == Some(caster_core::proof::REMEASURE)
+        })
+        .filter_map(|s| s.proof.map(|pr| pr.integration.trim().to_ascii_lowercase()))
+        .filter(|h| h.len() >= given.len() && h[..given.len()].eq_ignore_ascii_case(given))
+        .collect();
+    heads.sort();
+    heads.dedup();
+    let full = match heads.as_slice() {
+        [one] => one.clone(),
+        [] => {
+            return Err(usage(format!(
+                "caster baseline accept --env: no re-measure the engine ran has an integration head beginning {given}"
+            ))
+            .with_run("caster next"));
+        }
+        more => {
+            return Err(usage(format!(
+                "caster baseline accept --env: {given} begins more than one re-measured head ({}); give the one the \
+                 card names in full",
+                more.join(" and ")
+            )));
+        }
+    };
+    let mut a = act(ActKind::Accept, None);
+    a.sha = Some(full);
+    record_act(ctx, "baseline.accept", a)
+}
+
 /// `attest-private [--remote R]`: the remote's fetch URL, without credentials.
 pub(crate) fn attest_private(ctx: &Ctx, remote: Option<&str>) -> Result<OwnerActOutput, CasterError> {
     let p = ctx.project()?;

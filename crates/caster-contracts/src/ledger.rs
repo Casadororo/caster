@@ -547,8 +547,9 @@ pub struct RequestAnswered {
 }
 
 /// `engine.committed`: a commit the engine made on the integration branch from an owner act (docs/design/specialists.md
-/// §3.4): a specialist's `notes.md`, an escape's known-bad, an accepted golden, `debt.toml`. Golden provenance reads
-/// it (§7.6): an integration commit no `merged` and no `engine.committed` line names is the owner's own.
+/// §3.4): a specialist's `notes.md`, an escape's known-bad, an accepted golden, `debt.toml`, an accepted re-measure.
+/// Golden provenance reads it (§7.6): an integration commit no `merged` and no `engine.committed` line names is the
+/// owner's own.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -575,6 +576,10 @@ pub enum EngineCommitKind {
     Golden,
     /// A specialist's `proof/debt.toml`.
     Debt,
+    /// The environment's re-measure the owner accepted (`baseline accept --env`, specialists §6.5): goldens captured
+    /// again under `proof/golden/`, each re-measured specialist's `proof/env.toml`, and the noise-floor citations of its
+    /// `proof/exam.toml` (nothing else of the exam: thresholds never move).
+    Remeasure,
     /// A kind this version does not know, read so the line still names its commit: golden provenance must never
     /// take an engine commit for the owner's because a newer caster wrote it.
     #[serde(other)]
@@ -634,6 +639,8 @@ pub enum ActKind {
     Hire,
     /// `baseline accept <ID> <sha8>`: the owner accepts the candidate goldens of the items a slice's plan entry
     /// rebaselines (specialists §6.5). The slice rides in `id`, the refused lane head it binds to, in full, in `sha`.
+    /// `baseline accept --env <sha8>` accepts the environment's re-measure instead: no `id`, and in `sha` the
+    /// integration head the re-measure ran on, in full.
     Accept,
     /// `machine` ("libera a máquina"): the owner lets the proof jobs that wait for the machine run now, those the
     /// engine had queued when the act was recorded; a job queued later waits again (specialists §8).

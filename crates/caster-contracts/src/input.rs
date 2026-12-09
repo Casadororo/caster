@@ -941,17 +941,24 @@ pub struct AllowProtectedInput {
 }
 
 /// `baseline accept <ID> <SHA>` (an owner act): accept the candidate goldens of the items the slice's plan entry
-/// rebaselines, at the commit its `REBASELINE_PENDING` refusal names (docs/design/specialists.md §6.5).
+/// rebaselines, at the commit its `REBASELINE_PENDING` refusal names; or `baseline accept --env <SHA>`: accept the
+/// environment's re-measure the engine ran on that integration head, its goldens and noise floors captured again
+/// (docs/design/specialists.md §6.5).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct BaselineAcceptInput {
-    #[arg(value_name = "ID")]
-    pub id: String,
+    /// The slice; not with --env.
+    #[arg(value_name = "ID", required_unless_present = "env", conflicts_with = "env")]
+    pub id: Option<String>,
     /// The refused commit: at least the first 8 hex digits of the sha the slice's `REBASELINE_PENDING` refusal
     /// prints.
-    #[arg(value_name = "SHA")]
-    pub sha: String,
+    #[arg(value_name = "SHA", required_unless_present = "env", conflicts_with = "env")]
+    pub sha: Option<String>,
+    /// The environment's re-measure instead: at least the first 8 hex digits of the integration head it ran on, as
+    /// its card prints them.
+    #[arg(long, value_name = "SHA")]
+    pub env: Option<String>,
 }
 
 /// `attest-private` (an owner act): the origin at this remote URL is private.
