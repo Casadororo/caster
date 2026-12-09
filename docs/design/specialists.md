@@ -666,6 +666,26 @@ it to the older refusal binds nothing. `next` offers the merge once so the refus
 (`owner::rebaseline_refusal`), then an owner card whose command is the accept, then the merge again. The goldens
 themselves are written by SP19.d.
 
+As built (SP19.d): a rebaselined item's candidate golden is the evidence of its rebaseline run, the one the plan entry
+selects (the item's first scene; its other scenes' runs keep their goldens), read through the receipt that stands and
+the run's `manifest.json` (`caster_merge::proof::Golden`: the receipt's slice, step and subject, the run's item and
+arguments, `candidate`, within `[proof] evidence_cap_mb`, every file non-empty at a plain path, no 8.3 short name, no
+two alike case ignored). The proof job that keeps it also runs the kill table of the item's specialist, the candidate
+standing for `golden/<item>/` (`caster_engine::proof::candidate_files`, every file hashed again): each judge reading the
+item must pass it, each mutant made from it must fail, and kills nothing (the integration head does not hold it). The
+merge asks, in order, once every counted run passed: the candidate reads (else `PROOF_MISSING`), the table that same
+proof step recorded passes and no candidate file holds the content of a known-bad of the specialist at the integration
+head (else `RATCHET`, recorded at the lane head), then the accept (`REBASELINE_PENDING`). With the accept, `merge stage`
+writes each candidate after the picks and before `merge.regen`, under the merge lock: `golden/<item>/` becomes exactly
+the candidate's files (a file the old golden had and the candidate lacks goes, as a judge is given the directory whole),
+every file read again without following a link and hashed against its manifest before anything is written, then staged;
+a file git stages as other bytes (a filter) is refused `POLICY_DENIED`. `merge finish` counts a path under such a
+directory as the accept's, out of `CHARTER_SCOPE`, `FOREIGN_HANDOFF`, `EXAM_INVALID`, `PROTECTED_PATH_TOUCHED` and the
+ratchet, only while the worktree holds the candidate's bytes there, staged as they are (or no longer holds a file the
+candidate lacks); other bytes are the lane's. The proof judged last still wants the accept, so without it nothing
+merges. The table judged is the receipt's step's, not the pair's: a receipt that stands across integration-head moves
+keeps its table.
+
 A change of taste ("menos saturado") is a charter change of the standards (one Allow) plus a production slice with
 `rebaseline` items (one accept). A sweep listing merged work that fails the new reference comes later.
 

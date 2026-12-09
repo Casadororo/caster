@@ -32,6 +32,12 @@
 //!   whatever the diff touches) runs in report mode: its receipt line is marked `report` and counts toward no label
 //!   (nor `covered`), it gets no fail-to-pass run, and its evidence's manifest is marked `candidate`, a candidate
 //!   golden for the owner's accept. The merge counts such an item as missing until that accept exists.
+//! - **The table against the candidates** (§6.5, SP19.d). A job with a rebaseline run that runs also gets the kill
+//!   table of that item's specialist, and the item's candidate golden stands for its golden directory
+//!   `golden/<item>/` ([`KillCase::rebaselined`], [`candidate_files`]: the run's evidence read back through its
+//!   manifest, every file hashed again): every judge reading the item must pass the golden the owner's accept would
+//!   write, and every mutant a spec makes from it must fail (it kills nothing, as the integration head does not hold
+//!   it yet). The merge wants the table this step records to pass before it asks for the accept.
 //! - **Fail-to-pass** (§7.3 step 8). A run selected for a class (its paths touched, or the planner's class) whose
 //!   `fail_to_pass` lists the item also runs on the integration head itself, the same overlay, its judge sources down
 //!   `from` with it; those base runs come first in the job, before the slice's own code runs in the trees. The item
@@ -353,6 +359,14 @@ pub struct KillCase {
     pub kills: bool,
     #[serde(default)]
     pub weak: String,
+    /// The job item whose candidate golden (the evidence of a rebaselined item's run in report mode, §6.5, SP19.d)
+    /// stands for the case's golden directory `golden/<item>/` instead of the subject's files: the table judges the
+    /// golden the owner's accept would write ([`candidate_files`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebaselined: Option<u32>,
+    /// That run, by its place in [`ProofJob::runs`], while the job is planned.
+    #[serde(skip)]
+    pub rebaselined_run: Option<usize>,
 }
 
 /// A mutant to make before its row's judge runs: the operator, the golden's place under `{from}`, which the mutant
@@ -871,8 +885,17 @@ fn plan_job(
             job.items.insert(job.runs[i].item.clone(), d.clone());
         }
     }
+    // The rebaseline runs that run (§6.5, SP19.d): their candidate goldens get the kill table in the same job.
+    let rebaselined: BTreeMap<String, usize> = due
+        .selection
+        .runs
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| r.reasons.contains(&Reason::Rebaseline) && job.runs[*i].n.is_some())
+        .map(|(i, r)| (r.item.clone(), i))
+        .collect();
     // The kill table (§7.6): planned now, from the subject's exam data, its rows numbered after the selection's runs.
-    let mut kill = if due.kill {
+    let mut kill = if due.kill || !rebaselined.is_empty() {
         let mut f = caster_io::ledger::Filter::default();
         f.kinds = vec!["merged".into()];
         let merged = caster_io::ledger::Ledger::open(ops)?
@@ -890,6 +913,7 @@ fn plan_job(
             overlay: &overlay,
             allowed: job.allowed.is_some(),
             merged,
+            rebaselined,
         };
         let mut plan = plan_kill(&git, view, &kill_at)?;
         plan.instruments = job.instruments.clone();
@@ -1023,6 +1047,13 @@ fn plan_job(
     }
     if let Some(k) = kill.as_mut() {
         for (r, row) in k.rows.iter_mut().enumerate() {
+            // A candidate golden is the evidence of the job item its run is numbered now.
+            if let Some(i) = row.rebaselined_run {
+                row.rebaselined = job.runs.get(i).and_then(|pl| pl.n);
+                if row.rebaselined.is_none() && row.note.is_empty() {
+                    row.note = "the run of its candidate golden does not run in this step".into();
+                }
+            }
             if !row.note.is_empty() || row.item.is_empty() {
                 continue;
             }
@@ -2072,6 +2103,8 @@ struct Case {
     files: Vec<(String, String)>,
     /// Why it cannot be given to a judge: a link or a submodule in it, or a path no file system takes as written.
     bad: Option<String>,
+    /// The run (by its place in [`ProofJob::runs`]) whose candidate golden stands for it ([`KillCase::rebaselined`]).
+    rebaselined: Option<usize>,
 }
 
 impl Case {
@@ -2122,6 +2155,9 @@ struct KillAt<'a> {
     overlay: &'a str,
     allowed: bool,
     merged: Vec<String>,
+    /// Each item the plan entry rebaselines whose run in report mode runs in this job, with that run's place in
+    /// [`ProofJob::runs`]: its candidate golden stands for `golden/<item>/` (SP19.d).
+    rebaselined: BTreeMap<String, usize>,
 }
 
 /// The kill table of the slice whose lane head is `at.lane_head` (§7.6, module docs): for each specialist directory
@@ -2140,6 +2176,20 @@ fn plan_kill(git: &caster_io::gitx::Git, view: &ProofView, at: &KillAt<'_>) -> R
                 .find(|k| k.eq_ignore_ascii_case(&d))
                 .cloned()
                 .unwrap_or(d);
+            if !dirs.contains(&id) {
+                dirs.push(id);
+            }
+        }
+    }
+    // A rebaselined item's candidate golden is judged as the golden it would become (SP19.d): its specialist's table.
+    for item in at.rebaselined.keys() {
+        if let Some((d, _)) = item.split_once('.') {
+            let id = view
+                .exams
+                .keys()
+                .find(|k| k.as_str() == d)
+                .cloned()
+                .unwrap_or_else(|| d.to_string());
             if !dirs.contains(&id) {
                 dirs.push(id);
             }
@@ -2298,6 +2348,19 @@ fn plan_specialist(
                 .add(f, rel);
         }
     }
+    // A rebaselined item's candidate golden stands for its golden directory (§6.5, SP19.d): the judges reading the
+    // item must pass the golden the owner's accept would write, never the subject's old one.
+    let own = format!("{id}.");
+    for (item, run) in at.rebaselined.iter().filter(|(i, _)| i.starts_with(&own)) {
+        golden.insert(
+            item.clone(),
+            Case {
+                against: format!("golden/{item}"),
+                rebaselined: Some(*run),
+                ..Case::default()
+            },
+        );
+    }
     // A known-bad or a mutant spec names an item of the candidate exam or of the rubric (whose own are the reviewer's,
     // with no row): one that names neither, a typo or another spelling, is a row that does not hold, so nothing the
     // slice adds is left unjudged without a word.
@@ -2329,6 +2392,7 @@ fn plan_specialist(
             note: c.bad.clone().unwrap_or_default(),
             kills: expect == KillExpect::Fail && weak.is_none(),
             weak: weak.unwrap_or_default(),
+            rebaselined_run: c.rebaselined,
             ..KillCase::default()
         });
     };
@@ -2412,14 +2476,26 @@ fn plan_specialist(
             continue;
         }
         let (dir, replaces) = m.golden.rsplit_once('/').unwrap_or(("", m.golden.as_str()));
+        // A golden of a rebaselined item is its candidate (SP19.d): the mutant is made from the golden the owner's
+        // accept would write, and its judge must fail it all the same.
+        let candidate = m
+            .golden
+            .strip_prefix("golden/")
+            .and_then(|r| r.split_once('/'))
+            .and_then(|(d, _)| at.rebaselined.get(d).filter(|_| d.starts_with(&own)))
+            .copied();
         let mut c = Case::new(against.clone());
+        c.rebaselined = candidate;
         let within = format!("{proof}{dir}/");
-        for f in tree.iter().filter(|f| !dir.is_empty() && f.path.starts_with(&within)) {
+        for f in tree
+            .iter()
+            .filter(|f| candidate.is_none() && !dir.is_empty() && f.path.starts_with(&within))
+        {
             c.add(f, &f.path[within.len()..]);
         }
         let golden_path = format!("{proof}{}", m.golden);
         let mut note = c.bad.clone().unwrap_or_default();
-        if !c.files.iter().any(|(p, _)| *p == golden_path) {
+        if candidate.is_none() && !c.files.iter().any(|(p, _)| *p == golden_path) {
             note = format!("its golden {} is not a file at the subject", m.golden);
         }
         let operator = match operator_of(&operators, &m.op) {
@@ -2438,15 +2514,21 @@ fn plan_specialist(
         };
         // An engine-evidence golden: one the integration head holds, with its whole directory as it is (the judge is
         // given every file of the copy), whose provenance its merge or the owner gave.
-        let holds = c.bad.is_none()
+        let holds = candidate.is_none()
+            && c.bad.is_none()
             && c.files.iter().any(|(p, _)| *p == golden_path)
             && head_holds(&format!("{proof}{dir}"), &c.files);
-        let weak = (!holds).then(|| {
-            format!(
+        let weak = (!holds).then(|| match candidate {
+            Some(_) => format!(
+                "its golden {} is the candidate of a rebaselined item, which the integration head does not hold yet: \
+                 the mutant must fail, and kills nothing",
+                m.golden
+            ),
+            None => format!(
                 "its golden {} or a file beside it is not the integration head's: only a mutant of a golden whose \
                  directory the integration head holds as it is kills",
                 m.golden
-            )
+            ),
         });
         let mut params = BTreeMap::new();
         for (name, range) in &m.params {
@@ -2470,6 +2552,8 @@ fn plan_specialist(
             note,
             kills: weak.is_none(),
             weak: weak.unwrap_or_default(),
+            rebaselined: None,
+            rebaselined_run: candidate,
         });
     }
     Ok(())
@@ -2592,6 +2676,101 @@ fn fresh(dir: &Path) -> Result<(), CasterError> {
     std::fs::create_dir_all(dir).map_err(|e| io_err("create", dir, &e))
 }
 
+/// The largest evidence manifest a kill row reads.
+const MANIFEST_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The candidate golden job item `src` kept (§6.5, SP19.d): the item it ran, and each file of its evidence directory
+/// `@ops/evidence/<ID>/<subject>/<run>/` (its path there, its path under the directory, its bytes), read without
+/// following a link and hashed against the run's manifest, which must name this job's slice, step and subject, the
+/// run's item and arguments, be a candidate and list at least one file. `Ok(Err(why))` when it cannot be given to a
+/// judge: the row is `missing`, its table does not pass, and the merge, which reads the same candidate, writes nothing.
+#[allow(clippy::type_complexity)]
+fn candidate_files(
+    dir: &Path,
+    spec: &JobSpec,
+    job: &ProofJob,
+    src: u32,
+) -> Result<Result<(String, Vec<(String, String, Vec<u8>)>), String>, CasterError> {
+    let Some(run) = (src as usize)
+        .checked_sub(1)
+        .and_then(|i| spec.items.get(i))
+        .and_then(|i| i.run.as_ref())
+    else {
+        return Ok(Err(format!("job item {src} runs no item")));
+    };
+    let item = run.item.clone();
+    let read: Option<JobResult> = std::fs::read(caster_state::engine::job_result_path(dir, src))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let Some(p) = read.and_then(|r| r.proof) else {
+        return Ok(Err(format!(
+            "the run of {item} that keeps its candidate golden has no result"
+        )));
+    };
+    if p.end != RunEnd::Value || p.evidence.is_empty() || p.over_cap {
+        return Ok(Err(format!(
+            "the run of {item} gave no value and evidence: it kept no candidate golden"
+        )));
+    }
+    let ops = Path::new(&job.ops);
+    let name = p
+        .evidence
+        .strip_prefix(&format!("{EVIDENCE_DIR}/{}/{}/", job.slice, job.subject))
+        .filter(|n| plain_part(n));
+    let bundle = name.map(|n| ops.join(EVIDENCE_DIR).join(&job.slice).join(&job.subject).join(n));
+    let Some(bundle) = bundle.filter(|b| caster_io::fsx::link_below(ops, b).is_none() && caster_io::fsx::real_dir(b))
+    else {
+        return Ok(Err(format!(
+            "the candidate golden of {item} is no evidence directory of this step"
+        )));
+    };
+    let file = bundle.join(MANIFEST_FILE);
+    let m: Option<EvidenceManifest> = std::fs::symlink_metadata(&file)
+        .ok()
+        .filter(|m| m.is_file() && !caster_io::fsx::is_link(m) && m.len() <= MANIFEST_MAX_BYTES)
+        .and_then(|_| std::fs::read(&file).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let Some(m) = m.filter(|m| {
+        m.id == job.slice
+            && m.step == spec.step
+            && m.subject == job.subject
+            && m.item == item
+            && m.args == run.args
+            && m.candidate
+            && !m.over_cap
+            && !m.files.is_empty()
+    }) else {
+        return Ok(Err(format!(
+            "the manifest of the candidate golden of {item} is not the one this step wrote"
+        )));
+    };
+    let mut out = Vec::new();
+    for f in &m.files {
+        if !caster_formats::rubric::golden_ok(&f.path) {
+            return Ok(Err(format!(
+                "{} of the candidate golden of {item} is no path every file system takes as written",
+                f.path
+            )));
+        }
+        let path = f.path.split('/').fold(bundle.clone(), |at, part| at.join(part));
+        let regular = caster_io::fsx::link_below(&bundle, &path).is_none()
+            && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+        let bytes = if regular { std::fs::read(&path).ok() } else { None };
+        match bytes {
+            Some(b) if caster_io::fsx::sha256_hex(&b) == f.sha256.trim() => {
+                out.push((format!("{}/{}", p.evidence, f.path), f.path.clone(), b));
+            }
+            _ => {
+                return Ok(Err(format!(
+                    "{} of the candidate golden of {item} is not the file its manifest hashed",
+                    f.path
+                )));
+            }
+        }
+    }
+    Ok(Ok((item, out)))
+}
+
 /// A kill table row's run (job item `n`, the plan's row `row`; module docs): its `{from}` made fresh in
 /// `<worktrees>/.proof/tmp/<step>/.case-<n>/` from the subject's blobs, the proof tree prepared for its judge at the
 /// subject (the instruments and the operators restored from the integration head), the mutant made there for a mutant
@@ -2636,14 +2815,51 @@ fn run_kill_row(
     fresh(&from)?;
     let cap = u64::from(job.proof.evidence_cap_mb.max(1)) * 1024 * 1024;
     let mut total = 0u64;
-    for (path, rel) in &case.files {
-        if !caster_formats::rubric::golden_ok(rel) {
-            return missing(format!("{path} is no path every file system takes as written"));
+    // The case's files: the subject's blobs, or a rebaselined item's candidate golden (SP19.d), whose mutant starts
+    // from the file the spec names under the candidate's directory.
+    let mut files: Vec<(String, String, Vec<u8>)> = Vec::new();
+    match case.rebaselined {
+        Some(src) => {
+            let (source, kept) = match candidate_files(dir, spec, job, src)? {
+                Ok(kept) => kept,
+                Err(why) => return missing(why),
+            };
+            // A mutant row's case is the directory of the spec's golden, as for the subject's goldens.
+            let sub = case
+                .mutant
+                .as_ref()
+                .and_then(|m| m.golden.strip_prefix(&format!("golden/{source}/")))
+                .and_then(|r| r.rsplit_once('/'))
+                .map(|(d, _)| format!("{d}/"))
+                .unwrap_or_default();
+            for (path, rel, bytes) in kept {
+                if let Some(rel) = rel.strip_prefix(&sub) {
+                    files.push((path, rel.to_string(), bytes));
+                }
+            }
+            if let Some(m) = &case.mutant
+                && !files.iter().any(|(_, rel, _)| *rel == m.replaces)
+            {
+                return missing(format!(
+                    "its golden {} is not a file of the candidate golden of {source}",
+                    m.golden
+                ));
+            }
         }
-        let Some(bytes) = git.show_bytes(&job.subject, path)? else {
-            return missing(format!("{path} is not a file at the subject"));
-        };
-        if lfs_pointer(&bytes) {
+        None => {
+            for (path, rel) in &case.files {
+                if !caster_formats::rubric::golden_ok(rel) {
+                    return missing(format!("{path} is no path every file system takes as written"));
+                }
+                let Some(bytes) = git.show_bytes(&job.subject, path)? else {
+                    return missing(format!("{path} is not a file at the subject"));
+                };
+                files.push((path.clone(), rel.clone(), bytes));
+            }
+        }
+    }
+    for (path, rel, bytes) in &files {
+        if lfs_pointer(bytes) {
             return missing(format!(
                 "{path} is still a Git LFS pointer: the kill table judges no pointer"
             ));
@@ -2665,7 +2881,7 @@ fn run_kill_row(
             .write(true)
             .create_new(true)
             .open(&to)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes));
+            .and_then(|mut f| std::io::Write::write_all(&mut f, bytes));
         match made {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {

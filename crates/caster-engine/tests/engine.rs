@@ -4281,6 +4281,92 @@ fn far_mutant_does_not_count() {
     );
 }
 
+/// Specialists §6.5 (SP19.d): a slice whose plan entry rebaselines `alpha.shot` gets the kill table in the proof job
+/// that keeps its candidate golden, and the table judges the golden the owner's accept would write: alpha's judges run
+/// against the candidate (never the integration head's `good` shot), and the mutant its spec makes is made from the
+/// candidate and must still fail. Here the operator leaves a shot holding `new` as it is, so alpha.edge passes that
+/// mutant: its row does not hold and the table fails, which the merge refuses (`RATCHET`) before any accept.
+#[test]
+fn mutant_must_fail_against_new_golden() {
+    let scratch = tempfile::tempdir().unwrap();
+    let log = scratch.path().join("smudge.log");
+    let operator = format!(
+        "while [ $# -gt 1 ]; do case \"$1\" in --in) in=$2 ;; --out) out=$2 ;; esac; shift 2; done\n\
+         read -r line < \"$in\" || exit 3\n\
+         printf '%s\\n' \"$line\" >> {}\n\
+         case \"$line\" in *new*) printf '%s\\n' \"$line\" > \"$out\" ;; *) printf 'smudged\\n' > \"$out\" ;; esac\n",
+        sh_quoted(&log)
+    );
+    let mut head: Vec<(String, String)> = armed_shot();
+    // The producer now makes a new shot: the candidate golden differs from the integration head's `good`.
+    head[1].1 = "printf 'good new\\n' > \"$1/shot.txt\"\nprintf '{\"value\": 1}' > \"$1/result.json\"\n".into();
+    head.push(("tools/proof/mutate/smudge.sh".into(), operator));
+    head.push((
+        format!("{KILL_PROOF}/mutants.toml"),
+        "[[mutant]]\nitem = \"alpha.edge\"\nop = \"smudge\"\nparams = { level = [1, 3] }\n\
+         golden = \"golden/alpha.shot/shot.txt\"\n"
+            .into(),
+    ));
+    let head: Vec<(&str, String)> = head.iter().map(|(p, t)| (p.as_str(), t.clone())).collect();
+    let project = kill_project(&head, &[]);
+    project.op(
+        "slice.new",
+        json!({"id": S1, "title": "Add the greeting", "commit": true, "rebaseline": ["alpha.shot"]}),
+    );
+    project.brief_slice(S1, "Add the greeting", "src/greeting.txt");
+    project.push();
+    let bin = worker_bin(project.repo.scratch());
+    let build = kill_build(S1, "src/greeting.txt", &[]);
+    let rec = ftp_proved(&project, &bin, vec![build, ftp_review(S1)], S1);
+    // The rebaselined producer ran in report mode and kept its candidate.
+    let r = receipt_of(&project, &rec);
+    let shot = r
+        .items
+        .iter()
+        .find(|i| i.item == "alpha.shot")
+        .expect("the rebaselined run");
+    assert!(shot.report && !shot.evidence.is_empty(), "{r:#?}");
+    assert_eq!(
+        std::fs::read_to_string(project.ops().join(&shot.evidence).join("shot.txt")).unwrap(),
+        "good new\n"
+    );
+    // Its kill table, recorded by the same step, judged the candidate.
+    let tables = kill_tables(&project);
+    assert_eq!(tables.len(), 1, "{tables:#?}");
+    let t = &tables[0];
+    assert_eq!(t.step, rec.step);
+    assert_eq!(
+        t.rows.iter().map(kill_row).collect::<Vec<_>>(),
+        [
+            ("alpha.edge", "golden/alpha.shot", "pass", Some(0.5), true),
+            ("alpha.size", "golden/alpha.shot", "pass", Some(8.0), true),
+            ("alpha.edge", "mutants.toml#1", "fail", Some(0.5), false),
+        ],
+        "{t:#?}"
+    );
+    assert!(t.rows[2].note.starts_with("not killed: it passes"), "{t:#?}");
+    assert!(!t.passed());
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "good new\n",
+        "the operator was given the candidate, never the integration head's golden"
+    );
+    let job = proof_job(&rec);
+    let kill = job.kill.as_ref().expect("the table was planned");
+    let mutant = kill.rows.iter().find(|c| c.against == "mutants.toml#1").unwrap();
+    assert!(mutant.rebaselined.is_some() && !mutant.kills, "{mutant:#?}");
+    assert!(
+        mutant.weak.contains("the candidate of a rebaselined item"),
+        "{mutant:#?}"
+    );
+    assert!(
+        rec.result
+            .contains("alpha.edge against mutants.toml#1 (must fail): not killed: it passes"),
+        "{}",
+        rec.result
+    );
+}
+
 #[test]
 fn unkilled_item_pass_does_not_prove() {
     // The owner committed a known-bad of alpha.edge; the slice brings one of alpha.size (a line of 150 characters),

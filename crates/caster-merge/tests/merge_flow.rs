@@ -3996,6 +3996,34 @@ fn proof_receipt(
     r
 }
 
+/// What the proof step of `r` (a receipt of [`proof_receipt`]) keeps as the candidate golden of its run of `item`
+/// (SP19.a, SP19.d): `files` (flat names) under `evidence/<ID>/<subject>/<item>/` in the ops dir, with the manifest
+/// that marks them a candidate, named as the run's evidence.
+fn keep_candidate(w: &World, r: &mut caster_contracts::proof::Receipt, item: &str, files: &[(&str, &str)]) {
+    use caster_contracts::proof::{EvidenceFile, EvidenceManifest};
+    let rel = format!("evidence/{}/{}/{item}", r.id, r.subject);
+    let dir = w.ops.join(&rel);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut m = EvidenceManifest::default();
+    m.id = r.id.clone();
+    m.step = r.step.clone();
+    m.subject = r.subject.clone();
+    m.item = item.into();
+    m.candidate = true;
+    for (path, text) in files {
+        std::fs::write(dir.join(path), text).unwrap();
+        let mut f = EvidenceFile::default();
+        f.path = (*path).into();
+        f.sha256 = sha256_hex(text.as_bytes());
+        f.bytes = text.len() as u64;
+        m.bytes += f.bytes;
+        m.files.push(f);
+    }
+    std::fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    r.items.iter_mut().find(|i| i.item == item).unwrap().evidence = rel;
+}
+
 /// An owner's commit on the integration branch writing `path`; the new integration head.
 fn move_integration(w: &World, path: &str) -> String {
     w.repo.write(path, "moved\n");
@@ -4388,6 +4416,13 @@ fn rebaseline_waits_for_accept() {
         r.items[1].report = true;
         r
     };
+    // A receipt whose report run kept a candidate golden, and the passing kill table its step ran against it.
+    let kept = |step: &str, tone: ItemResult| {
+        let mut r = receipt(step, ItemResult::Pass, tone);
+        keep_candidate(&w, &mut r, "alpha.tone", &[("tone.txt", "a new tone\n")]);
+        let t = w.kill_table(ID, &lane, step, &[("alpha.tone", "mutants.toml#1", true)]);
+        w.proof_and_kill_step(r, t);
+    };
     // A counted run that fails is the proof's, before any accept is asked.
     w.proof_step(receipt("001", ItemResult::Fail, ItemResult::Pass));
     let e = w.stage(ID).unwrap_err();
@@ -4405,7 +4440,7 @@ fn rebaseline_waits_for_accept() {
     );
 
     // Its run failed in report mode and the counted run passed: only the owner's accept is missing.
-    w.proof_step(receipt("003", ItemResult::Pass, ItemResult::Fail));
+    kept("003", ItemResult::Fail);
     let before = refusals_of(&w, ID);
     let e = stage_plan_only(&w, ID).unwrap_err();
     assert_eq!(e.code, ErrorCode::RebaselinePending, "{}", e.message);
@@ -4468,7 +4503,7 @@ fn rebaseline_waits_for_accept() {
     // refusal answers the older refusal, made before those candidates existed: it lifts nothing.
     w.accept_at(ID, &lane, true);
     assert!(pending(&w).is_empty(), "{:?}", pending(&w));
-    w.proof_step(receipt("004", ItemResult::Pass, ItemResult::Pass));
+    kept("004", ItemResult::Pass);
     w.accept_at(ID, &lane, true);
     assert_eq!(pending(&w).len(), 1, "{:?}", pending(&w));
     assert_eq!(code(w.stage(ID)), ErrorCode::RebaselinePending);
@@ -4478,6 +4513,199 @@ fn rebaseline_waits_for_accept() {
         .expect("the accept of the refused commit, after the receipt that stands, stages");
     // Finish judges the pair again, and the accept still binds the staged lane head.
     w.finish(ID).expect("the finish passes with the accept");
+}
+
+/// Specialists §6.5 (SP19.d): once the owner's accept binds, `merge stage` writes the candidate golden of each
+/// rebaselined item into `specialists/<id>/proof/golden/<item>/`, the directory made exactly the candidate's files,
+/// each hashed against its manifest when written, and `merge finish` commits them as the accept's: this slice is no
+/// charter slice, so a change of alpha's files that is its own is `CHARTER_SCOPE`, and a golden path counts as the
+/// accept's only with the candidate's bytes. Before any accept is asked, the kill table the proof step ran against
+/// the candidates must pass and no candidate holds a known-bad's content (`RATCHET`), and a candidate that does not
+/// read has nothing to accept (`PROOF_MISSING`). A candidate git would stage as other bytes is refused, and
+/// `merge abort` takes the written goldens back.
+#[test]
+fn accepted_goldens_land_in_the_merge_commit() {
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    const PLAN: &str = "docs/process/plan.toml";
+    const GOLDEN: &str = "specialists/alpha/proof/golden/alpha.tone";
+    let entry = format!("[[slice]]\nid = \"{ID}\"\ntitle = \"Fixture slice {ID}\"\nrebaseline = [\"alpha.tone\"]\n");
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&charter_config())
+        .brief(ID);
+    repo.write(ALPHA_EXAM_PATH, PROOF_EXAM);
+    repo.write(PLAN, &entry);
+    repo.write(&format!("{GOLDEN}/tone.txt"), "the old tone\n");
+    repo.write(&format!("{GOLDEN}/stale.txt"), "a file the new golden lacks\n");
+    let known_bad = "specialists/alpha/proof/known-bad/alpha.tone/loud.txt";
+    repo.write(known_bad, "a known bad tone\n");
+    // Git stages a text file of the golden with LF line ends, whatever the worktree holds.
+    repo.write(".gitattributes", &format!("{GOLDEN}/*.txt text eol=lf\n"));
+    repo.git(&["add", "--", "specialists", ".gitattributes", PLAN]);
+    let repo = repo
+        .commit(
+            "Owner 2026-01-01: alpha's exam, its golden and the plan",
+            &[("Caster-Stage", "owner")],
+        )
+        .push()
+        .lane(ID, &[("docs/guide/a.md", "guide\n")]);
+    let w = World::new(repo);
+    reviewed(&w, ID);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let head = w.repo.head();
+    let new_tone = "the new tone\n";
+    // The proof step `step`: alpha.style passed, alpha.tone ran in report mode and kept a candidate whose tone.txt is
+    // `tone`, and the kill table the step ran against it holds when `holds`.
+    let kept = |step: &str, holds: bool, tone: &str| -> caster_contracts::proof::Receipt {
+        let mut r = proof_receipt(
+            ID,
+            &lane,
+            &head,
+            step,
+            &[("alpha.style", ItemResult::Pass), ("alpha.tone", ItemResult::Fail)],
+            ReceiptLabel::Passed,
+        );
+        r.items[1].report = true;
+        keep_candidate(
+            &w,
+            &mut r,
+            "alpha.tone",
+            &[("tone.txt", tone), ("result.json", "{\"value\": 0.9}")],
+        );
+        let t = w.kill_table(
+            ID,
+            &lane,
+            step,
+            &[
+                ("alpha.tone", "golden/alpha.tone", true),
+                ("alpha.tone", "mutants.toml#1", holds),
+            ],
+        );
+        w.proof_and_kill_step(r.clone(), t);
+        r
+    };
+
+    // A mutant made from the candidate is not killed: RATCHET, before any accept is asked.
+    kept("001", false, new_tone);
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!((e.code, e.code.exit_code()), (ErrorCode::Ratchet, 6), "{}", e.message);
+    for want in [
+        &format!(
+            "{ID}'s candidate goldens at lane head {} have no passing kill table",
+            &lane[..8]
+        ),
+        "alpha.tone against mutants.toml#1 (must fail)",
+    ] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+    assert_eq!(
+        refusals_of(&w, ID).last().map(|r| (r.1.clone(), r.3.clone())),
+        Some(("RATCHET".to_string(), lane.clone()))
+    );
+    let blockers = w.plan(&[ID]).unwrap().rows[0].blockers.clone();
+    assert!(
+        blockers
+            .iter()
+            .any(|b| b.contains("its candidate goldens have no passing kill table (RATCHET)")),
+        "{blockers:?}"
+    );
+    // A candidate holding the content of one of alpha's known-bads: RATCHET, whatever its table says.
+    kept("002", true, "a known bad tone\n");
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    assert!(
+        e.message.contains(&format!("the content of the known-bad {known_bad}")),
+        "{}",
+        e.message
+    );
+    // A candidate whose evidence is gone has nothing to accept.
+    let r = kept("003", true, new_tone);
+    let evidence = w.ops.join(&r.items[1].evidence);
+    std::fs::remove_file(evidence.join("tone.txt")).unwrap();
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(
+        e.message
+            .contains("the candidate golden of alpha.tone cannot be written"),
+        "{}",
+        e.message
+    );
+
+    // A candidate git would stage as other bytes (CRLF in a text file) would carry a golden nobody judged: refused, and
+    // `merge abort` takes back what the stage wrote.
+    kept("004", true, "the new tone\r\n");
+    assert_eq!(code(w.stage(ID)), ErrorCode::RebaselinePending);
+    w.accept_at(ID, &lane, true);
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::PolicyDenied, "{}", e.message);
+    assert!(e.message.contains("git stages other bytes"), "{}", e.message);
+    assert_eq!(
+        e.remediation.and_then(|r| r.command),
+        Some(format!("caster merge abort {ID}"))
+    );
+    w.abort(ID).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(w.root().join(GOLDEN).join("tone.txt")).unwrap(),
+        "the old tone\n"
+    );
+    assert!(w.root().join(GOLDEN).join("stale.txt").exists());
+
+    // The table holds: the accept is asked again for the new receipt, then given.
+    let r = kept("005", true, new_tone);
+    let evidence = w.ops.join(&r.items[1].evidence);
+    assert_eq!(code(w.stage(ID)), ErrorCode::RebaselinePending);
+    w.accept_at(ID, &lane, true);
+    // A candidate file changed since its manifest (the same size) is written by no stage, and nothing of it is.
+    std::fs::write(evidence.join("tone.txt"), "the new TONE\n").unwrap();
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(
+        e.message.contains("is not the file its manifest hashed"),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.root().join(GOLDEN).join("tone.txt")).unwrap(),
+        "the old tone\n"
+    );
+    w.abort(ID).unwrap();
+    std::fs::write(evidence.join("tone.txt"), new_tone).unwrap();
+
+    // The stage writes the candidate as the golden directory: its files, and none of the old directory's others.
+    w.stage(ID).expect("the accepted candidate stages");
+    let golden = w.root().join(GOLDEN);
+    assert_eq!(std::fs::read_to_string(golden.join("tone.txt")).unwrap(), new_tone);
+    assert_eq!(
+        std::fs::read_to_string(golden.join("result.json")).unwrap(),
+        "{\"value\": 0.9}"
+    );
+    assert!(!golden.join("stale.txt").exists());
+    let staged = w.repo.git(&["diff", "--cached", "--name-status", "--", GOLDEN]);
+    for want in [
+        format!("A\t{GOLDEN}/result.json"),
+        format!("D\t{GOLDEN}/stale.txt"),
+        format!("M\t{GOLDEN}/tone.txt"),
+    ] {
+        assert!(staged.contains(&want), "{want}: {staged}");
+    }
+    // Other bytes there after the stage (a resolution, `merge.regen`) are the lane's, which may not change alpha's files.
+    std::fs::write(golden.join("tone.txt"), "the lane's tone\n").unwrap();
+    let e = w.finish(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::CharterScope, "{}", e.message);
+    assert!(e.message.contains(&format!("{GOLDEN}/tone.txt")), "{}", e.message);
+    assert!(!e.message.contains("stale.txt"), "{}", e.message);
+    std::fs::write(golden.join("tone.txt"), new_tone).unwrap();
+    w.finish(ID)
+        .expect("the accepted goldens are the accept's, not the lane's");
+    assert_eq!(
+        w.repo.git(&["show", &format!("HEAD:{GOLDEN}/tone.txt")]).trim_end(),
+        new_tone.trim_end()
+    );
+    assert_eq!(
+        w.repo.git(&["ls-tree", "--name-only", "HEAD", &format!("{GOLDEN}/")]),
+        format!("{GOLDEN}/result.json\n{GOLDEN}/tone.txt")
+    );
+    assert!(w.dirty().is_empty(), "{}", w.dirty());
 }
 
 /// Specialists §5.4: a slice whose proof failed at two lane heads since it last passed is blocked, and the merge

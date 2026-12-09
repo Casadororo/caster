@@ -39,7 +39,9 @@
 //! whose change since touches nothing they depend on (`PROOF_MISSING`, `PROOF_STALE`), and the items its plan entry
 //! rebaselines the owner's accept of that lane head and receipt (`REBASELINE_PENDING`, specialists §6.5, recorded at
 //! the lane head, the commit `caster baseline accept` binds to). Stage, plan and finish judge the same pair; no Allow
-//! lifts any of them.
+//! lifts any of them. With the accept, the stage writes the accepted candidate goldens into the merge, after the picks
+//! and before `merge.regen` ([`write_goldens`], SP19.d), and finish counts the paths holding their bytes as the
+//! accept's, not the lane's, in every check above.
 //!
 //! The engine's own commits (docs/design/specialists.md §3.4, §7.5: a first exam's `debt.toml` for now) share this
 //! commit path and this lock ([`engine_commit`]): the lock names the engine's commit instead of a slice
@@ -47,7 +49,10 @@
 //! runs on its staged tree as on a merge, and the commit goes through the same hooks, recorded `engine.committed`.
 
 use crate::lane::{Lanes, charter_refused, protected_touched};
-use crate::proof::{BadExam, Carried, Proven, guarding_exams, invalid_exams, judge, proof_refusal};
+use crate::proof::{
+    BadExam, Carried, Golden, Proven, accepted_paths, candidate_goldens, guarding_exams, invalid_exams, judge,
+    proof_refusal,
+};
 use crate::ratchet::{self, Ratchet};
 use crate::repo::{Repo, child_env, usage, verify_command};
 use crate::review::{decision_counts, fix_list, load_for, score};
@@ -388,6 +393,11 @@ fn exam_paths(bad: &[BadExam]) -> Vec<String> {
 /// refusal naming a specialist's directory or an instrument path, are recorded at `source` (unless `record` is false,
 /// under `--plan`): the latter so the owner can bind an Allow to it even when the stage had nothing to refuse. The
 /// other protected refusals stay unrecorded, as in 0.2.
+///
+/// The goldens the owner's accept takes (SP19.d), which the stage wrote, are the accept's, not the lane's: a path
+/// under one of their directories whose bytes are the candidate's, or that the candidate lacks and the worktree no
+/// longer holds ([`accepted_paths`], [`candidate_goldens`]), is out of every check above; the proof judged last still
+/// wants the accept bound to `source`, so without it nothing merges. Any other bytes there stay the lane's.
 fn refuse_pending_protected(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -402,6 +412,8 @@ fn refuse_pending_protected(
         .map(|p| p.trim().trim_start_matches("./").replace('\\', "/"))
         .collect();
     let named = repo.pending_paths()?;
+    let accepted = accepted_paths(repo, &candidate_goldens(repo, cfg, id, head, source)?, &named)?;
+    let named: Vec<String> = named.into_iter().filter(|p| !accepted.contains(p)).collect();
     let pending: Vec<String> = named
         .iter()
         .map(|p| p.replace('\\', "/"))
@@ -722,6 +734,10 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                         sha8(&src.head),
                         one_line(&crate::proof::reasons(&items), 400)
                     )),
+                    Proven::Table(why) => row.blockers.push(format!(
+                        "its candidate goldens have no passing kill table (RATCHET): {}",
+                        one_line(&crate::proof::reasons(&why), 400)
+                    )),
                     Proven::Passed => {}
                 }
                 if let MergeTreeOutcome::Conflicts { paths, .. } = repo.git.merge_tree("", &head, &src.head)? {
@@ -1022,6 +1038,13 @@ fn continue_stage(
             }
         }
     }
+    // The goldens the owner's accept takes (SP19.d), after the picks and before `merge.regen`, which sees them; judged
+    // again here, so a stage resumed after a conflict writes what the proof says now.
+    let goldens = crate::proof::accepted_goldens(repo, trusted, &lock.id, &lock.base, &lock.source)?;
+    if !goldens.is_empty() {
+        let cap = u64::from(trusted.proof.evidence_cap_mb.max(1)) * 1024 * 1024;
+        write_goldens(repo, &lock.id, &goldens, cap)?;
+    }
     let regen = trusted.merge.regen.trim();
     if regen.is_empty() {
         lock.regen_clean = Some(true);
@@ -1082,6 +1105,121 @@ fn squash_no_commit(repo: &Repo, sha: &str) -> Result<(), CasterError> {
         ErrorCode::MergeConflict,
         format!("merge --squash conflicts in {}", one_line(&paths.join(", "), 200)),
     ))
+}
+
+/// The files a golden directory gets, each path and its bytes.
+type Written = Vec<(PathBuf, Vec<u8>)>;
+
+/// Writes the goldens the owner's accept takes for slice `id` (SP19.d, specialists §6.5) into the integration
+/// worktree, under the merge lock, as `merge.regen`'s output is written: each golden directory made exactly the
+/// candidate's files (the old directory removed, so a file the candidate lacks goes), each file read again from its
+/// run's evidence directory without following a link and hashed against its manifest now, all of them before anything
+/// is written, at most `cap` bytes per golden. A link or reparse point on the way in the worktree is refused. The
+/// directories are staged (`git add --all`), so `merge abort` undoes them.
+fn write_goldens(repo: &Repo, id: &str, goldens: &[Golden], cap: u64) -> Result<(), CasterError> {
+    let refused = |why: String| {
+        CasterError::new(
+            ErrorCode::ProofMissing,
+            format!(
+                "the merge of {id} cannot write the goldens the owner accepted: {why}; nothing was written. Abort \
+                 the merge; a proof job that runs again (a new lane commit) keeps new candidates"
+            ),
+        )
+        .with_run(&format!("caster merge abort {id}"))
+    };
+    // Each golden directory, and each file to write there with its bytes.
+    let mut read: Vec<(PathBuf, Written)> = Vec::new();
+    let mut names: Vec<(String, String)> = Vec::new();
+    for g in goldens {
+        let dir = g.dir.split('/').fold(repo.dir.clone(), |at, part| at.join(part));
+        let mut total = 0u64;
+        let mut files = Vec::new();
+        for f in &g.files {
+            let from =
+                crate::proof::walk(&g.bundle, &f.path, true).map_err(|why| refused(format!("{}: {why}", g.item)))?;
+            let bytes = std::fs::read(&from).map_err(|e| refused(format!("{}: {}", from.display(), e.kind())))?;
+            total += bytes.len() as u64;
+            if bytes.len() as u64 != f.bytes || caster_io::fsx::sha256_hex(&bytes) != f.sha256.trim() || total > cap {
+                return Err(refused(format!(
+                    "{}'s {:?} is not the file its manifest hashed",
+                    g.item, f.path
+                )));
+            }
+            let to = f.path.split('/').fold(dir.clone(), |at, part| at.join(part));
+            names.push((format!("{}/{}", g.dir, f.path), repo.blob_name(&bytes)?));
+            files.push((to, bytes));
+        }
+        read.push((dir, files));
+    }
+    let denied = |at: &Path| {
+        CasterError::new(
+            ErrorCode::PolicyDenied,
+            format!(
+                "the merge of {id} writes no golden through {}: a link or a reparse point",
+                at.display()
+            ),
+        )
+    };
+    let written = (|| {
+        for (dir, files) in &read {
+            if let Some(link) = caster_io::fsx::link_below(&repo.dir, dir) {
+                return Err(denied(&link));
+            }
+            match std::fs::symlink_metadata(dir) {
+                Ok(m) if m.is_dir() => std::fs::remove_dir_all(dir),
+                Ok(_) => std::fs::remove_file(dir),
+                Err(_) => Ok(()),
+            }
+            .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot remove {}: {}", dir.display(), e.kind())))?;
+            for (to, bytes) in files {
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        CasterError::new(
+                            ErrorCode::Io,
+                            format!("cannot create {}: {}", parent.display(), e.kind()),
+                        )
+                    })?;
+                }
+                if let Some(link) = caster_io::fsx::link_below(&repo.dir, to) {
+                    return Err(denied(&link));
+                }
+                atomic_write(to, bytes)?;
+            }
+        }
+        Ok(())
+    })();
+    // Staged whatever happened, so `merge abort` (a hard reset) takes back a write that stopped half-way too.
+    let abort = |e: CasterError| e.with_run(&format!("caster merge abort {id}"));
+    for g in goldens {
+        let added = repo.git_text(&["--literal-pathspecs", "add", "--all", "--", &g.dir]);
+        if written.is_ok() {
+            added.map_err(abort)?;
+        }
+    }
+    written.map_err(abort)?;
+    // The merge commit carries what git stages: a filter (`.gitattributes`, `core.autocrlf`, Git LFS) that changes
+    // the bytes as git stages them would carry a golden nobody judged.
+    for (path, blob) in &names {
+        let staged = repo.git_text(&["--literal-pathspecs", "ls-files", "-s", "-z", "--", path])?;
+        let same = staged.split('\0').filter_map(|e| e.split_once('\t')).any(|(meta, p)| {
+            p == path
+                && meta
+                    .split_whitespace()
+                    .nth(1)
+                    .is_some_and(|o| o.eq_ignore_ascii_case(blob))
+        });
+        if !same {
+            return Err(abort(CasterError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "the merge of {id} cannot carry the golden {path} as the owner accepted it: git stages other bytes \
+                     (a filter of `.gitattributes`, `core.autocrlf` or Git LFS changes them), so the merge commit would \
+                     hold a golden the proof never judged"
+                ),
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Runs `merge.regen` once through `sh -c` in the integration worktree.

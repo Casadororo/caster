@@ -59,7 +59,8 @@
 //!   removed, and a failing path from an entry that lists paths; an entry added, a value changed, a path added, an
 //!   entry turned between per path and per item, the measured head or step changed, or the file created is refused
 //!   (the engine alone writes debt, through its own commit);
-//! - `golden/**`: every file stays, with the same content (only the owner's accept replaces one, SP19); a new golden
+//! - `golden/**`: every file stays, with the same content (only the owner's accept replaces one: the merge writes it
+//!   and counts it as the accept's, never this check's, `crate::proof::accepted_paths`, SP19.d); a new golden
 //!   is never empty nor the content of one of the specialist's known-bads at the integration head, and needs its
 //!   provenance from ledger records, never commit metadata: its content equals a file of the evidence of a passed
 //!   `proof.ran` receipt that counts, of an item of the specialist's (its manifest under the ops dir naming the same
@@ -675,7 +676,7 @@ const MANIFEST_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Whether `part` (one path part) is spelled as a Windows 8.3 short name (`KNOWN-~1`, `G2LOOK~1.PNG`): up to six
 /// characters, a `~` and digits, up to eight in all, then an extension of up to three. Such a name may read as
 /// another file than its spelling says; a `~` elsewhere (`hero~v2.png`) is a plain name.
-fn short_name(part: &str) -> bool {
+pub(crate) fn short_name(part: &str) -> bool {
     let (base, ext) = part.split_once('.').unwrap_or((part, ""));
     let Some((head, tail)) = base.rsplit_once('~') else {
         return false;
@@ -1390,6 +1391,24 @@ fn bringing(repo: &Repo, head: &str, oid: &str) -> Result<Vec<String>, CasterErr
     Ok(found)
 }
 
+/// The first of `files` (an accepted candidate golden's, by the SHA-256 of their bytes, SP19.d) holding the content of
+/// one of `specialist`'s known-bads at the integration head `head`, as a Git LFS pointer's content too: the known-bad's
+/// path and the file's.
+pub(crate) fn known_bad_among(
+    repo: &Repo,
+    head: &str,
+    specialist: &str,
+    files: &[caster_contracts::proof::EvidenceFile],
+) -> Result<Option<(String, String)>, CasterError> {
+    let mut seen = Provenance::default();
+    let bads = seen.known_bads(repo, head, specialist)?;
+    Ok(files.iter().find_map(|f| {
+        bads.iter()
+            .find(|(_, _, h)| h.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(f.sha256.trim())))
+            .map(|(bad, _, _)| (bad.clone(), f.path.clone()))
+    }))
+}
+
 /// Why a new golden of `specialist` holding `bytes` (with the object name `oid` the merge carries it under;
 /// `filtered` when that object holds other bytes, [`Blob::File`]) cannot be one (§7.6, lock 6 of §7.7), or `None`
 /// when it can. It cannot when it is empty, or holds the content of one of the specialist's known-bads at the
@@ -1397,7 +1416,8 @@ fn bringing(repo: &Repo, head: &str, oid: &str) -> Result<Vec<String>, CasterErr
 /// receipt the engine recorded for an item of the specialist's, or an integration commit no `merged` and no
 /// `engine.committed` line names (the owner's own) brought the same blob to a path that is no known-bad, as it is or
 /// as the Git LFS pointer of its content. Ledger records only: an author, a committer or a trailer is never read. The
-/// owner's accept (`caster baseline accept`) writes its goldens in the merge commit, later.
+/// goldens the owner's accept (`caster baseline accept`) takes are the merge's own writes, judged by their bytes
+/// against the candidate's manifest before this check (SP19.d), so they never reach it.
 fn golden_problem(
     repo: &Repo,
     head: &str,

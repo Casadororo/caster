@@ -48,19 +48,29 @@
 //! the accept after the refusal, so a new lane commit or a proof job that runs again needs a new refusal and accept.
 //! Without it the merge refuses `REBASELINE_PENDING`, recorded at the lane head, the commit the owner's
 //! `caster baseline accept <ID> <sha8>` binds to. Only the plan entry says which items wait, never the receipt's mark.
+//!
+//! **The accepted goldens** (§6.5, SP19.d). The candidate golden of a rebaselined item is the evidence its rebaseline
+//! run kept (the run the plan entry selects, with the item's first scene), read through the receipt that stands and
+//! its run's `manifest.json` ([`Golden`]); one that cannot be read is `PROOF_MISSING`, before any accept is asked.
+//! The proof job that kept them ran the kill table against them in the same step (`caster-engine`'s proof: every
+//! judge reading the item must pass the candidate, every mutant made from it must fail); the table that step recorded
+//! must pass, else `RATCHET`, also before the accept. With the accept, `merge stage` writes them into
+//! `specialists/<id>/proof/golden/<item>/` ([`Judged::goldens`]), and `merge finish` counts the paths whose bytes
+//! are the candidate's as the accept's, never the lane's ([`accepted_paths`]).
 
 use crate::repo::Repo;
 use caster_contracts::config::ProjectConfig;
 use caster_contracts::ledger::LedgerLine;
-use caster_contracts::proof::{Exam, Receipt};
+use caster_contracts::proof::{EvidenceFile, EvidenceManifest, Exam, ItemResult, Receipt};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{CharterScope, is_specialist_id};
-use caster_core::proof::{ProofLine, Selection, rebaseline_unrun, select, shortfall, stale};
+use caster_core::proof::{ProofLine, Reason, Selection, rebaseline_unrun, select, shortfall, stale};
 use caster_formats::exam::{EXAM_MAX_BYTES, exam_path as exam_file};
 use caster_io::gitx::Git;
 use caster_io::receipts::{Receipts, Standing, blocked};
 use caster_io::text::one_line;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// The exam's file name in a specialist's `proof/`.
 pub(crate) const EXAM_FILE: &str = "exam.toml";
@@ -460,17 +470,47 @@ pub(crate) enum Proven {
     /// Every run that counts passed and every item the plan entry rebaselines ran, but the owner's accept of their
     /// candidate goldens for this lane head and receipt is not there (`REBASELINE_PENDING`): those items.
     Pending(Vec<String>),
+    /// The candidate goldens read, but the kill table the proof step that kept them ran against them does not pass,
+    /// or that step recorded none (`RATCHET`, SP19.d), each reason in words.
+    Table(Vec<String>),
 }
 
 /// The proof of a slice judged at the integration head: what the receipts say, the exams whose items it selects
-/// (what a `merge.refused` line records), and the older integration head a receipt that no longer stands was measured
-/// on.
+/// (what a `merge.refused` line records), the older integration head a receipt that no longer stands was measured
+/// on, and the candidate goldens of the items its plan entry rebaselines, when every one of them reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Judged {
     pub proven: Proven,
     pub exams: Vec<String>,
     pub measured_on: String,
+    /// The goldens the owner's accept takes ([`Golden`]): read whatever the accept says, so `merge finish` can tell
+    /// them from the lane's paths; `merge stage` writes them only when [`Judged::proven`] is `Passed`.
+    pub goldens: Vec<Golden>,
 }
+
+/// A golden directory the owner's accept writes into the merge commit (specialists §6.5, SP19.d): the candidate
+/// golden the proof job kept for an item the plan entry rebaselines, as its run's `manifest.json` lists it. The
+/// directory becomes exactly these files: a judge is given a golden directory whole (`{from}`), so a file the old
+/// golden had and the candidate lacks is removed with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Golden {
+    /// The rebaselined item, `<specialist>.<name>`.
+    pub item: String,
+    /// Its specialist, the directory of its exam.
+    pub specialist: String,
+    /// Its golden directory, `specialists/<specialist>/proof/golden/<item>`.
+    pub dir: String,
+    /// The run's evidence directory, under the ops dir.
+    pub bundle: PathBuf,
+    /// Each file the manifest lists: its `/`-separated path under both directories, its SHA-256 and its size.
+    pub files: Vec<EvidenceFile>,
+}
+
+/// The largest evidence manifest the merge reads.
+const MANIFEST_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// A rebaselined item's run the plan entry selects: its specialist (the exam's directory), item and arguments.
+type RebaselineRun = (String, String, BTreeMap<String, String>);
 
 /// The plan entry of slice `id` the proof reads: its class and its `rebaseline` items.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -575,6 +615,11 @@ fn brief_lines(repo: &Repo, cfg: &ProjectConfig, id: &str, head: &str) -> Result
 /// no candidate to accept), then the owner's accept for the lane head and that receipt
 /// (`caster_core::owner::accepted_rebaseline`), else [`Proven::Pending`]. A receipt that no longer stands is run
 /// again first. Only the plan entry says which items are in report mode, never the receipt's own mark.
+///
+/// Before the accept is asked (SP19.d): each rebaselined item's candidate golden must read ([`candidates`], else
+/// `PROOF_MISSING`: nothing to accept), and the kill table the receipt's own proof step ran against the candidates
+/// must pass ([`candidate_table`]) with no candidate file holding the content of one of its specialist's known-bads
+/// at `head` (else [`Proven::Table`]). The candidates are [`Judged::goldens`].
 pub(crate) fn judge(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -585,7 +630,7 @@ pub(crate) fn judge(
     lane: &str,
 ) -> Result<Judged, CasterError> {
     let entry = entry_of(repo, head, id)?;
-    let (mut out, receipt) = judged(repo, cfg, receipts, id, head, lane, &entry)?;
+    let (mut out, receipt, runs) = judged(repo, cfg, receipts, id, head, lane, &entry)?;
     if entry.rebaseline.is_empty() {
         return Ok(out);
     }
@@ -612,17 +657,300 @@ pub(crate) fn judge(
         // Without a receipt the proof job has not run yet: what it lacks says so.
         (Proven::Missing(why), Some(_)) => why.extend(unrun),
         (Proven::Passed, _) if !unrun.is_empty() => out.proven = Proven::Missing(unrun),
-        (Proven::Passed, Some(r)) if !caster_core::owner::accepted_rebaseline(events, id, lane, &r) => {
-            out.proven = Proven::Pending(entry.rebaseline.clone());
+        (Proven::Passed, Some(r)) => {
+            let (goldens, problems) = candidates(repo, cfg, id, &r, &runs);
+            if !problems.is_empty() {
+                out.proven = Proven::Missing(problems);
+                return Ok(out);
+            }
+            let mut weak = candidate_table(repo, id, lane, &r)?;
+            for g in &goldens {
+                if let Some((bad, file)) = crate::ratchet::known_bad_among(repo, head, &g.specialist, &g.files)? {
+                    weak.push(format!(
+                        "the candidate golden of {} holds in {:?} the content of the known-bad {bad}: what is known \
+                         bad is never golden",
+                        g.item,
+                        shown(&file)
+                    ));
+                }
+            }
+            out.goldens = goldens;
+            if !weak.is_empty() {
+                out.proven = Proven::Table(weak);
+            } else if !caster_core::owner::accepted_rebaseline(events, id, lane, &r) {
+                out.proven = Proven::Pending(entry.rebaseline.clone());
+            }
         }
-        // Accepted; or a receipt that no longer stands is run again first: its candidates are not the ones to accept.
+        // A receipt that no longer stands is run again first: its candidates are not the ones to accept.
         _ => {}
     }
     Ok(out)
 }
 
+/// The candidate goldens of `runs` (the plan entry's rebaseline runs) in `r`, the receipt of slice `id` that stands,
+/// under `cfg` (the integration head's config: its `[proof] evidence_cap_mb`), each read from the ops dir without
+/// following a link ([`Golden`]), and why one cannot be written, in words. The run must be in the receipt, have ended
+/// `pass` or `fail` (a value was measured; in report mode either one), and kept its evidence at
+/// `evidence/<ID>/<subject>/<run>/`, whose `manifest.json` names the receipt's slice, step and subject and the run's
+/// item and arguments, is a candidate, is within the cap and lists at least one file; each file a non-empty regular
+/// file of the size it gives, at a path every file system takes as written with no 8.3 short name, no two of them one
+/// path on a case-insensitive file system. The bytes are hashed against the manifest when the stage writes them, and
+/// again in the worktree at finish ([`accepted_paths`]). Lane code can write the ops dir (§7.9): these reads guard
+/// against a path that leaves the run's evidence, not against a forged manifest.
+fn candidates(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    id: &str,
+    r: &Receipt,
+    runs: &[RebaselineRun],
+) -> (Vec<Golden>, Vec<String>) {
+    let cap = u64::from(cfg.proof.evidence_cap_mb.max(1)) * 1024 * 1024;
+    let mut goldens = Vec::new();
+    let mut problems = Vec::new();
+    for (specialist, item, args) in runs {
+        match candidate(repo, id, r, specialist, item, args, cap) {
+            Ok(g) => goldens.push(g),
+            Err(why) => problems.push(format!(
+                "the candidate golden of {item} cannot be written: {why}; a proof job that runs again (a new lane \
+                 commit) keeps a new one"
+            )),
+        }
+    }
+    (goldens, problems)
+}
+
+/// One rebaselined item's candidate golden ([`candidates`]), or why it cannot be written.
+fn candidate(
+    repo: &Repo,
+    id: &str,
+    r: &Receipt,
+    specialist: &str,
+    item: &str,
+    args: &BTreeMap<String, String>,
+    cap: u64,
+) -> Result<Golden, String> {
+    if !is_specialist_id(specialist)
+        || !caster_formats::rubric::golden_ok(item)
+        || item.contains('/')
+        || crate::ratchet::short_name(item)
+    {
+        return Err("its name is no plain directory name".into());
+    }
+    let run = r
+        .items
+        .iter()
+        .find(|i| i.item.trim() == item && &i.args == args)
+        .ok_or("its rebaseline run is not in the receipt")?;
+    if !matches!(run.result, ItemResult::Pass | ItemResult::Fail) {
+        return Err(format!(
+            "its run ended {}, so it measured nothing to keep",
+            run.result.as_str()
+        ));
+    }
+    let parts: Vec<&str> = run.evidence.split('/').collect();
+    let plain = |p: &&str| caster_formats::rubric::golden_ok(p) && !crate::ratchet::short_name(p);
+    if parts.len() != 4
+        || !parts.iter().all(plain)
+        || parts[0] != "evidence"
+        || parts[1] != id
+        || parts[2] != r.subject.trim()
+    {
+        return Err("its run kept no evidence of this receipt".into());
+    }
+    let bundle = walk(repo.ops_dir(), &run.evidence, false)?;
+    let manifest = walk(&bundle, "manifest.json", true)?;
+    let m: EvidenceManifest = std::fs::symlink_metadata(&manifest)
+        .ok()
+        .filter(|m| m.len() <= MANIFEST_MAX_BYTES)
+        .and_then(|_| std::fs::read(&manifest).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or("its manifest does not read")?;
+    if m.id != id || m.step != r.step || m.subject != r.subject || m.item != item || &m.args != args || !m.candidate {
+        return Err(format!("its manifest is not the candidate step {} kept", r.step));
+    }
+    if m.over_cap || m.files.is_empty() || m.files.iter().map(|f| f.bytes).sum::<u64>() > cap {
+        return Err("its manifest lists no file kept within the evidence cap".into());
+    }
+    let lowered: Vec<String> = m.files.iter().map(|f| f.path.to_lowercase()).collect();
+    let mut seen: Vec<String> = Vec::new();
+    for f in &m.files {
+        let lower = f.path.to_lowercase();
+        let dir = format!("{lower}/");
+        if !caster_formats::rubric::golden_ok(&f.path)
+            || f.path.split('/').any(crate::ratchet::short_name)
+            || seen.contains(&lower)
+            || lowered.iter().any(|o| o.starts_with(&dir))
+        {
+            return Err(format!(
+                "{:?} is no path every file system takes as written, once",
+                shown(&f.path)
+            ));
+        }
+        seen.push(lower);
+        let h = f.sha256.trim();
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) || f.bytes == 0 {
+            return Err(format!("its manifest gives {:?} no content", shown(&f.path)));
+        }
+        let at = walk(&bundle, &f.path, true)?;
+        if std::fs::symlink_metadata(&at).map(|m| m.len()).ok() != Some(f.bytes) {
+            return Err(format!("{:?} is not the size its manifest gives", shown(&f.path)));
+        }
+    }
+    Ok(Golden {
+        item: item.to_string(),
+        specialist: specialist.to_string(),
+        dir: format!("specialists/{specialist}/proof/golden/{item}"),
+        bundle,
+        files: m.files,
+    })
+}
+
+/// `base` joined with the `/`-separated `rel`, `base` and every part on the way read without following it: each a real
+/// directory, the last a regular file when `file`. A link or reparse point anywhere, a part of another kind or one
+/// that is not there is why not.
+pub(crate) fn walk(base: &Path, rel: &str, file: bool) -> Result<PathBuf, String> {
+    let check = |at: &Path, want_file: bool| -> Result<(), String> {
+        let m = std::fs::symlink_metadata(at).map_err(|_| format!("{} is not there", at.display()))?;
+        if caster_io::fsx::is_link(&m) {
+            return Err(format!("{} is a link or a reparse point", at.display()));
+        }
+        if (want_file && !m.is_file()) || (!want_file && !m.is_dir()) {
+            return Err(format!(
+                "{} is not a {}",
+                at.display(),
+                if want_file { "file" } else { "directory" }
+            ));
+        }
+        Ok(())
+    };
+    check(base, false)?;
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut at = base.to_path_buf();
+    for (n, part) in parts.iter().enumerate() {
+        at.push(part);
+        check(&at, file && n + 1 == parts.len())?;
+    }
+    Ok(at)
+}
+
+/// Why the kill table against the candidate goldens of `r` (slice `id`'s receipt for its lane head `lane`) does not
+/// hold, each in words; empty when it does. The proof step that kept the candidates ran it in the same job, from
+/// them (`caster-engine`'s proof, SP19.d); only the table that step recorded and the ledger counts
+/// (`caster_io::receipts::KillTables`) judged these bytes, so a table of another step decides nothing here. A failing
+/// row names its item, what it ran against and why.
+fn candidate_table(repo: &Repo, id: &str, lane: &str, r: &Receipt) -> Result<Vec<String>, CasterError> {
+    let tables = repo.kill_tables()?;
+    let mine: Vec<&caster_contracts::proof::KillTable> = tables
+        .of(id)
+        .iter()
+        .filter(|t| t.step == r.step && t.lane_head == lane)
+        .collect();
+    let Some(t) = mine.iter().find(|t| !t.passed()).or(mine.last()) else {
+        return Ok(vec![format!(
+            "the proof step {} that kept them recorded no kill table against them",
+            r.step
+        )]);
+    };
+    Ok(t.rows
+        .iter()
+        .filter(|row| !row.ok)
+        .map(|row| {
+            let who = if row.item.is_empty() {
+                "the table"
+            } else {
+                row.item.as_str()
+            };
+            format!(
+                "{who} against {} (must {}): {}",
+                row.against,
+                row.expect.as_str(),
+                row.note
+            )
+        })
+        .collect())
+}
+
+/// The paths of `named` (what the merge commit would carry, by git's names) that are the owner's accept's, not the
+/// lane's (SP19.d): under the golden directory of one of `goldens`, spelled exactly, either a file of the candidate
+/// whose bytes in the integration worktree have the SHA-256 its manifest gives, or a file the candidate lacks that the
+/// worktree no longer holds (the accept makes the directory the candidate's), with no link on the way, and that git
+/// stages as it is (no filter changes it). Anything else there (another spelling, other bytes: a conflict resolution
+/// or `merge.regen` that changed a golden after the stage wrote it) stays the lane's, and the merge judges it so.
+pub(crate) fn accepted_paths(repo: &Repo, goldens: &[Golden], named: &[String]) -> Result<Vec<String>, CasterError> {
+    let mut out = Vec::new();
+    for p in named {
+        let Some((g, rel)) = goldens
+            .iter()
+            .find_map(|g| p.strip_prefix(&format!("{}/", g.dir)).map(|rel| (g, rel)))
+        else {
+            continue;
+        };
+        let full = rel.split('/').fold(repo.dir.join(&g.dir), |at, part| at.join(part));
+        if caster_io::fsx::link_below(&repo.dir, &full).is_some() {
+            continue;
+        }
+        let accepted = match g.files.iter().find(|f| f.path == rel) {
+            Some(f) => {
+                let bytes = std::fs::symlink_metadata(&full)
+                    .is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+                    .then(|| std::fs::read(&full).ok())
+                    .flatten()
+                    .filter(|b| caster_io::fsx::sha256_hex(b) == f.sha256.trim());
+                match bytes {
+                    // What the merge commit carries: git's filters may stage other bytes.
+                    Some(b) => repo.blob_name(&b)? == repo.git_text(&["hash-object", "--", p])?.trim().to_lowercase(),
+                    None => false,
+                }
+            }
+            None => std::fs::symlink_metadata(&full).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        };
+        if accepted {
+            out.push(p.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// The candidate goldens of slice `id` at its lane head `lane` on the integration head `head`, under `cfg`, whatever
+/// the accept says ([`Judged::goldens`]), for `merge finish` to tell the paths the stage wrote from the lane's; none,
+/// and nothing judged, for a slice whose plan entry rebaselines nothing.
+pub(crate) fn candidate_goldens(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    id: &str,
+    head: &str,
+    lane: &str,
+) -> Result<Vec<Golden>, CasterError> {
+    if entry_of(repo, head, id)?.rebaseline.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(judge(repo, cfg, &repo.receipts()?, &repo.accept_events()?, id, head, lane)?.goldens)
+}
+
+/// The goldens the owner's accept takes for slice `id` at its lane head `lane` on the integration head `head`, under
+/// `cfg` (the config committed there), when its proof passes with the accept ([`judge`]); none for a slice whose plan
+/// entry rebaselines nothing, or whose proof does not pass (the merge refuses it, at stage and again at finish).
+pub(crate) fn accepted_goldens(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    id: &str,
+    head: &str,
+    lane: &str,
+) -> Result<Vec<Golden>, CasterError> {
+    if entry_of(repo, head, id)?.rebaseline.is_empty() {
+        return Ok(Vec::new());
+    }
+    let j = judge(repo, cfg, &repo.receipts()?, &repo.accept_events()?, id, head, lane)?;
+    Ok(if j.proven == Proven::Passed {
+        j.goldens
+    } else {
+        Vec::new()
+    })
+}
+
 /// [`judge`] without report mode: the selection at the pair for the plan entry `entry`, the runs of its `rebaseline`
-/// items left out of what the receipt must pass, and the receipt that stands when one was judged.
+/// items left out of what the receipt must pass, the receipt that stands when one was judged, and the runs the
+/// selection gives the rebaselined items (with their first scene), whose evidence is each one's candidate golden.
 fn judged(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -631,20 +959,27 @@ fn judged(
     head: &str,
     lane: &str,
     entry: &Planned,
-) -> Result<(Judged, Option<Receipt>), CasterError> {
+) -> Result<(Judged, Option<Receipt>, Vec<RebaselineRun>), CasterError> {
     let mut out = Judged {
         proven: Proven::Passed,
         exams: Vec::new(),
         measured_on: String::new(),
+        goldens: Vec::new(),
     };
     let exams = exams_at(&repo.git, head)?;
     if exams.is_empty() {
-        return Ok((out, None));
+        return Ok((out, None, Vec::new()));
     }
     let sel = selection(repo, cfg, &exams, id, head, lane, entry)?;
     if sel.is_empty() {
-        return Ok((out, None));
+        return Ok((out, None, Vec::new()));
     }
+    let runs: Vec<RebaselineRun> = sel
+        .runs
+        .iter()
+        .filter(|r| r.reasons.contains(&Reason::Rebaseline))
+        .map(|r| (r.specialist.clone(), r.item.clone(), r.args.clone()))
+        .collect();
     out.exams = sel
         .runs
         .iter()
@@ -672,7 +1007,7 @@ fn judged(
             };
             if !why.is_empty() {
                 out.proven = Proven::Stale(why);
-                return Ok((out, None));
+                return Ok((out, None, runs));
             }
             receipt
         }
@@ -682,7 +1017,7 @@ fn judged(
                 "no proof.ran receipt the engine recorded counts for this lane head ({n} selected run{})",
                 if n == 1 { "" } else { "s" }
             )]);
-            return Ok((out, None));
+            return Ok((out, None, runs));
         }
     };
     // The runs of a rebaselined item count toward nothing here: [`judge`] asks for the owner's accept instead.
@@ -702,7 +1037,7 @@ fn judged(
             heads.join(", ")
         )]);
     }
-    Ok((out, Some(receipt.clone())))
+    Ok((out, Some(receipt.clone()), runs))
 }
 
 fn sha8(sha: &str) -> String {
@@ -718,9 +1053,10 @@ pub(crate) fn reasons(why: &[String]) -> String {
     s
 }
 
-/// The `PROOF_MISSING`, `PROOF_STALE` or `REBASELINE_PENDING` refusal of slice `id` at its lane head `lane` on the
-/// integration head `head`; none when its proof passed. No Allow lifts any: only the engine's proof step records a
-/// receipt, and only the owner's accept of the refused commit lifts `REBASELINE_PENDING`.
+/// The `PROOF_MISSING`, `PROOF_STALE`, `REBASELINE_PENDING` or (for the candidate goldens' kill table) `RATCHET`
+/// refusal of slice `id` at its lane head `lane` on the integration head `head`; none when its proof passed. No Allow
+/// lifts any: only the engine's proof step records a receipt and a table, and only the owner's accept of the refused
+/// commit lifts `REBASELINE_PENDING`.
 pub(crate) fn proof_refusal(id: &str, head: &str, lane: &str, j: &Judged) -> Option<CasterError> {
     match &j.proven {
         Proven::Missing(why) => Some(CasterError::new(
@@ -763,6 +1099,17 @@ pub(crate) fn proof_refusal(id: &str, head: &str, lane: &str, j: &Judged) -> Opt
                 .with_run(&format!("caster baseline accept {id} {at}")),
             )
         }
+        Proven::Table(why) => Some(CasterError::new(
+            ErrorCode::Ratchet,
+            format!(
+                "{id}'s candidate goldens at lane head {} have no passing kill table (R-PROOF-01, lock 5): {}. Every \
+                 judge that reads a rebaselined item must pass its candidate golden, and every mutant made from it \
+                 must fail, in the proof job that kept it; no allow-protected act or accept lifts this: a new lane \
+                 commit runs the proof and its table again",
+                sha8(lane),
+                reasons(why)
+            ),
+        )),
         Proven::Passed => None,
     }
 }

@@ -6,6 +6,7 @@ All notable changes to caster are recorded here. The format follows [Keep a Chan
 
 ### Added
 
+- **Accepted goldens land in the merge commit (SP19.d, R-PROOF-01).** After the owner's `caster baseline accept`, `caster merge stage` writes each rebaselined item's candidate golden (the evidence its rebaseline run kept, checked against its `manifest.json` as it is written) into `specialists/<id>/proof/golden/<item>/` in the merge, after the picks and before `[merge] regen`; the directory becomes exactly the candidate's files. `caster merge finish` counts those paths as the accept's, not the slice's, while they hold the candidate's bytes. The proof job that keeps a candidate now also runs the kill table against it: every judge reading the item must pass it, and every mutant its specs make from it must fail. Before asking for the accept, the merge refuses `PROOF_MISSING` when a candidate no longer reads, and `RATCHET` when that table does not pass or a candidate holds the content of a known-bad; a golden git would stage as other bytes (a `.gitattributes` filter, `core.autocrlf`, Git LFS) is refused `POLICY_DENIED`.
 - **Release the machine from the app, and the proofs that wait (SP18.f).** Needs you shows the card of the proof
   jobs that wait for the machine by day, in your language and with each specialist's display name ("<nome> precisa
   da tela por ~30 min. Liberar agora?"), and the night window. Release… records the `machine` act through the native

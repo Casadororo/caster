@@ -249,6 +249,39 @@ impl World {
         caster_io::opsfs::write_json(&path, &rec).unwrap();
     }
 
+    /// What one engine proof step leaves when it records both `receipt` and `table` (the kill table of the candidate
+    /// goldens it kept, SP19.d): both lines, then its done step record (the receipt's `step`) holding the pair and both
+    /// digests, so both count.
+    pub fn proof_and_kill_step(
+        &self,
+        receipt: caster_contracts::proof::Receipt,
+        mut table: caster_contracts::proof::KillTable,
+    ) {
+        use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+        table.step = receipt.step.clone();
+        table.lane_head = receipt.lane_head.clone();
+        table.integration = receipt.integration.clone();
+        table.subject = receipt.subject.clone();
+        let mut pair = StepProof::default();
+        pair.lane_head = receipt.lane_head.clone();
+        pair.integration = receipt.integration.clone();
+        pair.subject = receipt.subject.clone();
+        pair.receipt = caster_io::receipts::receipt_digest(&receipt);
+        pair.kill_table = caster_io::receipts::kill_table_digest(&table);
+        let mut rec = StepRecord::default();
+        rec.v = 1;
+        rec.step = receipt.step.clone();
+        rec.kind = StepKind::Proof;
+        rec.slice = Some(receipt.id.clone());
+        rec.state = StepState::Done;
+        rec.proof = Some(pair);
+        self.proof_ran(receipt);
+        self.ratchet_ran(table);
+        let path = caster_io::opsfs::steps_dir(&self.ops).join(format!("{}.json", rec.step));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        caster_io::opsfs::write_json(&path, &rec).unwrap();
+    }
+
     /// Appends a `ratchet.ran` line to the ledger, as the engine records one, with no step record behind it.
     pub fn ratchet_ran(&self, table: caster_contracts::proof::KillTable) {
         Ledger::open(&self.ops)
