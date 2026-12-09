@@ -238,8 +238,8 @@ The engine runs no shell command that a model wrote. Everything a model decides 
 `caster-claude` stays the only crate that spawns `claude` (architecture §1). It gains `headless::spawn(StepSpec)`:
 
 ```
-claude -p [--plugin-dir <[claude] plugin_dir>] --output-format stream-json --verbose
-       --session-id <uuid> --agent caster:<role> --model <roles.<role>.model>
+claude -p [--plugin-dir <[claude] plugin_dir>] --setting-sources project,local
+       --output-format stream-json --verbose --session-id <uuid> --agent caster:<role> --model <roles.<role>.model>
        --permission-mode dontAsk --allowedTools <the role's tools> --max-turns <roles.<role>.max_turns>
        [--json-schema <file>] --append-system-prompt-file <the step's contract>
 ```
@@ -256,6 +256,21 @@ claude -p [--plugin-dir <[claude] plugin_dir>] --output-format stream-json --ver
   does not start, a start or a resume alike: that step fails, and the others go on. `xtask real` confirmed live
   that `claude -p --plugin-dir <dir> --agent <plugin>:<name>` runs the plugin's agent with its hooks (§14); the
   acceptance's steps load the plugin this way, with no plugin installed (acceptance §1).
+- `--setting-sources project,local` (`caster_claude::headless::SETTING_SOURCES`), on the start and on every resume:
+  a step loads the project's `.claude/settings.json` and `.claude/settings.local.json`, never the user's
+  `~/.claude/settings.json`. The plugins and hooks the machine's owner set up for their own sessions would run in
+  every step, cost tokens, change the agents' behaviour and act inside a lane. caster's plugin still loads from
+  `--plugin-dir`, and one `caster setup --plugin local` installed at local scope (its marketplace declared in the
+  user settings) still loads in the checkout it was installed in (§14); a lane's worktree never got that one, with
+  or without the flag (§14). A project-scope install (`--plugin github`) is enabled in the project's settings,
+  which load (not probed live). A caster plugin installed only at user scope no longer loads, and a step's
+  `--agent caster:<role>` then ends at once (exit 1, `--agent ... not found`), never as another agent. What else
+  the user settings hold goes with them (not probed one by one): an `apiKeyHelper` or an `env` entry (a provider,
+  a proxy) set only there no longer reaches a step, and goes in the engine's environment or the project's
+  settings instead; the owner's own `permissions` allow and deny rules no longer apply to a step, whose tools are
+  its role's `--allowedTools` under `dontAsk`, policed by caster's hooks from its plugin. Managed settings and
+  plugins, Claude Code's built-in plugins and the account's claude.ai connectors are not settings sources and
+  still load.
 - stdout streams to the step's jsonl. The stream parser moves from `caster-exec/src/stream.rs` to `caster-formats`, before E7 removes caster-exec.
 - The final `result` message gives the session ID, `subtype`, `is_error`, `num_turns`, `total_cost_usd` (an estimate) and `usage`.
 
@@ -279,7 +294,7 @@ claude -p [--plugin-dir <[claude] plugin_dir>] --output-format stream-json --ver
 
 - **A stall** is no stream line for `lane.stall_min`. The engine kills the process tree and resumes once: `claude -p --resume <session>` with the continue line on stdin and `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A second stall fails the step and flags the slice.
   - `headless::spawn` takes a `StepControl`: every stdout line stamps `last_line_ms`, and `cancel` kills the process tree and ends the step as `Cancelled` (a timeout ends it as `TimedOut`).
-  - A resume (`StepSpec::resumed`) runs `claude -p [--plugin-dir <dir>] --resume <session> --output-format stream-json --verbose --permission-mode dontAsk --allowedTools <tools> --max-turns <n>`, sends its message on stdin (a Windows `.cmd` shim breaks a multi-line argument), and appends to the step's JSONL.
+  - A resume (`StepSpec::resumed`) runs `claude -p [--plugin-dir <dir>] --setting-sources project,local --resume <session> --output-format stream-json --verbose --permission-mode dontAsk --allowedTools <tools> --max-turns <n>`, sends its message on stdin (a Windows `.cmd` shim breaks a multi-line argument), and appends to the step's JSONL.
 - **A usage limit.** A result or stream text "hit your … limit", or an API error status 429, sets the engine's state to `limited` until the reset that the quota reader gives (`caster-claude/src/quota.rs`). No agent step starts while it is limited, and the cut step resumes after the reset.
   - The `-p` form of a limit hit is not documented. E6 confirms it live.
 - **As built in E3.**
@@ -510,6 +525,7 @@ E6 was dropped on 2026-11-26; the 0.3 acceptance (`docs/design/specialists.md` �
 - Whether an `--agent` session's tools are limited to its frontmatter `tools:` as well as `--allowedTools` (E2 lists `ask_add` in both for the lane). *Confirmed live (E6, 2026-11-22):* they are. The planner's step failed because its agent did not list `StructuredOutput`, the tool `--json-schema` adds; since E6a every engine role's agent lists `ask_add`, and those whose steps have a schema (brief-writer, reviewer, planner, decider) list `StructuredOutput`, as their `--allowedTools` do.
 - That the plugin's MCP server of a `-p` session inherits the session's environment, `CASTER_ENGINE_STEP` included, which `ask.add` reads for the asking step (E2).
 - Whether a `--json-schema` step can end its turn with a plain final message (the waiting line of §7) and no `structured_output`, and how the result reports it. *Seen live (acceptance stage 3, 2026-12-05, Claude Code 2.1.337, `--agent caster:brief-writer`, a specialist's brief asked for its contract nonce):* the model ended a turn with a text and no `StructuredOutput` call; Claude Code answered with a user message, `[structured-output-enforce] You MUST call the StructuredOutput tool to complete this request. Call this tool now.`, the model then called it, and the result line's `result` was the structured output's JSON text, not the model's text. So a step with a schema has no free-text final message: its contract nonce goes in a `contract_nonce` field the engine adds to its schema (specialists §9.2), and a waiting turn without an output may not end such a step on this version (not probed further). In that run the model's text began `no contract nonce`, the fallback the ask allows when the system prompt gives none, so whether the appended contract reached it (fact S4) is still open.
+- Which settings a step loads (`--setting-sources`). *Confirmed live (2026-12-09, Claude Code 2.1.341, StepSettingSources):* with `--setting-sources project,local` a `claude -p --agent <plugin>:<agent>` session still logs in (`apiKeySource` none, a success) and no longer loads the user settings' hooks and enabled plugins or the claude.ai-synced plugins (13 plugins and 61 skills fell to 9 and 29, six SessionStart hooks to five), while the project's and the local settings' hooks and env, a `--plugin-dir` plugin, and a plugin installed at local scope from a marketplace `claude plugin marketplace add` declared in the user settings (what `caster setup --plugin local` does) still load and fire. Managed settings and plugins, built-in plugins and the account's claude.ai connectors still load. So every step's start and resume carry `--setting-sources project,local` (`caster_claude::headless`). Seen in the same probes: an `--agent` Claude Code cannot find ends the session at once (exit 1, `--agent '<name>' not found`), never runs another agent; and a plugin installed at local scope in a checkout is not loaded in a git worktree of it, with or without the flag (UnknownAgent, LocalPluginWorktree).
 - That the contract appended with `--append-system-prompt-file` reaches an `--agent` step, so a specialist's step can echo its contract nonce (specialists §9.2, fact S4). *Confirmed live (2026-12-05, Claude Code 2.1.337):* probe sessions of a plugin `--agent` returned the appended file's nonce with and without `--json-schema`, and in the acceptance a specialist's brief echoed it in the `contract_nonce` field the engine adds to a structured step's schema (`fixtures/claude-code-facts/SP2.toml`). Before that field, a structured step answered `no contract nonce`: its contract forbade the nonce in a tool call, and its final message is the `StructuredOutput` call.
 
 `cargo xtask real --owner-go` confirmed these live on 2026-12-04 with Claude Code 2.1.337, in print sessions started from a terminal on Windows (`fixtures/claude-code-facts/ACC-A4.toml`):

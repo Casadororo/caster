@@ -1,0 +1,40 @@
+# Claude Code facts confirmed live for the step isolation the 0.3 acceptance diagnosis asked for: engine steps loaded
+# the machine owner's own user-level plugins and hooks. Seven runs on 2026-12-09 against Claude Code 2.1.341
+# (`claude --version`) on Windows, from a throw-away git repository in the system temp dir whose
+# `.claude/settings.json` sets an `env` variable and SessionStart and UserPromptSubmit hooks and whose
+# `.claude/settings.local.json` sets a SessionStart hook, each hook appending a line to a marker file. Each run
+# `claude -p [--plugin-dir <probe plugin>] [--setting-sources project,local] --output-format stream-json --verbose
+# --agent <plugin>:step --model haiku --permission-mode dontAsk --allowedTools Read --max-turns 2`, the prompt on
+# stdin, 240 s cap, the launching session's variables removed; the stream's `init` line and hook events read for
+# plugin and hook names only. For the marketplace runs the probe made `claude plugin marketplace add <dir>` (default
+# user scope) and `claude plugin install <plugin>@<market> --scope local` in the project, the two calls of
+# `caster setup --plugin local`, and removed both after; the owner's marketplace and plugin lists were compared
+# before and after and were the same. The record is in build/step-isolation-probe/ of the worktree that ran it.
+# This file is merged into fixtures/claude-code-facts.toml.
+
+[StepSettingSources]
+fact = "what `claude -p --setting-sources project,local` loads: login, user-level plugins and hooks, project and local settings, a --plugin-dir plugin, and a plugin installed at local scope from a marketplace declared in the user settings"
+method = "live"
+status = "verified"
+checked = "2026-12-09"
+claude_version = "2.1.341"
+evidence = "Control, no flag, with --plugin-dir: a success; init listed 13 plugins (the --plugin-dir one, a user-scope plugin enabled in ~/.claude/settings.json, three managed, two claude.ai-synced, six built-in), 61 skills and 49 claude.ai connectors; six SessionStart hooks ran (the project's, the local's, the plugin's and three others; the user settings declare one SessionStart hook and the user-scope plugin has none). With --setting-sources project,local: a success, apiKeySource none (the subscription login); init listed 9 plugins (the user-scope and the synced plugins gone, a managed plugin depending on the user-scope one reported `dependency-unsatisfied`), 29 skills and the same 49 connectors; five SessionStart hooks ran, and the marker file got the project's SessionStart (with the project settings' env value), the local's SessionStart, the --plugin-dir plugin's SessionStart and UserPromptSubmit, and the project's UserPromptSubmit. The same flag with the user-scope plugin enabled in the project's settings.local.json loaded it. A plugin added through `claude plugin marketplace add <dir>` (it printed `declared in user settings`, the user settings' extraKnownMarketplaces named it) and `claude plugin install --scope local` (the project's settings.local.json enabledPlugins named it), run with --setting-sources project,local and no --plugin-dir: its agent ran as --agent and its SessionStart hook fired. So the flag drops the user settings (their hooks, enabledPlugins and the claude.ai-synced plugins) and keeps the login, project and local settings, --plugin-dir and a local-scope install whose marketplace the user settings declare; managed settings and plugins, built-in plugins and claude.ai connectors are not settings sources and stay. Not probed: a resume, the user CLAUDE.md, and an apiKeyHelper or env auth set in the user settings."
+value = { flag = "--setting-sources project,local", kept = ["login", "project settings", "local settings", "--plugin-dir", "local-scope install", "managed", "built-in plugins", "claude.ai connectors"], dropped = ["user settings hooks", "user settings enabledPlugins", "claude.ai-synced plugins"] }
+
+[UnknownAgent]
+fact = "what `claude -p --agent <plugin>:<agent>` does when no loaded plugin has that agent"
+method = "live"
+status = "verified"
+checked = "2026-12-09"
+claude_version = "2.1.341"
+evidence = "With --setting-sources project,local and an --agent of a plugin that was not loaded: exit 1 at once, an empty stream, stderr `--agent '<plugin>:step' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup, web-fetch`. So a step whose caster plugin does not load fails at its start and never runs as another agent without caster's hooks."
+value = { exit_code = 1, stderr = "--agent '<name>' not found. Available agents: ..." }
+
+[LocalPluginWorktree]
+fact = "whether a plugin installed at local scope in a project's checkout loads in a git worktree of that project"
+method = "live"
+status = "verified"
+checked = "2026-12-09"
+claude_version = "2.1.341"
+evidence = "The plugin installed with `claude plugin install --scope local` in the checkout (the two calls of `caster setup --plugin local`), then `claude -p --agent <plugin>:step` from a `git worktree add` sibling of the checkout (as the engine's default `../<project>-lanes/` worktrees are), once without and once with --setting-sources project,local: both exit 1 with `--agent '<plugin>:step' not found`. The worktree holds the committed .claude/settings.json and not the checkout's untracked settings.local.json, which enables the plugin. So a step in a lane worktree does not get a plugin `caster setup --plugin local` installed, with or without the flag; `[claude] plugin_dir` (--plugin-dir) does not depend on it. Not probed: a project-scope install, whose enabledPlugins sits in the committed settings.json."
+value = { loads_in_worktree = false }

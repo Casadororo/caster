@@ -1,9 +1,9 @@
 # The Claude Code facts of architecture §20, merged by integration (build plan §3 I2a) from the per-slice
-# files under fixtures/claude-code-facts/ (F5, F7, A3, A4, A5, SP7, SP2, ACC-A4, ACC-JSON-SCHEMA, SP18). Each table
-# keeps its slice's record verbatim and names that slice in `slice`; when two slices record a fact, the table is
-# the one checked later (`checked`), as a live run's record supersedes a builder's. Doctor check FCT001 reads
-# this file. The per-slice files stay as the record of who checked what; the test
-# `facts_merged_file_holds_every_slice_record` keeps the two in step.
+# files under fixtures/claude-code-facts/ (F5, F7, A3, A4, A5, SP7, SP2, ACC-A4, ACC-JSON-SCHEMA, SP18,
+# ACC-SETTING-SOURCES). Each table keeps its slice's record verbatim and names that slice in `slice`; when two
+# slices record a fact, the table is the one checked later (`checked`), as a live run's record supersedes a
+# builder's. Doctor check FCT001 reads this file. The per-slice files stay as the record of who checked what; the
+# test `facts_merged_file_holds_every_slice_record` keeps the two in step.
 #
 # Methods: `docs` from the current documentation, `cli-readonly` from read-only commands, `live` only from a
 # running session: unverified, with the fallback active, until an agent-run `cargo xtask real --owner-go`, which
@@ -386,3 +386,33 @@ status = "unverified"
 checked = "2026-12-05"
 evidence = "Needs a real run on the owner's machine: the same display item's capture taken with the session unlocked and locked, compared. Not checked: SP18.e (2026-12-05) started no session. It matters at night, when the night window lets display proofs run with no act and the session may be locked."
 fallback = "active: a locked-session capture that does not match fails its item (fail closed), so a locked night can hold a display proof, never pass a wrong one; the owner keeps the session unlocked through `[proof] night`, leaves `[proof] night` empty so display proofs run only on the `machine` act, or the instrument captures from a virtual display."
+
+[StepSettingSources]
+slice = "ACC-SETTING-SOURCES"
+fact = "what `claude -p --setting-sources project,local` loads: login, user-level plugins and hooks, project and local settings, a --plugin-dir plugin, and a plugin installed at local scope from a marketplace declared in the user settings"
+method = "live"
+status = "verified"
+checked = "2026-12-09"
+claude_version = "2.1.341"
+evidence = "Control, no flag, with --plugin-dir: a success; init listed 13 plugins (the --plugin-dir one, a user-scope plugin enabled in ~/.claude/settings.json, three managed, two claude.ai-synced, six built-in), 61 skills and 49 claude.ai connectors; six SessionStart hooks ran (the project's, the local's, the plugin's and three others; the user settings declare one SessionStart hook and the user-scope plugin has none). With --setting-sources project,local: a success, apiKeySource none (the subscription login); init listed 9 plugins (the user-scope and the synced plugins gone, a managed plugin depending on the user-scope one reported `dependency-unsatisfied`), 29 skills and the same 49 connectors; five SessionStart hooks ran, and the marker file got the project's SessionStart (with the project settings' env value), the local's SessionStart, the --plugin-dir plugin's SessionStart and UserPromptSubmit, and the project's UserPromptSubmit. The same flag with the user-scope plugin enabled in the project's settings.local.json loaded it. A plugin added through `claude plugin marketplace add <dir>` (it printed `declared in user settings`, the user settings' extraKnownMarketplaces named it) and `claude plugin install --scope local` (the project's settings.local.json enabledPlugins named it), run with --setting-sources project,local and no --plugin-dir: its agent ran as --agent and its SessionStart hook fired. So the flag drops the user settings (their hooks, enabledPlugins and the claude.ai-synced plugins) and keeps the login, project and local settings, --plugin-dir and a local-scope install whose marketplace the user settings declare; managed settings and plugins, built-in plugins and claude.ai connectors are not settings sources and stay. Not probed: a resume, the user CLAUDE.md, and an apiKeyHelper or env auth set in the user settings."
+value = { flag = "--setting-sources project,local", kept = ["login", "project settings", "local settings", "--plugin-dir", "local-scope install", "managed", "built-in plugins", "claude.ai connectors"], dropped = ["user settings hooks", "user settings enabledPlugins", "claude.ai-synced plugins"] }
+
+[UnknownAgent]
+slice = "ACC-SETTING-SOURCES"
+fact = "what `claude -p --agent <plugin>:<agent>` does when no loaded plugin has that agent"
+method = "live"
+status = "verified"
+checked = "2026-12-09"
+claude_version = "2.1.341"
+evidence = "With --setting-sources project,local and an --agent of a plugin that was not loaded: exit 1 at once, an empty stream, stderr `--agent '<plugin>:step' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup, web-fetch`. So a step whose caster plugin does not load fails at its start and never runs as another agent without caster's hooks."
+value = { exit_code = 1, stderr = "--agent '<name>' not found. Available agents: ..." }
+
+[LocalPluginWorktree]
+slice = "ACC-SETTING-SOURCES"
+fact = "whether a plugin installed at local scope in a project's checkout loads in a git worktree of that project"
+method = "live"
+status = "verified"
+checked = "2026-12-09"
+claude_version = "2.1.341"
+evidence = "The plugin installed with `claude plugin install --scope local` in the checkout (the two calls of `caster setup --plugin local`), then `claude -p --agent <plugin>:step` from a `git worktree add` sibling of the checkout (as the engine's default `../<project>-lanes/` worktrees are), once without and once with --setting-sources project,local: both exit 1 with `--agent '<plugin>:step' not found`. The worktree holds the committed .claude/settings.json and not the checkout's untracked settings.local.json, which enables the plugin. So a step in a lane worktree does not get a plugin `caster setup --plugin local` installed, with or without the flag; `[claude] plugin_dir` (--plugin-dir) does not depend on it. Not probed: a project-scope install, whose enabledPlugins sits in the committed settings.json."
+value = { loads_in_worktree = false }

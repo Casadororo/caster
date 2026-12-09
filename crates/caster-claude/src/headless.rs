@@ -41,6 +41,18 @@ const NOT_INHERITED: &[&str] = &[
 /// The API credentials a step loses unless `[engine] claude_auth = "inherit"` (§4.2).
 const AUTH_VARS: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 
+/// The settings files every step loads (`--setting-sources`, §4.1): the project's `.claude/settings.json` and
+/// `.claude/settings.local.json`, never the user's `~/.claude/settings.json`. A step runs the project's caster
+/// plugin and hooks, not the plugins and hooks the machine's owner set up for their own sessions, which would
+/// cost tokens, change the agents' behaviour and run inside a lane. Confirmed live on a start on Claude Code 2.1.341
+/// (engine §14, `fixtures/claude-code-facts/ACC-SETTING-SOURCES.toml`; a resume carries the same flag): the login
+/// still works; the user settings' hooks and enabled plugins and the claude.ai-synced plugins no longer load;
+/// project and local hooks and env, a `--plugin-dir` plugin, and, in the checkout it was installed in, a plugin
+/// installed at local scope from a marketplace declared in the user settings (what `caster setup --plugin local`
+/// does) still do. Managed settings, managed plugins, Claude Code's built-in plugins and the account's claude.ai
+/// connectors are not settings sources and still load.
+pub const SETTING_SOURCES: &str = "project,local";
+
 /// One engine step to run in a headless Claude session.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -248,7 +260,7 @@ pub fn argv(spec: &StepSpec) -> Vec<String> {
         return resume_argv(spec);
     }
     let mut out = vec![program(&spec.cli), "-p".into()];
-    push_plugin_dir(&mut out, spec);
+    push_loads(&mut out, spec);
     out.extend([
         "--output-format".into(),
         "stream-json".into(),
@@ -278,12 +290,13 @@ pub fn argv(spec: &StepSpec) -> Vec<String> {
 }
 
 /// The full resume command of the step's session (§4.4), including the CLI program. The message is not in it: it
-/// goes on stdin. The model, the JSON schema and the plugin dir are given again (the CLI does not document that a
-/// resume keeps them, and a resume without the plugin dir would run without the plugin's hooks); the contract is
-/// not, since the session recorded its system prompt.
+/// goes on stdin. The model, the JSON schema, the plugin dir and the setting sources are given again (the CLI does
+/// not document that a resume keeps them, a resume without the plugin dir would run without the plugin's hooks,
+/// and one without the setting sources would load the user's); the contract is not, since the session recorded
+/// its system prompt.
 pub fn resume_argv(spec: &StepSpec) -> Vec<String> {
     let mut out = vec![program(&spec.cli), "-p".into()];
-    push_plugin_dir(&mut out, spec);
+    push_loads(&mut out, spec);
     out.extend([
         "--resume".into(),
         spec.session_id.clone(),
@@ -310,13 +323,16 @@ pub fn resume_argv(spec: &StepSpec) -> Vec<String> {
     out
 }
 
-/// `--plugin-dir <dir>` right after `-p`, the form `xtask real` confirmed live with `--agent` (engine §14), when
-/// the step has a plugin dir.
-fn push_plugin_dir(out: &mut Vec<String>, spec: &StepSpec) {
+/// What every run of a step loads, right after `-p`: `--plugin-dir <dir>` when the step has a plugin dir, the form
+/// `xtask real` confirmed live with `--agent`, then `--setting-sources` [`SETTING_SOURCES`], the form confirmed
+/// live after it (engine §14).
+fn push_loads(out: &mut Vec<String>, spec: &StepSpec) {
     if let Some(dir) = &spec.plugin_dir {
         out.push("--plugin-dir".into());
         out.push(dir.to_string_lossy().into_owned());
     }
+    out.push("--setting-sources".into());
+    out.push(SETTING_SOURCES.into());
 }
 
 /// The plugin dir of every engine step (engine §4.1): the user config's `[claude] plugin_dir`, `~` expanded against
@@ -897,6 +913,8 @@ mod tests {
             [
                 "claude",
                 "-p",
+                "--setting-sources",
+                "project,local",
                 "--output-format",
                 "stream-json",
                 "--verbose",
@@ -1013,6 +1031,8 @@ mod tests {
             [
                 "claude",
                 "-p",
+                "--setting-sources",
+                "project,local",
                 "--resume",
                 "11111111-1111-1111-1111-111111111111",
                 "--output-format",
@@ -1088,7 +1108,15 @@ mod tests {
         for resumed in [with.resumed("Continue.", true), with.resumed("The answer.", false)] {
             let args = argv(&resumed);
             assert_eq!(args[..4], ["claude", "-p", "--plugin-dir", shown.as_str()]);
-            assert_eq!(args[4..6], ["--resume", "11111111-1111-1111-1111-111111111111"]);
+            assert_eq!(
+                args[4..8],
+                [
+                    "--setting-sources",
+                    "project,local",
+                    "--resume",
+                    "11111111-1111-1111-1111-111111111111"
+                ]
+            );
             let mut without = args.clone();
             without.drain(2..4);
             assert_eq!(without, resume_argv(&spec().resumed("Continue.", true)));
@@ -1097,6 +1125,29 @@ mod tests {
             !argv(&spec()).iter().any(|a| a == "--plugin-dir"),
             "no plugin dir: the installed plugins"
         );
+    }
+
+    /// Engine §14, confirmed live on 2.1.341: a step loads the project's and the local settings, never the user's
+    /// (their hooks and plugins), on the start and on every resume, with or without a plugin dir.
+    #[test]
+    fn headless_steps_load_only_the_project_and_local_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let with = StepSpec {
+            plugin_dir: Some(dir.path().join("plugin")),
+            ..spec()
+        };
+        for base in [spec(), with] {
+            let after = if base.plugin_dir.is_some() { 4 } else { 2 };
+            for args in [
+                argv(&base),
+                argv(&base.resumed("Continue.", true)),
+                argv(&base.resumed("The answer.", false)),
+            ] {
+                let at: Vec<usize> = (0..args.len()).filter(|i| args[*i] == "--setting-sources").collect();
+                assert_eq!(at, [after], "once, before the step's own options: {args:?}");
+                assert_eq!(args[after + 1], "project,local", "no `user`: {args:?}");
+            }
+        }
     }
 
     #[test]

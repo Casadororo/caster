@@ -33,8 +33,9 @@ The project is generated: a stdlib-only Python tool that reads a CSV and writes 
 unit tests as its gate. Its origin is a bare repository in the run dir, attested private. `setup --plugin none` runs
 with a user config in the run (`CASTER_CONFIG`, `[ops] root` inside it); the plugin is materialised against the copied
 `caster` into `<run>/plugin/` (`caster_adopt::plugin::materialise`) and the engine's steps load it with
-`--plugin-dir` (A3). Nothing is written to the owner's Claude Code settings or caster's machine dir; the steps read
-the owner's user-level Claude Code settings, as in any real project.
+`--plugin-dir` (A3). Nothing is written to the owner's Claude Code settings or caster's machine dir; the steps load
+the project's and the local settings only, never the owner's user-level ones (`--setting-sources project,local`,
+engine §4.1), as in any real project.
 
 The agent starts `run` with its shell tool's background mode (never `claude --bg`) after looking at its usage, and
 reads `progress.log`. The harness polls `next` and `engine status` every 10 s and answers the cards. A wait fails its

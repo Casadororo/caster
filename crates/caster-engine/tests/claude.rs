@@ -575,7 +575,7 @@ fn brief_step_writes_lints_sends_findings_back_and_commits() {
         tools, "Read,Grep,Glob,StructuredOutput,mcp__plugin_caster_team__ask_add",
         "{args}"
     );
-    assert_eq!(args[7], "caster:brief-writer", "{args}");
+    assert_eq!(args[9], "caster:brief-writer", "{args}");
 }
 
 /// Whether `gate.log` of the project holds a pass of its gate for the tree of `rev`: what `push` asks of main.
@@ -948,7 +948,7 @@ fn step_argv_env_and_token_follow_the_role() {
         .map(|a| a.as_str().unwrap().to_string())
         .collect();
     let agent = review.agent.clone().unwrap();
-    let session = args[5].clone();
+    let session = args[7].clone();
     let ops = project.ops();
     let shown = |a: &String| {
         if a.starts_with('{') {
@@ -963,6 +963,8 @@ fn step_argv_env_and_token_follow_the_role() {
         args.iter().map(shown).collect::<Vec<_>>(),
         [
             "-p",
+            "--setting-sources",
+            "project,local",
             "--output-format",
             "stream-json",
             "--verbose",
@@ -985,13 +987,13 @@ fn step_argv_env_and_token_follow_the_role() {
         ]
     );
     assert_eq!(
-        std::fs::read_to_string(&args[19]).unwrap(),
+        std::fs::read_to_string(&args[21]).unwrap(),
         std::fs::read_to_string(files::dir(&ops).join("contracts").join("review.md")).unwrap()
     );
     // The session is a fresh UUID, picked before the spawn.
     let parts: Vec<usize> = session.split('-').map(str::len).collect();
     assert_eq!(parts, [8, 4, 4, 4, 12], "{session}");
-    let schema: Value = serde_json::from_str(&args[17]).unwrap();
+    let schema: Value = serde_json::from_str(&args[19]).unwrap();
     assert_eq!(schema["title"], "Review");
     assert_eq!(schema["required"], json!(["sha"]), "the review must name its commit");
     // Engine §14: Claude Code refuses a `--json-schema` that names draft 2020-12, as the catalog's schemas do.
@@ -1088,8 +1090,8 @@ fn bad_output_is_sent_back_once_then_fails() {
     );
     let session = review.agent.as_ref().map(|a| a.session_id.clone()).unwrap();
     let args = queue.read_dump("02")["args"].clone();
-    assert_eq!(args[1], "--resume", "{args}");
-    assert_eq!(args[2], session.as_str(), "the same session: {args}");
+    assert_eq!(args[3], "--resume", "{args}");
+    assert_eq!(args[4], session.as_str(), "the same session: {args}");
 
     // A result with is_error, or a subtype other than success, fails the step at once: nothing goes back.
     let project = Project::new();
@@ -1168,13 +1170,13 @@ fn a_stall_is_resumed_once_then_fails() {
     assert_eq!(inits.len(), 2, "one resume: {lines:#?}");
     assert_eq!(inits[1]["note"], CONTINUE);
     let resumed = queue.read_dump("02-build-resumed");
-    assert_eq!(resumed["args"][1], "--resume");
+    assert_eq!(resumed["args"][3], "--resume");
     assert_eq!(resumed["env"]["CLAUDE_CODE_RESUME_INTERRUPTED_TURN"], "1");
     // The resume carried a fresh token of its own, bound to the session it resumes.
     let first_nonce = nonce_of(&queue.read_dump("01-build"));
     assert_ne!(nonce_of(&resumed), first_nonce, "a fresh token for each run");
     let session = build.agent.as_ref().unwrap().session_id.clone();
-    assert_eq!(resumed["args"][2], session.as_str());
+    assert_eq!(resumed["args"][4], session.as_str());
     assert_eq!(
         (&resume_token["resume_of"], &resume_token["step"], &resume_token["role"]),
         (&json!(session), &json!(build.step), &json!("lane")),
@@ -1347,7 +1349,7 @@ fn stop_cancels_and_the_next_start_resumes_the_session() {
     assert_eq!(rec.state, StepState::Done, "{rec:#?}");
     let dump = queue.read_dump("02");
     assert_eq!(
-        (&dump["args"][1], &dump["args"][2]),
+        (&dump["args"][3], &dump["args"][4]),
         (&json!("--resume"), &json!(session)),
         "{dump:#}"
     );
@@ -1559,7 +1561,7 @@ fn a_refused_build_report_is_sent_back_once() {
     // The run 01 committed in the lane, yet no review started while the report went back: the slice was busy.
     let args = queue.read_dump("02")["args"].clone();
     let session = build.agent.as_ref().unwrap().session_id.clone();
-    assert_eq!((&args[1], &args[2]), (&json!("--resume"), &json!(session)), "{args}");
+    assert_eq!((&args[3], &args[4]), (&json!("--resume"), &json!(session)), "{args}");
     assert!(first(&project, StepKind::Review).is_none_or(|r| r.started_at >= build.ended_at));
     let lines = stream(&project, &build.step);
     let inits = of_type(&lines, "system");
@@ -1804,13 +1806,14 @@ fn the_user_configs_plugin_dir_goes_on_every_run_of_a_step() {
     assert_eq!(rec.state, StepState::Done, "{rec:#?}");
     let start = queue.read_dump("01")["args"].clone();
     assert_eq!(
-        start.as_array().unwrap()[..5],
+        start.as_array().unwrap()[..6],
         [
             json!("-p"),
             json!("--plugin-dir"),
             json!(fwd(&plugin)),
-            json!("--output-format"),
-            json!("stream-json")
+            json!("--setting-sources"),
+            json!("project,local"),
+            json!("--output-format")
         ],
         "{start}"
     );
@@ -1818,12 +1821,15 @@ fn the_user_configs_plugin_dir_goes_on_every_run_of_a_step() {
     assert_eq!(start[agent + 1], "caster:lane", "{start}");
     // The rebuilt session's resume loads it again, or the session would go on without the plugin's hooks.
     let resume = queue.read_dump("02")["args"].clone();
+    // And the setting sources: a resume that loaded the user's settings would bring their hooks back.
     assert_eq!(
-        resume.as_array().unwrap()[..5],
+        resume.as_array().unwrap()[..7],
         [
             json!("-p"),
             json!("--plugin-dir"),
             json!(fwd(&plugin)),
+            json!("--setting-sources"),
+            json!("project,local"),
             json!("--resume"),
             json!(session)
         ],
@@ -3842,8 +3848,8 @@ fn a_usage_limit_holds_agent_steps_until_the_reset() {
     );
     assert_eq!(prompts(&project, &done.step)[1], CONTINUE);
     let dump = queue.read_dump("02");
-    assert_eq!(dump["args"][1], "--resume", "{dump:#}");
-    assert_eq!(dump["args"][2], "fake-session-0001", "the cut run's session: {dump:#}");
+    assert_eq!(dump["args"][3], "--resume", "{dump:#}");
+    assert_eq!(dump["args"][4], "fake-session-0001", "the cut run's session: {dump:#}");
     assert_eq!(dump["env"]["CLAUDE_CODE_RESUME_INTERRUPTED_TURN"], "1");
     assert_eq!(engine.limited_until(), None);
     assert_eq!(files::read_state(&project.ops()).unwrap().limited_until, None);
@@ -4092,7 +4098,7 @@ fn resume_keeps_specialist_model() {
         queue.dump("02").is_file()
     });
     let dump = queue.read_dump("02");
-    assert_eq!(dump["args"][1], "--resume", "{dump:#}");
+    assert_eq!(dump["args"][3], "--resume", "{dump:#}");
     assert_eq!(model_of(&dump).as_deref(), Some(MODEL), "{dump:#}");
     let resumed = files::read_step(&project.ops(), &rec.step).unwrap();
     assert_eq!(resumed.state, StepState::Running, "{resumed:#?}");
@@ -4376,7 +4382,7 @@ fn contract_carries_charter_from_integration_head() {
         queue.dump("02").is_file()
     });
     let dump = queue.read_dump("02");
-    assert_eq!(dump["args"][1], "--resume", "{dump:#}");
+    assert_eq!(dump["args"][3], "--resume", "{dump:#}");
     assert_eq!(
         contract_of(&dump),
         None,
