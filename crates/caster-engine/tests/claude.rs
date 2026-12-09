@@ -1633,6 +1633,43 @@ fn a_brief_refused_twice_fails() {
 }
 
 #[test]
+fn a_brief_failing_lint_twice_keeps_its_findings_in_the_error() {
+    // The step's error names what the lint found, not only that it found something.
+    let project = Project::new();
+    project.plan_slice(S1, "Add the greeting");
+    project.push();
+    let before = project.git(&["rev-parse", "HEAD"]);
+    let placeholder = brief(S1, "Add the greeting", FILE).replace("# G1-S1: Add the greeting", "# G1-S1: <title>");
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-brief",
+        &[
+            init(),
+            result("Here it is.", Some(json!({"brief": placeholder.clone()}))),
+        ],
+        &[],
+    );
+    queue.push(
+        "02-brief-again",
+        &[init(), result("Again.", Some(json!({"brief": placeholder})))],
+        &[],
+    );
+    let step = run_until_ended(&project, agents(), &queue, StepKind::Brief);
+    assert_eq!(step.state, StepState::Failed, "{step:#?}");
+    let error = step.error.clone().unwrap();
+    assert!(
+        error.starts_with(&format!(
+            "the output still fails after it was sent back once: `caster brief lint {S1}` found "
+        )),
+        "{error}"
+    );
+    assert!(error.contains("in the brief you returned: - PLACEHOLDER"), "{error}");
+    assert!(!error.contains("Return the whole corrected brief"), "{error}");
+    assert_eq!((step.refused, step.lint_rounds), (0, 1), "{step:#?}");
+    assert_eq!(project.git(&["rev-parse", "HEAD"]), before, "nothing committed");
+}
+
+#[test]
 fn a_failed_start_removes_its_token() {
     let project = Project::new();
     project.briefed(S1, "Add the greeting", FILE);

@@ -1130,6 +1130,16 @@ fn quote(text: &str) -> String {
     redact(&out)
 }
 
+/// A message sent back to a session, on one line for a step's error: its lines trimmed and joined by a space, the
+/// request to return the brief again left out, so what was wrong (a lint's findings, after its first line) stays.
+fn one_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != BRIEF_AGAIN)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn minutes(n: u32) -> Duration {
     Duration::from_secs(u64::from(n.max(1)) * 60)
 }
@@ -2285,7 +2295,7 @@ impl ClaudeAgents {
                         s,
                         AgentEnd::failed(format!(
                             "the output still fails after it was sent back once: {}",
-                            quote(&msg)
+                            quote(&one_line(&msg))
                         )),
                         Some(&r.session_id),
                     ),
