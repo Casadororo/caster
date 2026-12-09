@@ -918,6 +918,16 @@ fn content(bytes: &[u8]) -> (String, u64) {
     lfs_pointer(bytes).unwrap_or_else(|| (caster_io::fsx::sha256_hex(bytes), bytes.len() as u64))
 }
 
+/// The format a file's reading failed against, for a reason `why` that it does not parse: ` (<format>)`, else
+/// nothing. A slice's fixer, or the owner, learns from the refusal what the file should hold.
+fn format_hint(why: &str, format: &str) -> String {
+    if why.starts_with("does not parse") {
+        format!(" ({format})")
+    } else {
+        String::new()
+    }
+}
+
 /// A rubric or mutant specs as read, or why they cannot be: absent reads as empty.
 fn spec_text(blob: Blob) -> Result<String, String> {
     match blob {
@@ -936,7 +946,7 @@ fn spec_text(blob: Blob) -> Result<String, String> {
 /// lint's findings on every item the slice adds or changes (`caster_formats::rubric`: its id, unique, and what it
 /// says), and a golden such an item names that is no file in what the merge carries.
 fn rubric(repo: &Repo, at: Carried<'_>, head: &str, path: &str, specialist: &str) -> Result<Found, CasterError> {
-    use caster_formats::rubric::{golden_ok, lint_ids, lint_item, parse};
+    use caster_formats::rubric::{FORMAT, changed, golden_ok, lint_changed, parse};
     let mut out = Found::new();
     let read = |blob: Blob| spec_text(blob).and_then(|t| parse(&t).map_err(|e| format!("does not parse: {e}")));
     let old = match read(blob_at(repo, head, path, true)?) {
@@ -955,7 +965,10 @@ fn rubric(repo: &Repo, at: Carried<'_>, head: &str, path: &str, specialist: &str
     let new = match read(carried(repo, at, path, true)?) {
         Ok(r) => r,
         Err(why) => {
-            out.push((format!("the rubric the merge would carry {why}"), None));
+            out.push((
+                format!("the rubric the merge would carry {why}{}", format_hint(&why, FORMAT)),
+                None,
+            ));
             return Ok(out);
         }
     };
@@ -996,34 +1009,14 @@ fn rubric(repo: &Repo, at: Carried<'_>, head: &str, path: &str, specialist: &str
             }
         }
     }
-    // The items the integration head holds as they are, each matched once: the lint judges only what the slice adds
-    // or changes, so an item the owner wrote earlier never blocks a merge; an id is judged again when an item of it
-    // is added or changed.
-    let mut pool: Vec<&RubricItem> = old.item.iter().collect();
-    let kept: BTreeSet<usize> = new
-        .item
-        .iter()
-        .enumerate()
-        .filter_map(|(n, item)| {
-            let at = pool.iter().position(|o| *o == item)?;
-            pool.swap_remove(at);
-            Some(n)
-        })
-        .collect();
-    let touched = |n: usize| {
-        let id = new.item[n].id.trim();
-        (0..new.item.len()).any(|m| !kept.contains(&m) && new.item[m].id.trim() == id)
-    };
-    for f in lint_ids(&new, specialist).into_iter().filter(|f| touched(f.index)) {
+    // The lint judges only what the slice adds or changes (`lint_changed`, which `lane commit` runs too, so a lane
+    // hears of it before its merge): an item the integration head holds as it is, each matched once, never blocks a
+    // merge; an id is judged again when an item of it is added or changed.
+    for f in lint_changed(&old, &new, specialist) {
         out.push((format!("rubric {f}"), None));
     }
-    for (n, item) in new.item.iter().enumerate() {
-        if kept.contains(&n) {
-            continue;
-        }
-        for f in lint_item(n, item) {
-            out.push((format!("rubric {f}"), None));
-        }
+    for n in changed(&old, &new) {
+        let item = &new.item[n];
         let golden = item.golden.trim();
         if !golden.is_empty() && golden_ok(golden) {
             let file = format!("specialists/{specialist}/proof/{golden}");
@@ -1065,7 +1058,13 @@ fn mutants(repo: &Repo, at: Carried<'_>, head: &str, path: &str) -> Result<Found
     let new = match read(carried(repo, at, path, true)?) {
         Ok(m) => m,
         Err(why) => {
-            out.push((format!("the mutant specs the merge would carry {why}"), None));
+            out.push((
+                format!(
+                    "the mutant specs the merge would carry {why}{}",
+                    format_hint(&why, caster_formats::exam::MUTANTS_FORMAT)
+                ),
+                None,
+            ));
             return Ok(out);
         }
     };

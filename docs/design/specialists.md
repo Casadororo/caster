@@ -1191,6 +1191,11 @@ severity, a plain golden path; a floor, not a judge of intent), and a golden suc
 merge carries. An item the integration head holds as it is is not linted again. A hire commits `proof/rubric.toml`,
 and for the `visual` kind `proof/mutants.toml`, with no entry and a header that gives this format and the lint's
 rules, and the preparation slices that write them are told to follow it: nothing else a slice reads shows it.
+`lane commit` reads the proof files a lane changes the same way before its gate (`caster_flow::exam::lane_problems`,
+the rubric's lint through the one `caster_formats::rubric::lint_changed` the ratchet uses): an exam, rubric or mutant
+specs that does not parse, an exam that does not lint, or a rubric item the lane adds or changes that does not lint or
+names a golden that is no file is refused there (`EXAM_INVALID`), where the lane can fix it; a refusal that does not
+parse names the file's format. What a loosening can lift stays the merge's alone.
 `mutants.toml` parses strictly (`caster_formats::exam::parse_mutants`: `[[mutant]]` with `item`, `op`, `params` as
 `[low, high]` integer or number ranges, `golden`), and every spec of the integration head's must stay as it is, as
 often as it is there, compared on parsed values (an integer range respelled as numbers is another spec). A `known-bad/**` or `golden/**` file must stay with the same content (a Git LFS pointer read

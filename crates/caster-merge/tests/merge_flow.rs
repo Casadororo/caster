@@ -3331,6 +3331,8 @@ fn rubric_item_with_imperative_is_refused() {
         format!("{owner}\n[[item]]\nid = \"alpha.new\"\nquestion = \"Is the outline closed?\"\nseverity = \"nice\"\n");
     let twice =
         format!("{owner}\n[[item]]\nid = \"alpha.tone\"\nquestion = \"Is the tone warm?\"\nseverity = \"nice\"\n");
+    // A rubric in another layout (the exam's `[items."<id>"]`) does not parse; the refusal says what one holds.
+    let layout = format!("{owner}\n[items.\"alpha.new\"]\nquestion = \"Is the outline closed?\"\n");
     let mut head = GUARD_HEAD.to_vec();
     head[0] = ("rubric.toml", owner.as_str());
     let w = guard_world(
@@ -3338,6 +3340,7 @@ fn rubric_item_with_imperative_is_refused() {
         &[
             ("DOC0-S1", &[("rubric.toml", added.as_str())], &[]),
             ("DOC0-S2", &[("rubric.toml", twice.as_str())], &[]),
+            ("DOC0-S3", &[("rubric.toml", layout.as_str())], &[]),
         ],
     );
     allowed_at_head(&w, "DOC0-S1");
@@ -3348,6 +3351,17 @@ fn rubric_item_with_imperative_is_refused() {
         "DOC0-S2",
         &rubric,
         "rubric RB001 alpha.tone: repeats an earlier item's id",
+    );
+    allowed_at_head(&w, "DOC0-S3");
+    let msg = guard_refused(
+        &w,
+        "DOC0-S3",
+        &rubric,
+        "the rubric the merge would carry does not parse",
+    );
+    assert!(
+        msg.contains("unknown field `items`") && msg.contains("(a rubric is `[[item]]` tables"),
+        "{msg}"
     );
 }
 

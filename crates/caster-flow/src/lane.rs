@@ -607,6 +607,8 @@ fn is_protected(site: &Site, branch: &str) -> bool {
 
 /// `lane commit <ID> -m SUMMARY`: stages every change of the lane worktree and commits it with the lane subject
 /// and trailers through the main root's hooks dir (absolute), then confirms a gate pass exists for the new tree.
+/// Before the gate it refuses (`EXAM_INVALID`) proof files the merge would refuse whatever the owner allows
+/// ([`crate::exam::lane_problems`]): the lane can still fix them, the merge's refusal reaches only the owner.
 pub(crate) fn commit_op(ctx: &Ctx, input: LaneCommitInput) -> Result<LaneCommitOutput, CasterError> {
     let site = Site::open(ctx)?;
     let id = site.slice(&input.id)?;
@@ -650,6 +652,17 @@ pub(crate) fn commit_op(ctx: &Ctx, input: LaneCommitInput) -> Result<LaneCommitO
     let staged = git_raw(ctx, &top, &["diff", "--cached", "--quiet", "--no-ext-diff"])?;
     if staged.code == Some(0) {
         return Err(usage(format!("nothing to commit in {}", slash(&top))));
+    }
+    let problems = crate::exam::lane_problems(&site, &top);
+    if !problems.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::ExamInvalid,
+            format!(
+                "nothing committed: the merge would refuse these proof files whatever the owner allows, so the lane \
+                 fixes them and runs lane commit again: {}",
+                one_line(&problems.join("; "), 2000)
+            ),
+        ));
     }
     let common = git.common_dir()?;
     let g = gate_cfg(&site, &top)?;

@@ -38,6 +38,12 @@ pub fn exam_path(id: &str) -> String {
     format!("specialists/{id}/proof/exam.toml")
 }
 
+/// The format [`parse_mutants`] reads, in a sentence, for the refusal of mutant specs that do not parse.
+pub const MUTANTS_FORMAT: &str = "mutant specs are `[[mutant]]` tables, each with `item` (the exam item that must \
+                                  fail the variant), `op` (an operator under `tools/proof/mutate/`, by its name \
+                                  without extension), `golden` (a path under `proof/`) and `params` (`<name> = \
+                                  [<low>, <high>]`), and no other key or table";
+
 /// The path of the specialist `id`'s mutant specs: `specialists/<id>/proof/mutants.toml`.
 pub fn mutants_path(id: &str) -> String {
     format!("specialists/{id}/proof/mutants.toml")

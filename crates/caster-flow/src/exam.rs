@@ -6,11 +6,14 @@
 //! (a link, a directory, a submodule), over [`EXAM_MAX_BYTES`], one that does not parse
 //! (`caster_formats::exam::parse`, strict), or git failing. The readers then go on without it, and the merge refuses
 //! what needed it (`EXAM_INVALID`, the proof gates).
+//!
+//! [`lane_problems`] is `lane commit`'s reading of the proof files a lane changes: what the merge refuses in them
+//! whatever the owner allows, caught where the lane can still fix it.
 
-use crate::site::git_raw;
+use crate::site::{Site, git_raw};
 use caster_contracts::proof::{Exam, ExamItem};
 use caster_core::config::is_specialist_id;
-use caster_formats::exam;
+use caster_formats::{exam, rubric};
 use caster_op::Ctx;
 use std::path::Path;
 
@@ -53,6 +56,122 @@ pub fn exam_at(ctx: &Ctx, root: &Path, commit: &str, id: &str) -> Option<Exam> {
         .filter(|o| o.success())?
         .stdout;
     exam::parse(&text).ok()
+}
+
+/// What the merge refuses, whatever the owner allows, in the proof files the staged index of the lane worktree `top`
+/// changes against its fork point from the integration branch (docs/design/specialists.md §7.6): for a specialist
+/// of the config at the integration head, `specialists/<id>/proof/` then, spelled exactly,
+///
+/// - `exam.toml` that does not parse or lint against that config (`EXAM_INVALID` at the merge);
+/// - `rubric.toml` that does not parse ([`rubric::FORMAT`] says what it should hold), an item it adds or changes
+///   against the integration head's rubric that does not lint ([`rubric::lint_changed`]), or a golden such an item
+///   names that is a file neither in the index nor at the integration head (`RATCHET`, never loosened);
+/// - `mutants.toml` that does not parse ([`exam::MUTANTS_FORMAT`]; `RATCHET`, never loosened).
+///
+/// Each problem reads `<path>: <why>`. What a loosening can lift (a weakened item, a changed rubric question) is the
+/// merge's alone, and so is every other path. Nothing is judged here, and the merge alone judges, when git cannot
+/// give the integration branch, the fork point or the files, or the integration head's config cannot be read: a lane
+/// that changes no proof file never meets this check.
+pub(crate) fn lane_problems(site: &Site, top: &Path) -> Vec<String> {
+    let ctx = site.ctx;
+    let branch = site.branch_ref();
+    let text =
+        |args: &[&str]| -> Option<String> { git_raw(ctx, top, args).ok().filter(|o| o.success()).map(|o| o.stdout) };
+    let Some(base) = text(&["merge-base", "HEAD", &branch]).map(|s| s.trim().to_string()) else {
+        return Vec::new();
+    };
+    if base.is_empty() {
+        return Vec::new();
+    }
+    let Some(names) = text(&[
+        "diff",
+        "--cached",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--diff-filter=AM",
+        &base,
+        "--",
+        "specialists/",
+    ]) else {
+        return Vec::new();
+    };
+    // `specialists/<id>/proof/<file>`, spelled exactly, for the three files read here.
+    let paths: Vec<(&str, &str, &str)> = names
+        .split('\0')
+        .filter_map(|path| match path.split('/').collect::<Vec<_>>().as_slice() {
+            [
+                "specialists",
+                id,
+                "proof",
+                file @ ("exam.toml" | "rubric.toml" | "mutants.toml"),
+            ] if is_specialist_id(id) => Some((path, *id, *file)),
+            _ => None,
+        })
+        .collect();
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    // The config the merge lints an exam against: the one committed at the integration head.
+    let Ok((cfg, _)) = site.committed_cfg() else {
+        return Vec::new();
+    };
+    let show = |rev: &str| text(&["cat-file", "blob", rev]);
+    let exists = |rev: &str| text(&["cat-file", "-e", rev]).is_some();
+    let mut out = Vec::new();
+    for (path, id, file) in paths {
+        if !cfg.specialists.contains_key(id) {
+            continue;
+        }
+        let Some(now) = show(&format!(":{path}")) else {
+            continue;
+        };
+        let found: Vec<String> = match file {
+            "exam.toml" => match exam::parse(&now) {
+                Err(e) => vec![format!("does not parse: {e}")],
+                Ok(x) => caster_core::proof::lint(&x, &cfg, id)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            },
+            "rubric.toml" => match rubric::parse(&now) {
+                Err(e) => vec![format!("does not parse: {e} ({})", rubric::FORMAT)],
+                Ok(new) => {
+                    // The integration head's rubric, as the merge compares with it; one that cannot be read leaves
+                    // every item judged (the merge refuses that change anyway, for the owner to fix the head's).
+                    let old = show(&format!("{branch}:{path}"))
+                        .and_then(|t| rubric::parse(&t).ok())
+                        .unwrap_or_default();
+                    let mut found: Vec<String> = rubric::lint_changed(&old, &new, id)
+                        .iter()
+                        .map(|f| format!("rubric {f}"))
+                        .collect();
+                    for n in rubric::changed(&old, &new) {
+                        let golden = new.item[n].golden.trim();
+                        if golden.is_empty() || !rubric::golden_ok(golden) {
+                            continue;
+                        }
+                        let file = format!("specialists/{id}/proof/{golden}");
+                        if !exists(&format!(":{file}")) && !exists(&format!("{branch}:{file}")) {
+                            found.push(format!(
+                                "rubric item {}: its golden {golden} is no file in the lane or on {}",
+                                caster_io::text::one_line(new.item[n].id.trim(), 80),
+                                site.branch()
+                            ));
+                        }
+                    }
+                    found
+                }
+            },
+            "mutants.toml" => match exam::parse_mutants(&now) {
+                Err(e) => vec![format!("does not parse: {e} ({})", exam::MUTANTS_FORMAT)],
+                Ok(_) => Vec::new(),
+            },
+            _ => continue,
+        };
+        out.extend(found.into_iter().map(|f| format!("{path}: {f}")));
+    }
+    out
 }
 
 /// The items `class` requires in the exam of the specialist `id` at `commit` ([`exam_at`],

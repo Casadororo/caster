@@ -279,3 +279,119 @@ fn lane_commit_resumes_a_paused_gate_and_then_commits() {
     );
     assert_eq!(w.gate_log().len(), 1, "one pass, which the commit's hook reused");
 }
+
+/// A project with the Head and one specialist, `alpha`, whose rubric on the integration branch holds an item the
+/// owner wrote that the lint would refuse; a lane worktree for [`ID`] with hooks in use, as [`lane_world`] makes.
+fn proof_lane_world() -> (World, PathBuf) {
+    let cfg = "schema = 2\n\n[project]\nid = \"fixture\"\n\n[git]\nrequire_private = false\n\n\
+               [gate]\nverify = \"echo verify\"\n\n[proof]\ninstrument_paths = [\"tools/proof/**\"]\n\n\
+               [specialists.head]\nslices = [\"G*\"]\ncharter = \"G0\"\nowns = [\"src/**\"]\n\n\
+               [specialists.alpha]\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nowns = [\"docs/**\"]\n";
+    let w = World::with_config(cfg);
+    w.repo.write(PROOF_RUBRIC, OWNER_RUBRIC);
+    GateInstallOp::run(&w.ctx(), GateInstallInput::default()).expect("gate install");
+    w.repo.git(&["add", "--all"]);
+    w.repo
+        .git(&["commit", "-q", "--no-verify", "-m", "hooks and alpha's rubric"]);
+    w.repo.git(&["config", "core.hooksPath", ".caster/hooks"]);
+    let wt = w.worktree(ID);
+    let mut i = LaneSetupInput::default();
+    i.id = Some(ID.into());
+    LaneSetupOp::run(&w.ctx_at(&wt), i).expect("lane setup");
+    (w, wt)
+}
+
+const PROOF_RUBRIC: &str = "specialists/alpha/proof/rubric.toml";
+/// The owner's rubric: one item the lint refuses (an imperative), which no lane change is judged for.
+const OWNER_RUBRIC: &str = "[[item]]\nid = \"alpha.old\"\nquestion = \"Check the outline?\"\nseverity = \"must\"\n";
+
+/// Writes `text` at `rel` in the lane worktree `wt`.
+fn put(wt: &Path, rel: &str, text: &str) {
+    let p = wt.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// What the merge refuses in a lane's proof files whatever the owner allows (docs/design/specialists.md §7.6) is
+/// refused by `lane commit` before the gate, where the lane can still fix it: a rubric that does not parse (with its
+/// format), an item it adds that does not lint or names a golden that is no file, mutant specs and an exam that do
+/// not parse; each `EXAM_INVALID`, naming the file and the problem, nothing committed and no gate run. The owner's
+/// item the lint would refuse is not judged again, and a well-formed rubric commits.
+#[test]
+fn lane_commit_refuses_proof_files_the_merge_would_refuse() {
+    let (w, wt) = proof_lane_world();
+    let before = w.git_in(&wt, &["rev-parse", "HEAD"]);
+    let refused = |want: &[&str]| {
+        let e = err(commit(&w, &wt));
+        assert_eq!(e.code, ErrorCode::ExamInvalid, "{}", e.message);
+        for s in want {
+            assert!(e.message.contains(s), "{s}: {}", e.message);
+        }
+        assert!(!e.message.contains("alpha.old"), "{}", e.message);
+        assert_eq!(w.git_in(&wt, &["rev-parse", "HEAD"]), before, "nothing was committed");
+        assert!(w.gate_log().is_empty(), "no gate ran");
+        e.message
+    };
+
+    // The layout a lane guessed: `[items."<id>"]`, as the exam has it.
+    put(
+        &wt,
+        PROOF_RUBRIC,
+        &format!("{OWNER_RUBRIC}\n[items.\"alpha.edge\"]\nquestion = \"Is the edge visible?\"\nseverity = \"must\"\n"),
+    );
+    refused(&[
+        "nothing committed",
+        "specialists/alpha/proof/rubric.toml: does not parse",
+        "unknown field `items`",
+        "a rubric is `[[item]]` tables",
+    ]);
+
+    // An added item that is not one binary question, and one whose golden is no file.
+    put(
+        &wt,
+        PROOF_RUBRIC,
+        &format!(
+            "{OWNER_RUBRIC}\n[[item]]\nid = \"alpha.edge\"\nquestion = \"Is the edge visible? Evidence: the log.\"\n\
+             severity = \"must\"\n\n[[item]]\nid = \"alpha.look\"\nquestion = \"Does it look like the golden?\"\n\
+             severity = \"should\"\ngolden = \"golden/none.png\"\n"
+        ),
+    );
+    refused(&[
+        "rubric.toml: rubric RB003 alpha.edge",
+        "rubric item alpha.look: its golden golden/none.png is no file",
+    ]);
+
+    // A well-formed rubric, but mutant specs and an exam that do not parse.
+    let rubric = format!(
+        "{OWNER_RUBRIC}\n[[item]]\nid = \"alpha.edge\"\nquestion = \"Is the edge visible?\"\nseverity = \"must\"\n"
+    );
+    put(&wt, PROOF_RUBRIC, &rubric);
+    put(
+        &wt,
+        "specialists/alpha/proof/mutants.toml",
+        "[[mutants]]\nitem = \"alpha.edge\"\n",
+    );
+    put(
+        &wt,
+        "specialists/alpha/proof/exam.toml",
+        "[items.\"alpha.edge\"]\nkind = \"judge\"\nbogus = 1\n",
+    );
+    let msg = refused(&[
+        "specialists/alpha/proof/mutants.toml: does not parse",
+        "mutant specs are `[[mutant]]` tables",
+        "specialists/alpha/proof/exam.toml: does not parse",
+    ]);
+    assert!(!msg.contains("rubric.toml"), "the rubric is fine now: {msg}");
+
+    // Without them it commits; a file under a directory that is no configured specialist is the merge's to judge.
+    std::fs::remove_file(wt.join("specialists/alpha/proof/mutants.toml")).unwrap();
+    std::fs::remove_file(wt.join("specialists/alpha/proof/exam.toml")).unwrap();
+    put(&wt, "specialists/zeta/proof/rubric.toml", "not toml [\n");
+    let c = commit(&w, &wt).expect("a well-formed rubric commits");
+    assert_eq!(c.gate.expect("the commit's gate record").result, GateResult::Pass);
+    assert_eq!(
+        w.git_in(&wt, &["show", &format!("HEAD:{PROOF_RUBRIC}")])
+            .replace('\r', ""),
+        rubric.trim_end()
+    );
+}

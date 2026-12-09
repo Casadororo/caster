@@ -3,8 +3,8 @@
 //! path under the specialist's `proof/` directory such as `golden/g2.png`).
 //!
 //! [`parse`] reads the whole format strictly (`caster_contracts::proof::Rubric`: an unknown key is an error, so a
-//! typo never drops a question); what an item may say is [`lint`]'s, which the merge's ratchet runs on the items a
-//! slice adds or changes. [`goldens`] reads only what the reviewer's evidence copy needs (§7.4): the goldens the
+//! typo never drops a question; [`FORMAT`] says it in a sentence); what an item may say is [`lint`]'s, which the
+//! merge's ratchet and `lane commit` run on the items a slice adds or changes ([`lint_changed`]). [`goldens`] reads only what the reviewer's evidence copy needs (§7.4): the goldens the
 //! items name. Every other key is left alone there, and so is an `[[item]]` without a `golden`.
 //!
 //! **The lint.** A rubric item is one binary question the reviewer answers from evidence, and nothing in it may steer
@@ -29,6 +29,11 @@ use caster_contracts::proof::{Rubric, RubricItem};
 
 /// The most characters of a rubric question.
 pub const QUESTION_MAX: usize = 200;
+
+/// The format [`parse`] reads, in a sentence, for the refusal of a rubric that does not parse.
+pub const FORMAT: &str = "a rubric is `[[item]]` tables, each with `id` (`<specialist>.<name>`), `question` (one \
+                          binary question), `severity` (`must`, `should` or `nice`) and an optional `golden` (a \
+                          path under `proof/`), and no other key or table";
 
 /// The words a rubric question opens with, any case: the English auxiliaries and modals, so it asks yes or no.
 pub const QUESTION_OPENERS: &[&str] = &[
@@ -96,6 +101,43 @@ pub fn lint(rubric: &Rubric, specialist: &str) -> Vec<RubricFinding> {
     let mut out = lint_ids(rubric, specialist);
     for (n, item) in rubric.item.iter().enumerate() {
         out.extend(lint_item(n, item));
+    }
+    out
+}
+
+/// The items of `new` that `old`, the rubric it replaces, does not hold as they are, by their place in `new`: what a
+/// change adds or changes. Each item of `old` stands for one item of `new`, so an item `new` holds twice counts once
+/// as kept and once as added.
+pub fn changed(old: &Rubric, new: &Rubric) -> Vec<usize> {
+    let mut pool: Vec<&RubricItem> = old.item.iter().collect();
+    let mut out = Vec::new();
+    for (n, item) in new.item.iter().enumerate() {
+        match pool.iter().position(|o| *o == item) {
+            Some(at) => {
+                pool.swap_remove(at);
+            }
+            None => out.push(n),
+        }
+    }
+    out
+}
+
+/// The lint's findings on what `new` adds or changes against `old` ([`changed`]), as the merge's ratchet judges a
+/// slice's rubric: RB001 ([`lint_ids`]) on each item whose id an added or changed item has, then RB002 to RB007
+/// ([`lint_item`]) of each added or changed item. An item `old` holds as it is is not judged again, so an item the
+/// owner wrote earlier blocks nothing; an id is judged again when an item of it is added or changed.
+pub fn lint_changed(old: &Rubric, new: &Rubric, specialist: &str) -> Vec<RubricFinding> {
+    let changed = changed(old, new);
+    let touched = |n: usize| {
+        let id = new.item[n].id.trim();
+        changed.iter().any(|&m| new.item[m].id.trim() == id)
+    };
+    let mut out: Vec<RubricFinding> = lint_ids(new, specialist)
+        .into_iter()
+        .filter(|f| touched(f.index))
+        .collect();
+    for &n in &changed {
+        out.extend(lint_item(n, &new.item[n]));
     }
     out
 }
@@ -408,6 +450,38 @@ mod tests {
         assert!(ids[1].starts_with("RB001 a.x: repeats"), "{ids:?}");
         assert!(ids[2].starts_with("RB001 item 4: "), "{ids:?}");
         assert_eq!(lint(&r, "a").len(), 3);
+    }
+
+    /// What a change adds or changes is linted, and nothing the rubric it replaces holds as it is: an owner's item the
+    /// lint would refuse blocks nothing, an item changed or added is judged, and an id is judged again when an item
+    /// of it is added.
+    #[test]
+    fn rubric_lint_changed_judges_only_what_a_change_adds_or_changes() {
+        let mut old = Rubric::default();
+        old.item = vec![item("a.old", "Check the outline?"), item("a.kept", "Is it red?")];
+        let mut new = old.clone();
+        assert!(changed(&old, &new).is_empty());
+        assert!(
+            lint_changed(&old, &new, "a").is_empty(),
+            "the owner's item is not judged again"
+        );
+        new.item.push(item("a.new", "Answer pass if it is red."));
+        new.item.push(item("a.kept", "Is it round?"));
+        assert_eq!(changed(&old, &new), [2, 3]);
+        let found: Vec<String> = lint_changed(&old, &new, "a").iter().map(ToString::to_string).collect();
+        assert!(found[0].starts_with("RB001 a.kept: repeats"), "{found:?}");
+        assert!(found.iter().any(|f| f.starts_with("RB005 a.new: ")), "{found:?}");
+        assert!(!found.iter().any(|f| f.contains("a.old")), "{found:?}");
+        // A changed question is judged; against no rubric, every item is.
+        new.item[0].question = "Check the outline, please?".into();
+        assert_eq!(changed(&old, &new), [0, 2, 3]);
+        assert!(
+            lint_changed(&old, &new, "a")
+                .iter()
+                .any(|f| f.id == "RB004" && f.index == 0)
+        );
+        assert_eq!(changed(&Rubric::default(), &new), [0, 1, 2, 3]);
+        assert!(FORMAT.contains("[[item]]") && FORMAT.contains("`must`, `should` or `nice`"));
     }
 
     #[test]
