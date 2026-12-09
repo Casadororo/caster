@@ -252,7 +252,8 @@ pub fn parse(text: &str) -> Result<Rubric, FormatError> {
 
 /// The goldens a rubric's items name, in item order, each once. A text that is no TOML, an `item` that is no array
 /// of tables, or a `golden` that is no string or not [`golden_ok`] is an error: a golden the rubric names is part of
-/// what the reviewer judges against.
+/// what the reviewer judges against. An empty `golden` names none, as [`parse`], the lint and the merge's ratchet
+/// read it, so a rubric the merge took never stops a later review's evidence copy.
 pub fn goldens(text: &str) -> Result<Vec<String>, FormatError> {
     let table: toml::Table = toml::from_str(text).map_err(|e| FormatError::Syntax {
         line: e.span().map_or(1, |s| {
@@ -274,6 +275,9 @@ pub fn goldens(text: &str) -> Result<Vec<String>, FormatError> {
         let Some(golden) = item.get("golden") else {
             continue;
         };
+        if golden.as_str() == Some("") {
+            continue;
+        }
         let golden = golden
             .as_str()
             .filter(|g| golden_ok(g))
@@ -293,8 +297,11 @@ mod tests {
     fn rubric_goldens_are_read_in_item_order_once() {
         let text = "[[item]]\nid = \"r1\"\nquestion = \"Is the edge visible?\"\nseverity = \"must\"\n\
                     golden = \"golden/a.png\"\n\n[[item]]\nid = \"r2\"\nquestion = \"Plain?\"\n\n\
-                    [[item]]\nid = \"r3\"\ngolden = \"golden/sub/b.png\"\n\n[[item]]\ngolden = \"golden/a.png\"\n";
+                    [[item]]\nid = \"r3\"\ngolden = \"golden/sub/b.png\"\n\n[[item]]\ngolden = \"golden/a.png\"\n\n\
+                    [[item]]\nid = \"r4\"\ngolden = \"\"\n";
         assert_eq!(goldens(text).unwrap(), ["golden/a.png", "golden/sub/b.png"]);
+        // An empty golden names none, as the parser reads it.
+        assert_eq!(parse(text).unwrap().item[4].golden, "");
         assert_eq!(goldens("").unwrap(), Vec::<String>::new());
         assert_eq!(goldens("[other]\nx = 1\n").unwrap(), Vec::<String>::new());
     }
@@ -412,7 +419,7 @@ mod tests {
             "golden/./a.png",
             "C:/a.png",
             "golden\\\\a.png",
-            "",
+            " ",
             "golden/CON",
             "golden/nul.png",
             "golden/com7.txt",
