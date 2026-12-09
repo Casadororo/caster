@@ -404,20 +404,39 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
             cmd(format!("caster slice show {}", s.id.raw)),
         ));
     }
-    // A slice that would merge but rebaselines items (specialists §6.5): the merge refuses it `REBASELINE_PENDING` at
-    // its lane head until the owner's accept of their candidate goldens, or `PROOF_MISSING` while one of them ran in
-    // no proof job (nothing to accept), so no agent and no engine step merges it meanwhile.
-    for s in i.slices.iter().filter(|s| mergeable(s)) {
+    // A slice that would merge but waits for the owner, one card per act, in the order the merge judges them: first
+    // the Allow its protected refusal at the lane head waits for (the merge checks protected paths before the proof),
+    // then its rebaseline (specialists §6.5): the merge refuses it `REBASELINE_PENDING` at its lane head until the
+    // owner's accept of their candidate goldens, or `PROOF_MISSING` while one of them ran in no proof job (nothing to
+    // accept), so no agent and no engine step merges it meanwhile. A slice waiting for both shows both: the Allow
+    // alone lets the merge refuse the rebaseline next, the accept alone leaves the protected refusal. A due proof, a
+    // block and a held exam have their own reasons and cards.
+    for s in i.slices.iter().filter(|s| would_merge(s)) {
+        let id = &s.id.raw;
+        if let Some(r) = allow.get(id) {
+            out.push(action(
+                ActionKind::AskOwner,
+                Some(id),
+                caster_io::text::one_line(
+                    &format!(
+                        "merge refused at {} for protected paths ({}): it waits for the owner's allow-protected bound \
+                         to that commit, and no merge runs until then",
+                        sha7(&r.sha),
+                        r.paths.join(", ")
+                    ),
+                    300,
+                ),
+                cmd(format!("caster merge plan {id}")),
+            ));
+        }
         let (why, d) = match rebaseline_of(i, s) {
             Rebaseline::Pending(w) => (
                 format!(
-                    "rebaselines {}: the candidate goldens its proof kept at {} wait for your accept \
-                     (REBASELINE_PENDING); look at them with `caster proof show {}`",
+                    "rebaselines {}: the candidate goldens its proof kept at {} wait for your accept                      (REBASELINE_PENDING); look at them with `caster proof show {id}`",
                     w.items.join(", "),
-                    sha8(&w.sha),
-                    s.id.raw
+                    sha8(&w.sha)
                 ),
-                cmd(format!("caster baseline accept {} {}", s.id.raw, sha8(&w.sha))),
+                cmd(format!("caster baseline accept {id} {}", sha8(&w.sha))),
             ),
             Rebaseline::Unrun(items) => (
                 format!(
@@ -426,41 +445,15 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
                      (PROOF_MISSING) until the plan entry drops them",
                     items.join(", ")
                 ),
-                cmd(format!("caster merge plan {}", s.id.raw)),
+                cmd(format!("caster merge plan {id}")),
             ),
             _ => continue,
         };
         out.push(action(
             ActionKind::AskOwner,
-            Some(&s.id.raw),
+            Some(id),
             caster_io::text::one_line(&why, 300),
             d,
-        ));
-    }
-    // A merge the owner's Allow holds back, one card each, only where nothing else holds it (a due proof, a block, a
-    // held exam and a rebaseline have their own reasons and cards).
-    for s in i
-        .slices
-        .iter()
-        .filter(|s| would_merge(s) && !matches!(rebaseline_of(i, s), Rebaseline::Unrun(_) | Rebaseline::Pending(..)))
-    {
-        let Some(r) = allow.get(&s.id.raw) else {
-            continue;
-        };
-        let id = &s.id.raw;
-        out.push(action(
-            ActionKind::AskOwner,
-            Some(id),
-            caster_io::text::one_line(
-                &format!(
-                    "merge refused at {} for protected paths ({}): it waits for the owner's allow-protected bound to \
-                     that commit, and no merge runs until then",
-                    sha7(&r.sha),
-                    r.paths.join(", ")
-                ),
-                300,
-            ),
-            cmd(format!("caster merge plan {id}")),
         ));
     }
     out.extend(rejected_cards(i.slices));
@@ -1973,6 +1966,87 @@ mod tests {
         // A refusal recorded without its commit (an older ledger) holds nothing.
         refuse(&mut w, 2, "PROTECTED_PATH_TOUCHED", "");
         assert_eq!(kinds(&w.rank(Verdict::Go)), merge);
+    }
+
+    /// A slice that rebaselines items and whose merge was refused for protected paths at its lane head waits for two
+    /// owner acts: `next` shows both cards, the Allow first (the merge judges protected paths before the proof), then
+    /// the rebaseline's, whether its items ran in no proof job (nothing to accept) or their candidates wait for the
+    /// accept. Neither card hides the other, and no merge ranks.
+    #[test]
+    fn next_shows_the_allow_and_rebaseline_cards_of_a_merge_waiting_for_both() {
+        let mut w = World::new();
+        let lane = "1111111aaaa";
+        w.plan("G1-S1", &[], "")
+            .brief("G1-S1")
+            .lane("G1-S1", lane)
+            .built("G1-S1", lane);
+        w.review("G1-S1", lane, 0);
+        w.e.plan.as_mut().unwrap().slice[0].rebaseline = vec!["alpha.check".into()];
+        let refuse = |w: &mut World, minutes: i64, code: &str| {
+            let mut r = MergeRefused::default();
+            r.id = "G1-S1".into();
+            r.code = code.into();
+            r.paths = vec!["specialists/alpha/proof/golden.txt".into()];
+            r.sha = lane.into();
+            w.event(minutes, Event::MergeRefused(r));
+        };
+        let cards = |w: &World| -> Vec<(ActionKind, String, String)> {
+            w.rank(Verdict::Go)
+                .into_iter()
+                .map(|a| (a.kind, a.why, a.do_.cmd.unwrap_or_default()))
+                .collect()
+        };
+        let allow = (
+            ActionKind::AskOwner,
+            "merge refused at 1111111 for protected paths (specialists/alpha/proof/golden.txt): it waits for the \
+             owner's allow-protected bound to that commit, and no merge runs until then"
+                .to_string(),
+            "caster merge plan G1-S1".to_string(),
+        );
+        // No receipt holds the item: nothing to accept. The protected refusal adds the Allow's card before it.
+        refuse(&mut w, 15, "PROTECTED_PATH_TOUCHED");
+        let unrun = cards(&w);
+        assert_eq!(unrun.len(), 2, "{unrun:#?}");
+        assert_eq!(unrun[0], allow);
+        assert!(
+            unrun[1]
+                .1
+                .starts_with("rebaselines alpha.check, which ran in no proof job"),
+            "{unrun:#?}"
+        );
+        assert_eq!(unrun[1].2, "caster merge plan G1-S1");
+        // A receipt ran the item and the merge refused its candidates: the accept's card follows the Allow's.
+        let mut r = caster_contracts::proof::Receipt::default();
+        r.id = "G1-S1".into();
+        r.step = "20260101-0001-proof-G1-S1".into();
+        r.lane_head = lane.into();
+        r.label = caster_contracts::proof::ReceiptLabel::Passed;
+        let mut item = caster_contracts::proof::ReceiptItem::default();
+        item.item = "alpha.check".into();
+        item.result = caster_contracts::proof::ItemResult::Pass;
+        r.items = vec![item];
+        let mut step = StepRecord::default();
+        step.step = r.step.clone();
+        step.kind = StepKind::Proof;
+        step.state = StepState::Done;
+        step.slice = Some("G1-S1".into());
+        let mut pair = caster_contracts::engine::StepProof::default();
+        pair.lane_head = lane.into();
+        pair.receipt = caster_io::receipts::receipt_digest(&r);
+        step.proof = Some(pair);
+        w.event(14, Event::ProofRan(r));
+        w.e.receipts = crate::proof::Receipts::index(&w.e.ledger, &[step]);
+        refuse(&mut w, 13, "REBASELINE_PENDING");
+        let pending = cards(&w);
+        assert_eq!(pending.len(), 2, "{pending:#?}");
+        assert_eq!(pending[0], allow);
+        assert!(
+            pending[1].1.starts_with(
+                "rebaselines alpha.check: the candidate goldens its proof kept at 1111111a wait for your accept"
+            ),
+            "{pending:#?}"
+        );
+        assert_eq!(pending[1].2, "caster baseline accept G1-S1 1111111a");
     }
 
     /// An instrument path is lifted only by an Allow bound to the refused commit, as the merge reads it: an Allow

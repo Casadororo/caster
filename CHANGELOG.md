@@ -106,6 +106,10 @@ All notable changes to caster are recorded here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **A rebaseline that also waits for an Allow shows both owner cards.** A slice whose plan entry rebaselines items
+  and whose merge was refused for protected paths at its lane head got neither card from `caster next`: the
+  rebaseline's was left out with the merge, and the Allow's for the rebaseline. It now shows the Allow's card, then
+  the accept's (or the one that says the items ran in no proof job).
 - **A debt measure that needs the screen waits for `caster machine` or the night.** The debt job over existing work
   checked only the leases other work held, so one whose regression items take `@machine/display` started by day on
   its own. It now waits as a slice's proof does: `caster next`'s machine card names its specialist, and the act (or

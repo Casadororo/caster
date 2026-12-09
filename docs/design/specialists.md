@@ -669,7 +669,9 @@ standing receipt's `proof.ran` line, that refusal, the accept (`owner::accepted_
 again for the same commit keeps new candidates and needs a new refusal and a new accept, and an accept given after
 it to the older refusal binds nothing. `next` offers the merge once so the refusal is recorded
 (`owner::rebaseline_refusal`), then an owner card whose command is the accept, then the merge again. The goldens
-themselves are written by SP19.d.
+themselves are written by SP19.d. A slice whose merge also waits for the owner's Allow of a protected refusal at its
+lane head shows both cards, the Allow's first, as the merge judges protected paths before the proof (batch-9 fix:
+the rebaseline's card had been left out with the merge, and the Allow's left out for the rebaseline).
 
 As built (SP19.d): a rebaselined item's candidate golden is the evidence of its rebaseline run, the one the plan entry
 selects (the item's first scene; its other scenes' runs keep their goldens), read through the receipt that stands and
