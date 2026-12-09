@@ -39,7 +39,8 @@ depends = ["{{ charter }}-S3"]
 owner_act = "allow, accept"
 goal = """
 Write proof/exam.toml items that cite the noise floor, propose goldens from evidence for the owner to accept, and
-write proof/mutants.toml. The kill table must show every mutant failing and every golden passing."""
+write proof/mutants.toml. Keep what the skeleton sets; each item's `affected_by` only grows (an empty list reads as
+the front's `owns` and the Head's). The kill table must show every mutant failing and every golden passing."""
 
 [[slice]]
 id = "{{ charter }}-S5"

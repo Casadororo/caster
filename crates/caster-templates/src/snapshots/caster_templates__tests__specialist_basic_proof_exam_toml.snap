@@ -3,7 +3,9 @@ source: crates/caster-templates/src/tests.rs
 expression: redact(&f.content)
 ---
 # proof/exam.toml (caster.exam/1): a skeleton. Slice S3 gives each item its threshold; the arguments stay as they
-# are (the ratchet refuses a change of them), and the instrument runs the check each one names.
+# are (the ratchet refuses a change of them), and the instrument runs the check each one names. `affected_by`, the
+# paths whose change runs an item, only grows: an empty list reads as this front's `owns` and the Head's, and the
+# ratchet refuses a slice that drops any of them.
 
 [items."alpha.tests"]
 kind        = "producer"

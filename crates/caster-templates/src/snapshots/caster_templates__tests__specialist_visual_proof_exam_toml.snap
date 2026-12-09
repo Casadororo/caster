@@ -4,6 +4,8 @@ expression: redact(&f.content)
 ---
 # proof/exam.toml (caster.exam/1): a skeleton. Slice S3 measures the noise floor and slice S4 fills the scenes,
 # the thresholds, the golden's arguments (`--from {from} --out {out}`) and the goldens in; a field set here stays.
+# `affected_by`, the paths whose change runs an item, only grows: an empty list reads as this front's `owns` and the
+# Head's, and the ratchet refuses a slice that drops any of them.
 
 [items."alpha.capture"]
 kind        = "producer"
