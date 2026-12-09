@@ -36,7 +36,7 @@ Preparation {
                 "ALP0-S3",
             ],
             owner_act: "allow, accept",
-            goal: "Write proof/exam.toml items that cite the noise floor, propose goldens from evidence for the owner to accept, and\nwrite proof/mutants.toml. Keep what the skeleton sets; each item's `affected_by` only grows (an empty list reads as\nthe front's `owns` and the Head's). The kill table must show every mutant failing and every golden passing.",
+            goal: "Write proof/exam.toml items that cite the noise floor, propose goldens from evidence for the owner to accept, and\nwrite proof/mutants.toml. Keep what the skeleton sets; each item's `affected_by` only grows, entry by entry as\nwritten (an empty list reads as the front's `owns` and the Head's). The kill table must show every mutant failing\nand every golden passing.",
         },
         PreparationSlice {
             id: "ALP0-S5",

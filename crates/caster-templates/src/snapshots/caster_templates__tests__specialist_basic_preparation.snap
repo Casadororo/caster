@@ -27,7 +27,7 @@ Preparation {
                 "ALP0-S2",
             ],
             owner_act: "allow",
-            goal: "Give the items of proof/exam.toml, which run the project tests and lints over the owned paths through the\ninstrument, their thresholds, and write the class memberships; keep each item's arguments, which the ratchet does\nnot let a slice change. Keep each item's `affected_by` or add paths to it, never drop one: an empty list reads as\nthe front's `owns` and the Head's, and the ratchet refuses a narrower one. Optionally write proof/mutants.toml with\nknown-bad variants. The kill table must show every mutant failing and the current code passing.",
+            goal: "Give the items of proof/exam.toml, which run the project tests and lints over the owned paths through the\ninstrument, their thresholds, and write the class memberships; keep each item's arguments, which the ratchet does\nnot let a slice change. Keep each item's `affected_by` or add entries to it: an empty list reads as the front's\n`owns` and the Head's, and the ratchet refuses a list that leaves out one of those entries as written (a wider glob\ndoes not stand in for it). Optionally write proof/mutants.toml with known-bad variants. The kill table must show\nevery mutant failing and the current code passing.",
         },
         PreparationSlice {
             id: "ALP0-S4",
