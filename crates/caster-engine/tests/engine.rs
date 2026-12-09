@@ -5057,6 +5057,119 @@ fn evidence_gc_drops_merged_after_keep_days() {
     read_only(&kept, false);
 }
 
+/// A proof step of the job directory `dir` (`None`: the night job's, no slice) in `state`, measuring `sha` on the
+/// integration head itself, ended `ended` (`None`: not ended).
+fn job_step(
+    project: &Project,
+    n: u32,
+    dir: Option<&str>,
+    sha: &str,
+    state: StepState,
+    ended: Option<chrono::DateTime<Utc>>,
+) -> StepRecord {
+    let mut rec = StepRecord::default();
+    rec.step = format!(
+        "20260101-{n:04}-proof{}",
+        dir.map(|d| format!("-{}", d.replace('@', "_"))).unwrap_or_default()
+    );
+    rec.kind = StepKind::Proof;
+    rec.state = state;
+    rec.slice = dir.map(str::to_string);
+    let mut pair = caster_contracts::engine::StepProof::default();
+    pair.lane_head = sha.into();
+    pair.integration = sha.into();
+    pair.subject = sha.into();
+    rec.proof = Some(pair);
+    rec.ended_at = ended;
+    store::write_step(&project.ops(), &rec).unwrap();
+    rec
+}
+
+/// Specialists §7.4, §8, §6.2: the night job's bundles (`nightly/<head>/`, its step has no slice) and a debt job's
+/// (`debt@<id>/<head>/`) are no slice's. Nothing of either goes while its job may still run, and once none runs each
+/// keeps its newest done step's bundle whatever its age, and its other done steps' for `evidence_keep_days`; a bundle
+/// no done step measured goes.
+#[test]
+fn evidence_gc_keeps_night_and_debt_bundles_by_their_own_rule() {
+    let project = Project::new();
+    let ops = project.ops();
+    let now = Utc::now();
+    let day = chrono::Duration::days(1);
+    let (old, newest, orphan) = ("1".repeat(40), "2".repeat(40), "3".repeat(40));
+    let night: Vec<std::path::PathBuf> = [&old, &newest, &orphan]
+        .iter()
+        .map(|sha| plant_bundle(&project, caster_state::proof::NIGHTLY, sha))
+        .collect();
+    let debt: Vec<std::path::PathBuf> = [&old, &newest, &orphan]
+        .iter()
+        .map(|sha| plant_bundle(&project, "debt@alpha", sha))
+        .collect();
+    // Two done steps of each, the older ended long ago, the newer also past the keep days.
+    job_step(&project, 1, None, &old, StepState::Done, Some(now - day * 400));
+    job_step(&project, 2, None, &newest, StepState::Done, Some(now - day * 100));
+    job_step(
+        &project,
+        3,
+        Some("debt@alpha"),
+        &old,
+        StepState::Done,
+        Some(now - day * 400),
+    );
+    job_step(
+        &project,
+        4,
+        Some("debt@alpha"),
+        &newest,
+        StepState::Done,
+        Some(now - day * 10),
+    );
+    // A night job and a debt job under way: their workers write bundles no done step names yet.
+    let mut running_night = job_step(&project, 5, None, &orphan, StepState::Running, None);
+    let mut running_debt = job_step(&project, 6, Some("debt@alpha"), &orphan, StepState::Running, None);
+    let gc = || caster_engine::evidence::gc(&ops, 30, now).unwrap();
+    assert_eq!(gc(), Vec::<String>::new(), "nothing of a job that may still run goes");
+    assert!(night.iter().chain(&debt).all(|b| b.exists()));
+
+    // Ended with no receipt: the bundle no done step measured goes, and the one past the keep days of a step that is
+    // not the newest; the newest done step's stays, however old, and so does one ended within the keep days.
+    running_night.state = StepState::Failed;
+    store::write_step(&ops, &running_night).unwrap();
+    running_debt.state = StepState::Failed;
+    store::write_step(&ops, &running_debt).unwrap();
+    assert_eq!(
+        gc(),
+        [
+            format!("debt@alpha/{old}"),
+            format!("debt@alpha/{orphan}"),
+            format!("nightly/{old}"),
+            format!("nightly/{orphan}"),
+        ]
+    );
+    assert!(
+        night[1].join("alpha.check/manifest.json").is_file(),
+        "the newest night bundle stays"
+    );
+    assert!(
+        debt[1].join("alpha.check/manifest.json").is_file(),
+        "the newest debt bundle stays"
+    );
+    // A `merged` line under a job's name keeps nothing more, and a slice's rules are unchanged beside them.
+    let mut m = caster_contracts::ledger::MergedEvent::default();
+    m.id = caster_state::proof::NIGHTLY.into();
+    m.sha = "c".repeat(40);
+    caster_io::ledger::Ledger::open(&ops)
+        .unwrap()
+        .append_at(
+            now,
+            caster_contracts::ledger::Event::Merged(m),
+            caster_contracts::ledger::Source::engine(),
+        )
+        .unwrap();
+    let late = plant_bundle(&project, caster_state::proof::NIGHTLY, &"4".repeat(40));
+    assert_eq!(gc(), [format!("nightly/{}", "4".repeat(40))]);
+    assert!(!late.exists() && night[1].exists() && debt[1].exists());
+}
+
 // Machine leases (SP18.b, specialists §8): `@machine/display` in a slice's `touches` and `lease = "display"` on an
 // exam item serialize the work that takes the display.
 

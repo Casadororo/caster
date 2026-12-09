@@ -26,7 +26,9 @@
 //!   goes too ([`sweep`]). The listing stays beside the step's record: what the reviewer was given.
 //! - **Retention** (`evidence gc`, no op). Once a day at a tick ([`gc_daily`]), the evidence the ops dir keeps is cut
 //!   to what may still be read ([`gc`]): an unmerged slice keeps its latest bundle, a merged one keeps all of its
-//!   bundles for `[proof] evidence_keep_days`; nothing of a slice whose proof or review step may still run goes.
+//!   bundles for `[proof] evidence_keep_days`; a job that measures the integration head itself (the night job's
+//!   `nightly`, a debt job's `debt@<specialist>`) keeps its newest bundle, and the others for `evidence_keep_days`;
+//!   nothing of a directory a proof or review step that may still run writes or reads goes.
 
 use crate::proof::{EVIDENCE_DIR, MANIFEST_FILE, full_sha, plain_part};
 use caster_contracts::engine::{StepKind, StepRecord, StepState};
@@ -699,8 +701,8 @@ pub(crate) fn gc_daily(
     Some(out)
 }
 
-/// Whether a step of `rec`'s slice may still read or write its evidence in the ops dir: a proof step that may run
-/// (its worker writes the bundle before its receipt is recorded), or a review step that may (it stages a copy from
+/// Whether `rec` may still read or write the evidence of its directory ([`evidence_dir_of`]): a proof step that may
+/// run (its worker writes the bundle before its receipt is recorded), or a review step that may (it stages a copy from
 /// the bundle at its start, and a resumed one stages afresh).
 fn reads_evidence(rec: &StepRecord) -> bool {
     matches!(rec.kind, StepKind::Proof | StepKind::Review)
@@ -708,6 +710,60 @@ fn reads_evidence(rec: &StepRecord) -> bool {
             rec.state,
             StepState::Queued | StepState::Running | StepState::WaitingOwner | StepState::Limited
         ) || (rec.state == StepState::Cancelled && rec.resumable))
+}
+
+/// The directory under `@ops/evidence/` whose bundles `rec`'s job writes or reads (`<dir>/<sha>/`,
+/// `crate::proof`): its slice part, a slice ID or a job's own name (a debt job's `debt@<specialist>`), else, for a
+/// proof step with no slice, the night job's (`caster_state::proof::NIGHTLY`). `None` for any other step with no slice.
+fn evidence_dir_of(rec: &StepRecord) -> Option<&str> {
+    match rec.slice.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => Some(s),
+        _ if rec.kind == StepKind::Proof => Some(caster_state::proof::NIGHTLY),
+        _ => None,
+    }
+}
+
+/// Whether `dir`, an entry of `@ops/evidence/`, is the directory of a job that measures the integration head itself,
+/// no slice's: the night job's (`caster_state::proof::NIGHTLY`), or one whose name holds `@` (a debt job's
+/// `debt@<specialist>`, `crate::proof::DEBT_PREFIX`), which no slice ID holds.
+fn job_dir(dir: &str) -> bool {
+    dir == caster_state::proof::NIGHTLY || dir.contains('@')
+}
+
+/// The bundles of job directory `dir` ([`job_dir`]) that stay: no receipt of a slice names them, and the merge never
+/// reads them. Its done proof steps ([`evidence_dir_of`]) measured them, each the commit it ran on (its `subject`, the
+/// integration head it measured): the newest done step's bundle stays whatever its age (the night job's newest
+/// receipt, which the failure card reports, or the measure a debt commit holds), and every other one until `keep_for`
+/// after its step ended (a step with no end stays). A bundle no done step measured is read by nothing and goes.
+fn job_keep(
+    dir: &str,
+    steps: &[StepRecord],
+    now: chrono::DateTime<chrono::Utc>,
+    keep_for: chrono::Duration,
+) -> BTreeSet<String> {
+    let done: Vec<&StepRecord> = steps
+        .iter()
+        .filter(|s| s.kind == StepKind::Proof && s.state == StepState::Done && evidence_dir_of(s) == Some(dir))
+        .collect();
+    let bundle = |s: &StepRecord| {
+        s.proof.as_ref().map(|p| {
+            let subject = p.subject.trim();
+            if subject.is_empty() {
+                p.integration.trim()
+            } else {
+                subject
+            }
+            .to_string()
+        })
+    };
+    let mut keep: BTreeSet<String> = done.last().and_then(|s| bundle(s)).into_iter().collect();
+    keep.extend(
+        done.iter()
+            .filter(|s| s.ended_at.is_none_or(|at| now < at + keep_for))
+            .filter_map(|s| bundle(s)),
+    );
+    keep.retain(|b| !b.is_empty());
+    keep
 }
 
 /// Every step record, each read whole: a record that is there and does not read (a sharing violation while it is
@@ -751,10 +807,14 @@ fn steps_whole(ops: &Path) -> Result<Vec<StepRecord>, CasterError> {
 ///   receipt names is read by nothing (a review stages, `caster evidence file` reads and the ratchet's provenance
 ///   checks only a counted receipt's runs), so a slice with no receipt keeps none;
 /// - for a merged slice, every bundle once `keep_days` went by since its newest `merged` line (`[proof]
-///   evidence_keep_days`), and none before.
+///   evidence_keep_days`), and none before;
+/// - for a job that measures the integration head itself, no slice's ([`job_dir`]: the night job's `nightly`, a debt
+///   job's `debt@<specialist>`), every bundle but its newest done step's and those of its other done steps that ended
+///   less than `keep_days` ago ([`job_keep`]); a `merged` line or a receipt under such a name counts for nothing.
 ///
-/// It removes nothing of a slice that a proof or review step may still read or write ([`reads_evidence`]), and nothing
-/// at all while a step record does not read ([`steps_whole`]). Only a directory named by a full SHA is a bundle; any
+/// It removes nothing of a directory that a proof or review step may still write or read ([`reads_evidence`],
+/// [`evidence_dir_of`]: a slice's, the night job's for a proof step with no slice, a debt job's), and nothing at all
+/// while a step record does not read ([`steps_whole`]). Only a directory named by a full SHA is a bundle; any
 /// other entry stays. It never follows a link: an `evidence` directory that is or lies under a link is left whole, a
 /// slice directory that is a link is skipped (and looked at again, with its real path, before each removal), and a
 /// bundle that is a link is removed itself; a bundle's read-only files are made writable first ([`remove_tree`]). A
@@ -781,7 +841,7 @@ pub fn gc(ops: &Path, keep_days: u32, now: chrono::DateTime<chrono::Utc>) -> Res
     let busy: BTreeSet<&str> = steps
         .iter()
         .filter(|s| reads_evidence(s))
-        .filter_map(|s| s.slice.as_deref().map(str::trim))
+        .filter_map(evidence_dir_of)
         .collect();
     let keep_for = chrono::Duration::days(i64::from(keep_days));
     let mut removed = Vec::new();
@@ -793,6 +853,7 @@ pub fn gc(ops: &Path, keep_days: u32, now: chrono::DateTime<chrono::Utc>) -> Res
             continue;
         }
         let keep: Option<BTreeSet<String>> = match merged.get(&slice) {
+            _ if job_dir(&slice) => Some(job_keep(&slice, &steps, now, keep_for)),
             Some(at) if now < *at + keep_for => None,
             Some(_) => Some(BTreeSet::new()),
             None => Some(

@@ -1044,6 +1044,12 @@ bundle no counted receipt names. A merged slice keeps all of its bundles until `
 running, waiting, limited, or cancelled to resume). An `evidence` directory that is or lies under a link is left
 whole, a slice directory that is a link is skipped, a bundle that is a link is removed itself, and no other entry is
 touched.
+The directories of the jobs that measure the integration head itself are no slice's (batch-9 fix): the night job's
+`nightly` (its step has no slice) and a debt job's `debt@<specialist>` (any name with `@`). Nothing of one goes while
+its job may still run, the same live rule keyed by the directory the step writes; then it keeps the bundle of its
+newest done step whatever its age (the night receipt the failure card reports, the measure a debt commit holds),
+each other done step's for `evidence_keep_days` after that step ended, and none that no done step measured. A
+`merged` line or a receipt under such a name keeps nothing.
 
 ### 7.5 The merge gate
 
