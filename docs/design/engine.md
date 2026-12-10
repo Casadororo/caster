@@ -337,7 +337,7 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
 
 ## 6. Scheduling and budget
 
-- **Order.** The ranking of `next`, unchanged: push, merge, decide, review, resume, checks, launches, briefs, questions. The plan step comes before briefs when the plan has no slice.
+- **Order.** The ranking of `next`, unchanged: push, merge, decide, review, resume, checks, launches, briefs, questions. The plan step comes before briefs when the plan has no slice. Briefs rank among themselves by how long they have waited: since the slice's plan commit or its last dependency's merge commit, whichever is later, oldest first, then by ID (`caster_state::next`, `ready_since`; unknown times first). Ranked by ID alone, briefs got only the agent slots left over, so a track that sorts late waited behind every other track's briefs for as long as those kept coming (acceptance pass 9: SUM0-S1, ready from the first hire, never started in stage 3).
 - **Concurrency.**
   - `[engine] max_agents` (default 2) counts running `claude` steps.
   - `lane.max_parallel` still caps lanes.

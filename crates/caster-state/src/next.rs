@@ -5,7 +5,8 @@
 //! for its receipt), reviews to run (re-reviews of stale reviews too), cut
 //! lanes to resume or relaunch, stalled lanes, launches (none during a hold, at `max_parallel`, when `touches`
 //! overlap a running lane or name a machine lease that is held or that a due proof takes ([`Leases`], specialists §8),
-//! or past a specialist's own `max_parallel`), briefs to write, and owner questions, which are
+//! or past a specialist's own `max_parallel`), briefs to write (the one that has waited longest first, so none
+//! starves), and owner questions, which are
 //! shown and never acted on: first one card per exam at the integration head that cannot be used and holds work
 //! (SP14.c: no proof, review or merge of a slice it holds ranks), the card of a failed night receipt (its `do` the
 //! owner's own request to the Head), the card of the proof jobs that wait for the machine by day (its `do` the
@@ -357,15 +358,20 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     // 8. Launches.
     out.extend(launches(i));
 
-    // 9. Briefs to write.
+    // 9. Briefs to write, the one that has waited longest first ([`ready_since`]), then in ID order. Briefs rank last,
+    //    so in ID order alone the slices of a track that sorts late waited behind every other track's briefs for as
+    //    long as those kept coming (acceptance pass 9: SUM0-S1 never started while three other fronts worked).
     let hold = caster_core::owner::hold_state(&e.ledger);
     let blocks = |role: &str| hold.active && cfg.owner.hold_blocks.iter().any(|b| b.trim() == role);
     if !blocks("brief-writer") {
-        for s in i
+        let mut ready: Vec<&SliceState> = i
             .slices
             .iter()
             .filter(|s| s.row.stage == Stage::Planned && unmet_depends(s, i.slices).is_empty())
-        {
+            .collect();
+        // Stable: the slices come in ID order, which breaks a tie.
+        ready.sort_by_key(|s| ready_since(s, i.slices));
+        for s in ready {
             out.push(action(
                 ActionKind::Brief,
                 Some(&s.id.raw),
@@ -932,6 +938,22 @@ pub(crate) fn waiting(slices: &[SliceState]) -> Vec<(&SliceState, Vec<&str>)> {
         .map(|s| (s, unmet_depends(s, slices)))
         .filter(|(_, on)| !on.is_empty())
         .collect()
+}
+
+/// Since when a planned slice whose dependencies merged has waited for its brief: the latest of its plan commit's
+/// time and its dependencies' merge commits' times, as far as the integration branch's commits say. `None` when none
+/// of them is known (a plan entry no plan commit names, and no dependency), which sorts first, so it cannot wait
+/// behind the briefs that keep coming either.
+fn ready_since(s: &SliceState, slices: &[SliceState]) -> Option<chrono::DateTime<chrono::Utc>> {
+    let merged = s
+        .facts
+        .planned
+        .iter()
+        .flat_map(|p| p.depends.iter())
+        .map(|d| d.trim())
+        .filter_map(|d| slices.iter().find(|x| x.id.raw == d))
+        .filter_map(|x| x.facts.merged_at);
+    merged.chain(s.facts.planned_at).max()
 }
 
 /// The slices a planned slice depends on that have not merged.
@@ -1850,6 +1872,61 @@ mod tests {
             ],
             "an unknown dependency never merges, so its slice waits too"
         );
+    }
+
+    /// Briefs rank by how long they have waited, since their plan commit or their last dependency's merge, then by ID.
+    /// In ID order alone a track that sorts late waited behind every other track's briefs for as long as those kept
+    /// coming (acceptance pass 9: SUM0-S1, planned with the first hire and depending on nothing, never started while
+    /// three other fronts worked).
+    #[test]
+    fn next_ranks_the_brief_that_waited_longest_first() {
+        let mut w = World::new();
+        for id in ["G1-S1", "G1-S2", "H1-S1", "Y2-S1", "Z9-S1", "Z9-S2", "Z9-S3"] {
+            w.plan(id, &[], "");
+        }
+        let p = w.e.plan.as_mut().unwrap();
+        for (id, deps) in [("G1-S2", vec!["Y2-S1", "G1-S1"]), ("Z9-S3", vec!["Z9-S1"])] {
+            let s = p.slice.iter_mut().find(|s| s.id == id).unwrap();
+            s.depends = deps.into_iter().map(str::to_string).collect();
+        }
+        // Newest first, as the integration branch's log reads.
+        let commit = |minutes: i64, sha: &str, subject: &str, planned: &[&str]| {
+            let mut c = CommitInfo::default();
+            c.sha = sha.into();
+            c.subject = subject.into();
+            c.when = Some(World::now() - Duration::minutes(minutes));
+            c.trailers = planned
+                .iter()
+                .map(|id| ("Caster-Plan".to_string(), id.to_string()))
+                .collect();
+            c
+        };
+        w.e.commits = vec![
+            commit(5, &"a".repeat(40), "Plan H1: plan H1-S1 again", &["H1-S1"]),
+            commit(10, &"b".repeat(40), "G1-S1 merged (claude 1111111): slice G1-S1", &[]),
+            commit(40, &"c".repeat(40), "Plan H1: plan H1-S1", &["H1-S1"]),
+            commit(50, &"d".repeat(40), "Plan G1: plan G1-S1, G1-S2", &["G1-S1", "G1-S2"]),
+            commit(55, &"f".repeat(40), "Y2-S1 merged (claude 2222222): slice Y2-S1", &[]),
+            commit(
+                60,
+                &"e".repeat(40),
+                "Plan Z9: plan Z9-S1, Z9-S2, Z9-S3",
+                &["Z9-S1", "Z9-S2", "Z9-S3"],
+            ),
+        ];
+        let briefs = |w: &World| -> Vec<String> {
+            w.rank(Verdict::Go)
+                .into_iter()
+                .filter(|a| a.kind == ActionKind::Brief)
+                .filter_map(|a| a.id)
+                .collect()
+        };
+        // Z9's two have waited 60 minutes (in ID order), H1-S1 40 (since its first plan commit), G1-S2 since the later
+        // of its dependencies merged, 10 minutes ago; Z9-S3 waits for Z9-S1.
+        assert_eq!(briefs(&w), ["Z9-S1", "Z9-S2", "H1-S1", "G1-S2"]);
+        // A slice no plan commit names and that depends on nothing: its wait is not known, so it does not wait more.
+        w.plan("M5-S1", &[], "");
+        assert_eq!(briefs(&w), ["M5-S1", "Z9-S1", "Z9-S2", "H1-S1", "G1-S2"]);
     }
 
     #[test]

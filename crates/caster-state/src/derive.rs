@@ -19,6 +19,10 @@ use std::collections::{BTreeMap, BTreeSet};
 #[non_exhaustive]
 pub struct SliceFacts {
     pub planned: Option<PlannedSlice>,
+    /// When the slice was planned: the time of the oldest plan commit on the integration branch that names it.
+    pub planned_at: Option<DateTime<Utc>>,
+    /// When it merged: the time of its merge commit on the integration branch.
+    pub merged_at: Option<DateTime<Utc>>,
     /// `<paths.briefs>/<ID>.md`, when it is committed on the integration branch.
     pub brief_path: Option<String>,
     /// The newest commit that briefed the slice.
@@ -276,13 +280,14 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
                 for id in ids {
                     if let Some(a) = map.get_mut(&id.raw) {
                         a.hit(Stage::Planned, src, format!("plan commit {s7}"), cm.when);
+                        a.facts.planned_at = a.facts.planned_at.into_iter().chain(cm.when).min();
                     }
                 }
             }
             CommitKind::Merge { id, executor, source } => {
                 if let Some(a) = map.get_mut(&id.raw) {
                     a.hit(Stage::Merged, src, format!("merge commit {s7} on {branch}"), cm.when);
-                    merged_facts(a, &cm.sha, pushed(&cm.sha));
+                    merged_facts(a, &cm.sha, cm.when, pushed(&cm.sha));
                     if pushed(&cm.sha) {
                         a.hit(
                             Stage::Pushed,
@@ -308,7 +313,7 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
                         cm.when,
                     );
                     if a.facts.merge_sha.is_none() {
-                        merged_facts(a, &cm.sha, pushed(&cm.sha));
+                        merged_facts(a, &cm.sha, cm.when, pushed(&cm.sha));
                     }
                     a.add_lane_commit(&cm.sha);
                     if pushed(&cm.sha) {
@@ -690,8 +695,9 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
 }
 
 /// A merge (or legacy direct) commit's facts.
-fn merged_facts(a: &mut Acc, sha: &str, pushed: bool) {
+fn merged_facts(a: &mut Acc, sha: &str, when: Option<DateTime<Utc>>, pushed: bool) {
     a.facts.merge_sha = Some(sha.to_string());
+    a.facts.merged_at = when;
     a.facts.pushed = pushed;
 }
 

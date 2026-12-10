@@ -106,6 +106,7 @@ All notable changes to caster are recorded here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **A brief no longer waits behind every other track's.** `caster next` listed the briefs to write by slice ID, and the engine starts them only with the agent slots left over, so a track whose ID sorts late (a hire's front planned first, depending on nothing) waited behind every other front's briefs for as long as those kept coming. Briefs now rank by how long they have waited, since the slice's plan commit or its last dependency's merge, oldest first, then by ID.
 - **A protected merge keeps its two tries after the owner's Allow.** The expected `PROTECTED_PATH_TOUCHED` refusal counted as a failed try of the merge, so one more refusal after the Allow (a `RATCHET`, a failed gate) left the merge to the owner at once, until the engine was restarted. A merge refusal that waits for an owner act (`PROTECTED_PATH_TOUCHED`, the Allow; `REBASELINE_PENDING`, the accept), which `caster next` holds the merge for, no longer counts: the merge has its full tries after the act. The same refusal twice in a row still counts, so a merge ranked while its refusal stands does not loop.
 - **A rebaseline that also waits for an Allow shows both owner cards.** A slice whose plan entry rebaselines items
   and whose merge was refused for protected paths at its lane head got neither card from `caster next`: the
