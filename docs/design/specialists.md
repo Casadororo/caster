@@ -713,8 +713,8 @@ keeps its table.
 As built (SP19.e): the environment a specialist's goldens were captured in is `specialists/<id>/proof/env.toml`
 (`GoldenEnv`: `measured`, the integration head; `step`; `golden`, the directories; `[fingerprint]`, the receipt
 fingerprint), one per specialist, written only by the engine (the ratchet refuses a slice that creates, changes or
-deletes it). A specialist without one is not tracked: nothing is `env_changed` and nothing is re-measured (SP19.d's
-accepted goldens should write it). A proof job reads the records of its baseline runs' specialists at its start
+deletes it). A specialist without one is not tracked: nothing is `env_changed` and nothing is re-measured (until an
+accepted rebaseline writes it). A proof job reads the records of its baseline runs' specialists at its start
 (`ProofJob.env`); a baseline run judged `pass` or `fail` whose specialist's record holds another fingerprint digest
 than the step's ends `env_changed` (`caster_core::proof::env_changed_item`), never in report mode, never a metric or
 static item, never under a fingerprint not measured whole (no OS, or a command that failed or timed out:
@@ -745,6 +745,18 @@ staged merge waits. A golden directory not captured again (its run did not pass,
 under the new record, named on the card: its baseline item is judged against it again, which errs toward failing.
 No FLIP map yet: the card names the files whose bytes changed.
 
+As built (batch-10, SP19.d with SP19.e): the accept that writes a specialist's goldens into the merge also writes its
+`env.toml` when the integration head holds none (no entry of that name, in any case), recording the fingerprint of
+the receipt whose candidates become the goldens, its integration head as `measured`, its step and the golden
+directories written (`caster_merge::proof::EnvRecord`); a fingerprint not measured whole records none. The stage
+writes it after the goldens and stages it, refused `POLICY_DENIED` when git would stage other bytes, and finish counts
+it as the accept's only while the worktree holds those bytes. So the first accepted rebaseline starts tracking the
+specialist's environment: a later run under it is judged, a run under another one is `env_changed` and re-measured.
+A record the head holds is kept as it is: under the same fingerprint a rewrite would only make receipts stale, and
+under another one the specialist's other goldens were captured under the old one, so the re-measure the engine runs
+for the new fingerprint (the accepted rebaseline spends any re-measure already waiting, as it changes `proof/`)
+captures every golden again, the accepted ones too, and records it.
+
 As built (SP19.f): the app's accept card. `owner state` lists each rebaseline that waits (`rebaseline`: slice, items,
 the refused commit in full, the proof step and the commit its runs measured), read by the rule of `next`'s card
 (`next::rebaseline_at`) for the slices `next` would merge (no proof due, none held or blocked); `proof show` marks
@@ -757,6 +769,21 @@ takes the commit and the proof step the card rendered, never forwards them, and 
 state`'s row no longer names both, before the native dialog and again after the confirm; the op checks the commit once
 more (`owner::refused_commit_of`). An approval act: refused while a proof job runs. The card's frame takes any receipt
 and commit, for the re-measure's card later.
+
+As built (batch-10, SP19.e with SP19.f): the re-measure's card. `owner state` lists the re-measure that waits
+(`remeasure`, at most one: the newest re-measure receipt that counts, under the newest whole receipt's fingerprint, no
+`accept` of its head recorded after it, its specialists' records at the integration head still another fingerprint):
+the head in full, its proof step and subject, the specialists, how each fingerprint changed, and each golden directory
+it captures again with its run (`caster_core::proof::remeasure_runs` at the re-measured head), or why one is kept as
+the engine's accept keeps it (its run did not pass, its manifest does not read, or it lacks a file the golden holds;
+the engine alone also checks each file's bytes). `proof show remeasure` and `evidence file remeasure` read the
+re-measures' receipts as a slice's, listing as `baseline` the files of each directory captured again. Needs you draws
+one card: per directory, the run's files beside the golden files they replace (only the files the golden holds: the
+capture adds none), and each kept directory with why. *Accept…* (`act_remeasure_accept`) is enabled once the card read
+the receipt and holds the run of every directory it captures; it takes the head and the proof step the card rendered,
+never forwards them, refuses, writing nothing, when `owner state`'s row no longer names both, before the native dialog
+and again after the confirm, and records `caster baseline accept --env` with the head in full. An approval act:
+refused while a proof job runs. The noise floors' values stay on the engine's question card.
 
 A change of taste ("menos saturado") is a charter change of the standards (one Allow) plus a production slice with
 `rebaseline` items (one accept). A sweep listing merged work that fails the new reference comes later.

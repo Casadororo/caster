@@ -4720,6 +4720,154 @@ fn accepted_goldens_land_in_the_merge_commit() {
         format!("{GOLDEN}/result.json\n{GOLDEN}/tone.txt")
     );
     assert!(w.dirty().is_empty(), "{}", w.dirty());
+    // Its receipts recorded no fingerprint, so the accept wrote no environment record (SP19.e).
+    assert!(!w.root().join(ALPHA_PROOF).join("env.toml").exists());
+}
+
+/// Specialists §6.5 (SP19.d with SP19.e): the accept that writes a specialist's goldens also writes its `env.toml`
+/// when the integration head has none, recording the fingerprint of the receipt whose candidates become the goldens,
+/// so a later run under that environment is judged and a run under another one is `env_changed`. Finish counts the
+/// record as the accept's only while it holds those bytes. A record the head holds is kept as it is (the re-measure
+/// recaptures every golden under a new fingerprint), and a fingerprint not measured whole writes none.
+#[test]
+fn accepted_goldens_write_the_env_record() {
+    use caster_contracts::proof::{ExamItem, ExamTier, Fingerprint, FingerprintLine, ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    const PLAN: &str = "docs/process/plan.toml";
+    const GOLDEN: &str = "specialists/alpha/proof/golden/alpha.tone";
+    let env_path = format!("{ALPHA_PROOF}/env.toml");
+    let fingerprint = |tool: &str| {
+        let mut line = FingerprintLine::default();
+        line.command = "tool --version".into();
+        line.output = tool.into();
+        let mut f = Fingerprint::default();
+        f.os = "testos 1".into();
+        f.commands = vec![line];
+        f
+    };
+    // A world whose integration head holds alpha's exam, a golden of alpha.tone and, when given, `record` as alpha's
+    // env.toml; DOC1-S1 rebaselines alpha.tone, and its proof step kept a candidate under `measured`, its table passing,
+    // with the owner's accept bound to its lane head.
+    let world = |record: Option<&str>, measured: Fingerprint| {
+        let entry =
+            format!("[[slice]]\nid = \"{ID}\"\ntitle = \"Fixture slice {ID}\"\nrebaseline = [\"alpha.tone\"]\n");
+        let repo = caster_testkit::FixtureRepo::new("main")
+            .config(&charter_config())
+            .brief(ID);
+        repo.write(ALPHA_EXAM_PATH, PROOF_EXAM);
+        repo.write(PLAN, &entry);
+        repo.write(&format!("{GOLDEN}/tone.txt"), "the old tone\n");
+        if let Some(text) = record {
+            repo.write(&env_path, text);
+        }
+        repo.git(&["add", "--", "specialists", PLAN]);
+        let repo = repo
+            .commit(
+                "Owner 2026-01-01: alpha's exam, its golden and the plan",
+                &[("Caster-Stage", "owner")],
+            )
+            .push()
+            .lane(ID, &[("docs/guide/a.md", "guide\n")]);
+        let w = World::new(repo);
+        reviewed(&w, ID);
+        let lane = w.repo.lane_head(ID).unwrap().to_string();
+        let head = w.repo.head();
+        let mut r = proof_receipt(
+            ID,
+            &lane,
+            &head,
+            "001",
+            &[("alpha.style", ItemResult::Pass), ("alpha.tone", ItemResult::Fail)],
+            ReceiptLabel::Passed,
+        );
+        r.items[1].report = true;
+        r.fingerprint = measured;
+        keep_candidate(&w, &mut r, "alpha.tone", &[("tone.txt", "the new tone\n")]);
+        let t = w.kill_table(ID, &lane, "001", &[("alpha.tone", "golden/alpha.tone", true)]);
+        w.proof_and_kill_step(r.clone(), t);
+        assert_eq!(code(w.stage(ID)), ErrorCode::RebaselinePending);
+        w.accept_at(ID, &lane, true);
+        (w, r, head)
+    };
+
+    // No record at the head: the stage writes one with the receipt's fingerprint, its integration head and step, and
+    // the golden directory the accept writes, staged beside the golden.
+    let (w, r, head) = world(None, fingerprint("tool 2"));
+    w.stage(ID).expect("the accepted candidate stages");
+    let written = std::fs::read_to_string(w.root().join(&env_path)).expect("the record is written");
+    let env = caster_formats::exam::parse_env(&written).expect("the record reads back strictly");
+    assert_eq!(
+        (env.measured.as_str(), env.step.as_str(), env.golden.as_slice()),
+        (head.as_str(), r.step.as_str(), &["golden/alpha.tone".to_string()][..])
+    );
+    assert_eq!(env.fingerprint, r.fingerprint);
+    let staged = w.repo.git(&["diff", "--cached", "--name-status", "--", ALPHA_PROOF]);
+    assert!(staged.contains(&format!("A\t{env_path}")), "{staged}");
+    // Other bytes there after the stage are the lane's, which may not write alpha's files.
+    std::fs::write(w.root().join(&env_path), written.replace("tool 2", "tool 3")).unwrap();
+    let e = w.finish(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::CharterScope, "{}", e.message);
+    assert!(e.message.contains(&env_path), "{}", e.message);
+    std::fs::write(w.root().join(&env_path), &written).unwrap();
+    w.finish(ID).expect("the record is the accept's, not the lane's");
+    assert_eq!(
+        w.repo.git(&["show", &format!("HEAD:{env_path}")]).trim_end(),
+        written.trim_end()
+    );
+    assert!(w.dirty().is_empty(), "{}", w.dirty());
+    // A later baseline run under the same environment is judged; under another one it is `env_changed`.
+    let committed = caster_formats::exam::parse_env(&w.repo.git(&["show", &format!("HEAD:{env_path}")])).unwrap();
+    let records = std::collections::BTreeMap::from([(
+        "alpha".to_string(),
+        caster_io::receipts::fingerprint_digest(&committed.fingerprint),
+    )]);
+    let mut baseline = ExamItem::default();
+    baseline.tier = Some(ExamTier::Baseline);
+    let same = caster_io::receipts::fingerprint_digest(&fingerprint("tool 2"));
+    let other = caster_io::receipts::fingerprint_digest(&fingerprint("tool 3"));
+    assert!(!caster_core::proof::env_changed_item(
+        "alpha.tone",
+        &baseline,
+        &records,
+        &same
+    ));
+    assert!(caster_core::proof::env_changed_item(
+        "alpha.tone",
+        &baseline,
+        &records,
+        &other
+    ));
+
+    // A record the head holds, of another fingerprint, is kept as it is: the goldens alone change.
+    let old = format!(
+        "measured = \"{}\"\nstep = \"20260101-0009-proof-remeasure\"\ngolden = [\"golden/alpha.tone\"]\n\n\
+         [fingerprint]\nos = \"testos 0\"\n",
+        "a".repeat(40)
+    );
+    let (w, _, _) = world(Some(&old), fingerprint("tool 2"));
+    w.stage(ID).expect("the accepted candidate stages");
+    assert_eq!(std::fs::read_to_string(w.root().join(&env_path)).unwrap(), old);
+    w.finish(ID).expect("the goldens merge");
+    assert_eq!(
+        w.repo.git(&["show", &format!("HEAD:{env_path}")]).trim_end(),
+        old.trim_end()
+    );
+    assert_eq!(
+        w.repo.git(&["show", &format!("HEAD:{GOLDEN}/tone.txt")]).trim_end(),
+        "the new tone"
+    );
+
+    // A fingerprint with a command that failed records no environment.
+    let (w, _, _) = world(None, fingerprint("timed out"));
+    w.stage(ID).expect("the accepted candidate stages");
+    w.finish(ID).expect("the goldens merge");
+    assert!(!w.root().join(&env_path).exists());
+    assert!(
+        w.repo
+            .git(&["ls-tree", "--name-only", "HEAD", &format!("{ALPHA_PROOF}/")])
+            .lines()
+            .all(|l| l != env_path)
+    );
 }
 
 /// Specialists §5.4: a slice whose proof failed at two lane heads since it last passed is blocked, and the merge

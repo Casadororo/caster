@@ -50,8 +50,8 @@
 
 use crate::lane::{Lanes, charter_refused, protected_touched};
 use crate::proof::{
-    BadExam, Carried, Golden, Proven, accepted_paths, candidate_goldens, guarding_exams, invalid_exams, judge,
-    proof_refusal,
+    BadExam, Carried, EnvRecord, Golden, Proven, accepted_paths, candidate_goldens, guarding_exams, invalid_exams,
+    judge, proof_refusal,
 };
 use crate::ratchet::{self, Ratchet};
 use crate::repo::{Repo, child_env, usage, verify_command};
@@ -412,7 +412,8 @@ fn refuse_pending_protected(
         .map(|p| p.trim().trim_start_matches("./").replace('\\', "/"))
         .collect();
     let named = repo.pending_paths()?;
-    let accepted = accepted_paths(repo, &candidate_goldens(repo, cfg, id, head, source)?, &named)?;
+    let (goldens, records) = candidate_goldens(repo, cfg, id, head, source)?;
+    let accepted = accepted_paths(repo, &goldens, &records, &named)?;
     let named: Vec<String> = named.into_iter().filter(|p| !accepted.contains(p)).collect();
     let pending: Vec<String> = named
         .iter()
@@ -1040,10 +1041,10 @@ fn continue_stage(
     }
     // The goldens the owner's accept takes (SP19.d), after the picks and before `merge.regen`, which sees them; judged
     // again here, so a stage resumed after a conflict writes what the proof says now.
-    let goldens = crate::proof::accepted_goldens(repo, trusted, &lock.id, &lock.base, &lock.source)?;
+    let (goldens, records) = crate::proof::accepted_goldens(repo, trusted, &lock.id, &lock.base, &lock.source)?;
     if !goldens.is_empty() {
         let cap = u64::from(trusted.proof.evidence_cap_mb.max(1)) * 1024 * 1024;
-        write_goldens(repo, &lock.id, &goldens, cap)?;
+        write_goldens(repo, &lock.id, &goldens, &records, cap)?;
     }
     let regen = trusted.merge.regen.trim();
     if regen.is_empty() {
@@ -1114,9 +1115,16 @@ type Written = Vec<(PathBuf, Vec<u8>)>;
 /// worktree, under the merge lock, as `merge.regen`'s output is written: each golden directory made exactly the
 /// candidate's files (the old directory removed, so a file the candidate lacks goes), each file read again from its
 /// run's evidence directory without following a link and hashed against its manifest now, all of them before anything
-/// is written, at most `cap` bytes per golden. A link or reparse point on the way in the worktree is refused. The
-/// directories are staged (`git add --all`), so `merge abort` undoes them.
-fn write_goldens(repo: &Repo, id: &str, goldens: &[Golden], cap: u64) -> Result<(), CasterError> {
+/// is written, at most `cap` bytes per golden. Then each environment record of `records` (a specialist's `env.toml`
+/// that the integration head lacks, SP19.e) as its text gives it. A link or reparse point on the way in the worktree is
+/// refused. The directories and records are staged (`git add --all`), so `merge abort` undoes them.
+fn write_goldens(
+    repo: &Repo,
+    id: &str,
+    goldens: &[Golden],
+    records: &[EnvRecord],
+    cap: u64,
+) -> Result<(), CasterError> {
     let refused = |why: String| {
         CasterError::new(
             ErrorCode::ProofMissing,
@@ -1150,6 +1158,9 @@ fn write_goldens(repo: &Repo, id: &str, goldens: &[Golden], cap: u64) -> Result<
             files.push((to, bytes));
         }
         read.push((dir, files));
+    }
+    for r in records {
+        names.push((r.path.clone(), repo.blob_name(r.text.as_bytes())?));
     }
     let denied = |at: &Path| {
         CasterError::new(
@@ -1186,12 +1197,20 @@ fn write_goldens(repo: &Repo, id: &str, goldens: &[Golden], cap: u64) -> Result<
                 atomic_write(to, bytes)?;
             }
         }
+        for r in records {
+            let to = r.path.split('/').fold(repo.dir.clone(), |at, part| at.join(part));
+            if let Some(link) = caster_io::fsx::link_below(&repo.dir, &to) {
+                return Err(denied(&link));
+            }
+            atomic_write(&to, r.text.as_bytes())?;
+        }
         Ok(())
     })();
     // Staged whatever happened, so `merge abort` (a hard reset) takes back a write that stopped half-way too.
     let abort = |e: CasterError| e.with_run(&format!("caster merge abort {id}"));
-    for g in goldens {
-        let added = repo.git_text(&["--literal-pathspecs", "add", "--all", "--", &g.dir]);
+    let paths = goldens.iter().map(|g| &g.dir).chain(records.iter().map(|r| &r.path));
+    for path in paths {
+        let added = repo.git_text(&["--literal-pathspecs", "add", "--all", "--", path]);
         if written.is_ok() {
             added.map_err(abort)?;
         }

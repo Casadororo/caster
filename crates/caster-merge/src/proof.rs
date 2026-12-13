@@ -495,7 +495,8 @@ pub(crate) enum Proven {
 
 /// The proof of a slice judged at the integration head: what the receipts say, the exams whose items it selects
 /// (what a `merge.refused` line records), the older integration head a receipt that no longer stands was measured
-/// on, and the candidate goldens of the items its plan entry rebaselines, when every one of them reads.
+/// on, the candidate goldens of the items its plan entry rebaselines, when every one of them reads, and the goldens'
+/// environment records the accept writes beside them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Judged {
     pub proven: Proven,
@@ -504,6 +505,23 @@ pub(crate) struct Judged {
     /// The goldens the owner's accept takes ([`Golden`]): read whatever the accept says, so `merge finish` can tell
     /// them from the lane's paths; `merge stage` writes them only when [`Judged::proven`] is `Passed`.
     pub goldens: Vec<Golden>,
+    /// The `env.toml` records the accept writes beside [`Judged::goldens`] ([`EnvRecord`]), read as they are.
+    pub records: Vec<EnvRecord>,
+}
+
+/// The record of the environment a specialist's goldens were captured in (`specialists/<id>/proof/env.toml`,
+/// specialists §6.5, SP19.e) that the owner's accept of a rebaseline writes beside its goldens, for a specialist that
+/// has none at the integration head ([`env_records_written`]): the fingerprint of the receipt whose candidates become
+/// the goldens, so a later run under that environment is judged, not `env_changed`, and a later change of environment
+/// is re-measured.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct EnvRecord {
+    /// Its specialist.
+    pub specialist: String,
+    /// Its repository path, `specialists/<specialist>/proof/env.toml`.
+    pub path: String,
+    /// Its text, as `caster_formats::exam::render_env` writes it and `parse_env` reads it back.
+    pub text: String,
 }
 
 /// A golden directory the owner's accept writes into the merge commit (specialists §6.5, SP19.d): the candidate
@@ -708,6 +726,7 @@ pub(crate) fn judge(
                     ));
                 }
             }
+            out.records = env_records_written(repo, head, &r, &goldens)?;
             out.goldens = goldens;
             if !weak.is_empty() {
                 out.proven = Proven::Table(weak);
@@ -751,6 +770,61 @@ fn candidates(
         }
     }
     (goldens, problems)
+}
+
+/// The goldens' environment records ([`EnvRecord`]) the owner's accept writes beside `goldens`, the candidates the
+/// receipt `r` kept, at the integration head `head` (specialists §6.5, SP19.d with SP19.e): one for each of their
+/// specialists that has no `proof/env.toml` at `head` (no entry of that name, in any case), recording `r`'s
+/// fingerprint, its integration head and step, and the golden directories the accept writes for it. None when `r`'s
+/// fingerprint was not measured whole (`caster_io::receipts::fingerprint_failed`: no OS, or a command that failed),
+/// or when the record would not read back (`caster_formats::exam::parse_env`: an integration head that is no full
+/// SHA). A record `head` holds is kept as it is: under the receipt's fingerprint nothing would change but the receipts
+/// a new record makes stale, and under another one the specialist's other goldens were captured under that one, so
+/// the record stays theirs and the re-measure the engine runs for the new fingerprint captures every golden again,
+/// the accepted ones too, and records it.
+fn env_records_written(
+    repo: &Repo,
+    head: &str,
+    r: &Receipt,
+    goldens: &[Golden],
+) -> Result<Vec<EnvRecord>, CasterError> {
+    let mut out = Vec::new();
+    if goldens.is_empty() || caster_io::receipts::fingerprint_failed(&r.fingerprint) {
+        return Ok(out);
+    }
+    let mut dirs: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for g in goldens {
+        dirs.entry(g.specialist.as_str())
+            .or_default()
+            .insert(format!("golden/{}", g.item));
+    }
+    for (specialist, golden) in dirs {
+        let path = caster_formats::exam::env_path(specialist);
+        let held = repo
+            .git
+            .children(head, &format!("specialists/{specialist}/proof"))?
+            .iter()
+            .any(|e| e.path.eq_ignore_ascii_case(&path));
+        if held {
+            continue;
+        }
+        let mut env = caster_contracts::proof::GoldenEnv::default();
+        env.measured = r.integration.trim().to_string();
+        env.step = r.step.trim().to_string();
+        env.golden = golden.into_iter().collect();
+        env.fingerprint = r.fingerprint.clone();
+        let Ok(text) = caster_formats::exam::render_env(&env) else {
+            continue;
+        };
+        if caster_formats::exam::parse_env(&text).is_ok() {
+            out.push(EnvRecord {
+                specialist: specialist.to_string(),
+                path,
+                text,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// One rebaselined item's candidate golden ([`candidates`]), or why it cannot be written.
@@ -908,11 +982,31 @@ fn candidate_table(repo: &Repo, id: &str, lane: &str, r: &Receipt) -> Result<Vec
 /// lane's (SP19.d): under the golden directory of one of `goldens`, spelled exactly, either a file of the candidate
 /// whose bytes in the integration worktree have the SHA-256 its manifest gives, or a file the candidate lacks that the
 /// worktree no longer holds (the accept makes the directory the candidate's), with no link on the way, and that git
-/// stages as it is (no filter changes it). Anything else there (another spelling, other bytes: a conflict resolution
-/// or `merge.regen` that changed a golden after the stage wrote it) stays the lane's, and the merge judges it so.
-pub(crate) fn accepted_paths(repo: &Repo, goldens: &[Golden], named: &[String]) -> Result<Vec<String>, CasterError> {
+/// stages as it is (no filter changes it); or the path of one of `records`, spelled exactly, a regular file holding
+/// exactly its text with no link on the way, staged as it is. Anything else there (another spelling, other bytes: a
+/// conflict resolution or `merge.regen` that changed a golden or a record after the stage wrote it) stays the lane's,
+/// and the merge judges it so.
+pub(crate) fn accepted_paths(
+    repo: &Repo,
+    goldens: &[Golden],
+    records: &[EnvRecord],
+    named: &[String],
+) -> Result<Vec<String>, CasterError> {
     let mut out = Vec::new();
     for p in named {
+        if let Some(rec) = records.iter().find(|r| &r.path == p) {
+            let full = p.split('/').fold(repo.dir.clone(), |at, part| at.join(part));
+            let holds = caster_io::fsx::link_below(&repo.dir, &full).is_none()
+                && std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file())
+                && std::fs::read(&full).is_ok_and(|b| b == rec.text.as_bytes());
+            if holds
+                && repo.blob_name(rec.text.as_bytes())?
+                    == repo.git_text(&["hash-object", "--", p])?.trim().to_lowercase()
+            {
+                out.push(p.clone());
+            }
+            continue;
+        }
         let Some((g, rel)) = goldens
             .iter()
             .find_map(|g| p.strip_prefix(&format!("{}/", g.dir)).map(|rel| (g, rel)))
@@ -946,39 +1040,42 @@ pub(crate) fn accepted_paths(repo: &Repo, goldens: &[Golden], named: &[String]) 
 }
 
 /// The candidate goldens of slice `id` at its lane head `lane` on the integration head `head`, under `cfg`, whatever
-/// the accept says ([`Judged::goldens`]), for `merge finish` to tell the paths the stage wrote from the lane's; none,
-/// and nothing judged, for a slice whose plan entry rebaselines nothing.
+/// the accept says ([`Judged::goldens`]), and the environment records written beside them ([`Judged::records`]), for
+/// `merge finish` to tell the paths the stage wrote from the lane's; none, and nothing judged, for a slice whose plan
+/// entry rebaselines nothing.
 pub(crate) fn candidate_goldens(
     repo: &Repo,
     cfg: &ProjectConfig,
     id: &str,
     head: &str,
     lane: &str,
-) -> Result<Vec<Golden>, CasterError> {
+) -> Result<(Vec<Golden>, Vec<EnvRecord>), CasterError> {
     if entry_of(repo, head, id)?.rebaseline.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
-    Ok(judge(repo, cfg, &repo.receipts()?, &repo.accept_events()?, id, head, lane)?.goldens)
+    let j = judge(repo, cfg, &repo.receipts()?, &repo.accept_events()?, id, head, lane)?;
+    Ok((j.goldens, j.records))
 }
 
 /// The goldens the owner's accept takes for slice `id` at its lane head `lane` on the integration head `head`, under
-/// `cfg` (the config committed there), when its proof passes with the accept ([`judge`]); none for a slice whose plan
-/// entry rebaselines nothing, or whose proof does not pass (the merge refuses it, at stage and again at finish).
+/// `cfg` (the config committed there), when its proof passes with the accept ([`judge`]), and the environment records
+/// written beside them ([`EnvRecord`]); none for a slice whose plan entry rebaselines nothing, or whose proof does not
+/// pass (the merge refuses it, at stage and again at finish).
 pub(crate) fn accepted_goldens(
     repo: &Repo,
     cfg: &ProjectConfig,
     id: &str,
     head: &str,
     lane: &str,
-) -> Result<Vec<Golden>, CasterError> {
+) -> Result<(Vec<Golden>, Vec<EnvRecord>), CasterError> {
     if entry_of(repo, head, id)?.rebaseline.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let j = judge(repo, cfg, &repo.receipts()?, &repo.accept_events()?, id, head, lane)?;
     Ok(if j.proven == Proven::Passed {
-        j.goldens
+        (j.goldens, j.records)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     })
 }
 
@@ -999,6 +1096,7 @@ fn judged(
         exams: Vec::new(),
         measured_on: String::new(),
         goldens: Vec::new(),
+        records: Vec::new(),
     };
     let exams = exams_at(&repo.git, head)?;
     if exams.is_empty() {
