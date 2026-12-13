@@ -4776,6 +4776,164 @@ fn blocked_slice_is_refused_even_with_a_claimed_receipt() {
     w.stage(ID).expect("a passed receipt lifts the block");
 }
 
+/// Specialists §6.2: a specialist's own preparation slice (a step `S<n>` of its charter track an owner act opened)
+/// whose diff touches its class's paths while the exam at the integration head leaves the class's items unarmed (the
+/// hire's skeleton) merges with a receipt that holds them `not_armed`, labelled `claimed` since nothing covers the
+/// paths. A slice off the charter track, another specialist's charter slice and a charter step no act opened are held
+/// to those items and refused. Once the exam arms an item, the preparation is judged on it; the item still unarmed
+/// stays forgiven.
+#[test]
+fn own_preparation_merges_with_its_class_items_unarmed() {
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const PREP: &str = "DOC0-S3";
+    const WORK: &str = "DOC1-S1";
+    const OTHER: &str = "ART0-S1";
+    const UNOPENED: &str = "DOC0-S4";
+    const SKELETON: &str = "[items.\"alpha.capture\"]\nkind = \"producer\"\ntier = \"baseline\"\n\
+         instrument = \"bench/judges/capture.py\"\nargs = \"--scene {scene} --out {out}\"\nscenes = []\n\n\
+         [items.\"alpha.golden\"]\nkind = \"judge\"\ntier = \"metric\"\ninstrument = \"bench/judges/compare.py\"\n\
+         from = \"alpha.capture\"\n\n[classes.guide]\nrequired = [\"alpha.capture\", \"alpha.golden\"]\n";
+    let cfg = format!(
+        "{}\n[specialists.alpha.classes.guide]\npaths = [\"docs/guide/**\"]\n",
+        charter_config()
+    );
+    let ids = [PREP, WORK, OTHER, UNOPENED];
+    let mut repo = caster_testkit::FixtureRepo::new("main").config(&cfg);
+    for id in ids {
+        repo = repo.brief(id);
+    }
+    repo.write(ALPHA_EXAM_PATH, SKELETON);
+    repo.git(&["add", "--", ALPHA_EXAM_PATH]);
+    let mut repo = repo
+        .commit(
+            "Owner 2026-01-01: the hire's exam of alpha",
+            &[("Caster-Stage", "owner")],
+        )
+        .push();
+    for (n, id) in ids.iter().enumerate() {
+        let path = format!("docs/guide/page-{n}.md");
+        repo = repo.lane(id, &[(path.as_str(), "guide\n")]);
+    }
+    let w = World::new(repo);
+    for id in ids {
+        reviewed(&w, id);
+    }
+    w.hire_act("alpha", true);
+    w.charter_record(PREP, "alpha");
+    w.open_charter(OTHER, "beta");
+    let head = w.repo.head();
+    let lane = |id: &str| w.repo.lane_head(id).unwrap().to_string();
+    let unarmed = [
+        ("alpha.capture", ItemResult::NotArmed),
+        ("alpha.golden", ItemResult::NotArmed),
+    ];
+
+    // Every other slice touching the class's paths: the unarmed items fail it, as the engine labels its receipt.
+    for (n, id) in [WORK, OTHER, UNOPENED].into_iter().enumerate() {
+        w.proof_step(proof_receipt(
+            id,
+            &lane(id),
+            &head,
+            &format!("00{n}"),
+            &unarmed,
+            ReceiptLabel::Failed,
+        ));
+        let e = stage_plan_only(&w, id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ProofMissing, "{id}: {}", e.message);
+        assert!(
+            e.message.contains("alpha.capture ended not_armed"),
+            "{id}: {}",
+            e.message
+        );
+        // A `claimed` label lifts nothing for them: an exam covers the touched paths.
+        w.proof_step(proof_receipt(
+            id,
+            &lane(id),
+            &head,
+            &format!("01{n}"),
+            &unarmed,
+            ReceiptLabel::Claimed,
+        ));
+        let e = stage_plan_only(&w, id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ProofMissing, "{id}: {}", e.message);
+        assert!(
+            e.message.contains("an exam covers the touched paths"),
+            "{id}: {}",
+            e.message
+        );
+    }
+
+    // The preparation: without a receipt it waits, and a `claimed` one holding both items not armed stages.
+    let e = stage_plan_only(&w, PREP).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    w.proof_step(proof_receipt(
+        PREP,
+        &lane(PREP),
+        &head,
+        "020",
+        &unarmed[..1],
+        ReceiptLabel::Claimed,
+    ));
+    let e = stage_plan_only(&w, PREP).unwrap_err();
+    assert!(e.message.contains("alpha.golden did not run"), "{}", e.message);
+    w.proof_step(proof_receipt(
+        PREP,
+        &lane(PREP),
+        &head,
+        "021",
+        &unarmed,
+        ReceiptLabel::Claimed,
+    ));
+    assert!(proof_blockers(&w, PREP).is_empty(), "{:?}", proof_blockers(&w, PREP));
+    stage_plan_only(&w, PREP).expect("the preparation is not held to its unarmed items");
+
+    // The owner arms the capture: the receipt is stale, and the preparation is judged on the capture.
+    let armed = SKELETON.replace(
+        "scenes = []\n",
+        "scenes = [\"one\"]\nthreshold = { marks = { value = 1.0, direction = \"lower_is_tighter\" } }\n",
+    );
+    w.repo.write(ALPHA_EXAM_PATH, &armed);
+    w.repo.git(&["add", "--", ALPHA_EXAM_PATH]);
+    w.repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-02: arm the capture\n\nCaster-Stage: owner",
+    ]);
+    let head = w.repo.head();
+    let e = stage_plan_only(&w, PREP).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofStale, "{}", e.message);
+    let scene_one = |r: &mut caster_contracts::proof::Receipt| {
+        r.items[0].args.insert("scene".into(), "one".into());
+    };
+    let mut r = proof_receipt(PREP, &lane(PREP), &head, "030", &unarmed, ReceiptLabel::Failed);
+    scene_one(&mut r);
+    w.proof_step(r);
+    let e = stage_plan_only(&w, PREP).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(
+        e.message.contains("alpha.capture scene=one ended not_armed"),
+        "{}",
+        e.message
+    );
+    assert!(!e.message.contains("alpha.golden"), "{}", e.message);
+    let mut r = proof_receipt(
+        PREP,
+        &lane(PREP),
+        &head,
+        "031",
+        &[
+            ("alpha.capture", ItemResult::Pass),
+            ("alpha.golden", ItemResult::NotArmed),
+        ],
+        ReceiptLabel::Passed,
+    );
+    scene_one(&mut r);
+    w.proof_step(r);
+    w.stage(PREP)
+        .expect("the armed capture passed; the golden, still unarmed, stays forgiven");
+}
+
 // EXAM_INVALID at the integration head (SP14.c, docs/design/specialists.md §7.5): an exam an owner's commit left there
 // that does not parse, or that no longer lints against caster.toml there, refuses every slice whose work it guards
 // (its specialist's class paths and its items' `affected_by`; when it does not parse, the specialist's `owns` and the

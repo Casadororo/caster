@@ -40,6 +40,13 @@
 //! at two lane heads since it last passed, §5.4) has no passing proof until a passed receipt lifts the block. The
 //! checks come after `RATCHET`; no Allow lifts them.
 //!
+//! **A specialist's own preparation** (§6.2): in a step `S<n>` of a specialist's charter track that an owner act
+//! opened (`caster_core::proof::preparing`, the ledger's charter records), a run of an item of that specialist's exam
+//! that the exam at the integration head leaves unarmed, and that no brief line or rebaseline names, may end
+//! `not_armed` and covers nothing, so a receipt with no other covering run passes `claimed`. The merge decides which
+//! runs those are from its own selection, never from the receipt's mark; an armed item, another specialist's item and
+//! every run of any other slice must pass.
+//!
 //! **`REBASELINE_PENDING`** (§6.5): an item the plan entry rebaselines ran in report mode, its runs counting toward
 //! nothing and its evidence a candidate golden. Once every run that counts passed, each such item needs a run in the
 //! receipt that stands (`caster_core::proof::rebaseline_unrun`, else `PROOF_MISSING`: there is nothing to accept), and
@@ -72,7 +79,7 @@ use caster_contracts::config::ProjectConfig;
 use caster_contracts::ledger::LedgerLine;
 use caster_contracts::proof::{EvidenceFile, EvidenceManifest, Exam, ItemResult, Receipt};
 use caster_contracts::{CasterError, ErrorCode};
-use caster_core::config::{CharterScope, is_specialist_id};
+use caster_core::config::{CharterScope, charter_exempt, is_specialist_id};
 use caster_core::proof::{
     ProofLine, REMEASURE, Reason, Selection, env_changed, rebaseline_unrun, select, shortfall_env, stale,
 };
@@ -572,8 +579,9 @@ pub(crate) fn entry_of(repo: &Repo, rev: &str, id: &str) -> Result<Planned, Cast
 
 /// The selection of slice `id`'s lane head `lane` at the integration head `head`, under `cfg` (its config) and
 /// `exams` (its exams), for its plan entry `entry`: the inputs the engine's proof step selects from
-/// (`caster_state::proof::selection_of`). The review packet reads it too, for the items the diff affects and the
-/// rubrics it asks.
+/// (`caster_state::proof::selection_of`), whether the slice is a specialist's own preparation included
+/// (`caster_core::proof::preparing`, over the ledger's owner acts and `charter.opened` records). The review packet
+/// reads it too, for the items the diff affects and the rubrics it asks.
 pub(crate) fn selection(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -585,7 +593,22 @@ pub(crate) fn selection(
 ) -> Result<Selection, CasterError> {
     let paths = repo.git.slice_paths(head, lane)?;
     let lines = brief_lines(repo, cfg, id, head)?;
-    Ok(select(cfg, exams, &paths, &entry.class, &entry.rebaseline, &lines))
+    // The ledger is read only for a charter step of a specialist: whether an owner act opened it.
+    let events = if charter_exempt(cfg, id).is_some() {
+        repo.charter_events()?
+    } else {
+        Vec::new()
+    };
+    let preparing = caster_core::proof::preparing(cfg, id, &events);
+    Ok(select(
+        cfg,
+        exams,
+        &paths,
+        &entry.class,
+        &entry.rebaseline,
+        &lines,
+        preparing,
+    ))
 }
 
 /// The `proof:` lines of slice `id`'s brief as committed at `head` (`caster_formats::brief::proof_lines`); none when

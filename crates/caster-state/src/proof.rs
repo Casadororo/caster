@@ -5,8 +5,10 @@
 //! - **Inputs, all at the integration head.** The exams that parse there (`specialists/<id>/proof/exam.toml`, by
 //!   directory), the config committed there, every path of the slice's diff (`caster_io::gitx::Git::slice_paths`:
 //!   both sides of a rename, the merge's own reading), the plan entry's class and `rebaseline` items, and the
-//!   brief's `proof:` lines, as committed on the integration branch. A project with no exam at its integration head
-//!   reads nothing more and has no proof step.
+//!   brief's `proof:` lines, as committed on the integration branch; and from the ledger whether the slice is a
+//!   specialist's own preparation (`caster_core::proof::preparing`: its unarmed items end `not_armed` and count
+//!   toward nothing, specialists §6.2). A project with no exam at its integration head reads nothing more and has no
+//!   proof step.
 //! - **Due.** A slice built or reviewed (not merged, rejected or cut) whose selection ([`caster_core::proof::select`])
 //!   is not empty and whose lane head has no receipt that stands: none for the pair (lane head, integration head),
 //!   and none of an older integration head that still stands (`caster_core::proof::stale`, the merge's
@@ -61,8 +63,8 @@ use std::collections::BTreeMap;
 
 pub use caster_core::proof::{
     INSTRUMENT_EXTENSIONS, ProofLine, REMEASURE, Reason, RefusedLine, Remeasure, RemeasureFloor, SelectedRun,
-    Selection, Unusable, env_changed, env_changed_item, is_regression, kill_table_dir, meets, no_worse,
-    regression_runs, remeasure_runs, run_text, select, select_nightly, threshold_value, threshold_words,
+    Selection, Unusable, armed, env_changed, env_changed_item, is_regression, kill_table_dir, meets, no_worse,
+    preparing, regression_runs, remeasure_runs, run_text, select, select_nightly, threshold_value, threshold_words,
 };
 
 /// The directory of every specialist at the root of a project.
@@ -686,7 +688,9 @@ pub fn brief_lines(text: &str) -> Vec<ProofLine> {
 }
 
 /// The slice's selection at the pair ([`select`]): the integration head's exams and config, the diff's paths, the
-/// plan entry's class and `rebaseline` items, and the brief's `proof:` lines as committed at `integration`.
+/// plan entry's class and `rebaseline` items, the brief's `proof:` lines as committed at `integration`, and whether
+/// the slice is a specialist's own preparation (`caster_core::proof::preparing`, over the owner acts and
+/// `charter.opened` records of `events`, the ledger).
 pub fn selection_of(
     git: &Git,
     cfg: &ProjectConfig,
@@ -694,9 +698,10 @@ pub fn selection_of(
     integration: &str,
     lane_head: &str,
     slice: &SliceState,
+    events: &[LedgerLine],
 ) -> Result<Selection, caster_contracts::CasterError> {
     let paths = git.slice_paths(integration, lane_head)?;
-    selection_over(git, cfg, exams, integration, &paths, slice)
+    selection_over(git, cfg, exams, integration, &paths, slice, events)
 }
 
 /// [`selection_of`] over the slice's diff `paths`, read once by the caller.
@@ -707,6 +712,7 @@ fn selection_over(
     integration: &str,
     paths: &[String],
     slice: &SliceState,
+    events: &[LedgerLine],
 ) -> Result<Selection, caster_contracts::CasterError> {
     let class = slice.facts.planned.as_ref().map_or("", |p| p.class.as_str());
     let rebaseline = slice
@@ -715,7 +721,8 @@ fn selection_over(
         .as_ref()
         .map_or(&[][..], |p| p.rebaseline.as_slice());
     let lines = brief_at(git, cfg, integration, slice)?;
-    Ok(select(cfg, exams, paths, class, rebaseline, &lines))
+    let preparing = caster_core::proof::preparing(cfg, &slice.id.raw, events);
+    Ok(select(cfg, exams, paths, class, rebaseline, &lines, preparing))
 }
 
 /// Whether a slice whose diff is `paths` needs a kill table (specialists §7.6): it changes exam data
@@ -977,7 +984,7 @@ pub(crate) fn view(
             match &exams {
                 // No usable exam selects nothing, and the merge needs no receipt then.
                 Ok(x) if x.is_empty() => Ok(None),
-                Ok(x) => selection_over(&git, &cfg, x, &head, &paths, s)
+                Ok(x) => selection_over(&git, &cfg, x, &head, &paths, s, &e.ledger)
                     .and_then(|sel| {
                         let stands =
                             !sel.is_empty() && older_stands(&git, &cfg, x, receipts, &s.id.raw, &lane, &head, &sel)?;

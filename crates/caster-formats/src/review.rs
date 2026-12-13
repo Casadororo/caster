@@ -304,13 +304,14 @@ pub fn refuse_sourced(r: &Review) -> Result<(), FormatError> {
 }
 
 /// Adds the engine's findings to a reviewer's review `r` (docs/design/specialists.md §5.4), after the reviewer's own:
-/// one MUST finding with `source = "proof"` per run that did not pass (a run in report mode aside) in the newest of
-/// `receipts` (the ones that count, in ledger order) that measured the reviewed commit, `r.sha` as a full SHA, and is
-/// not `claimed`. A receipt of another lane head adds nothing, so an older lane head's never reaches a newer review; a
-/// `claimed` one proves nothing, so it neither adds findings nor hides an older failure; a `passed` one has no failing
-/// run, and a `failed` one without any (none is written so) still adds one finding. They are numbered after the
-/// review's highest number, so the reviewer can drop none of them and decide and fix run on them as on any finding. A
-/// reviewer's finding that already carries a source is refused ([`refuse_sourced`]). Returns how many it added.
+/// one MUST finding with `source = "proof"` per run that did not pass (a run in report mode, or an unarmed run of the
+/// specialist's own preparation, aside) in the newest of `receipts` (the ones that count, in ledger order) that
+/// measured the reviewed commit, `r.sha` as a full SHA, and is not `claimed`. A receipt of another lane head adds
+/// nothing, so an older lane head's never reaches a newer review; a `claimed` one proves nothing, so it neither adds
+/// findings nor hides an older failure; a `passed` one has no failing run, and a `failed` one without any (none is
+/// written so) still adds one finding. They are numbered after the review's highest number, so the reviewer can drop
+/// none of them and decide and fix run on them as on any finding. A reviewer's finding that already carries a source
+/// is refused ([`refuse_sourced`]). Returns how many it added.
 pub fn add_proof_findings(r: &mut Review, receipts: &[Receipt]) -> Result<u32, FormatError> {
     refuse_sourced(r)?;
     let sha = r.sha.trim();
@@ -322,12 +323,13 @@ pub fn add_proof_findings(r: &mut Review, receipts: &[Receipt]) -> Result<u32, F
         return Ok(0);
     };
     // A run in report mode (an item the plan entry rebaselines) is no failure of the lane: the owner judges its
-    // candidate golden, and the merge waits for that. Nor is a baseline run its goldens' environment kept from being
-    // judged (`env_changed`, §6.5): it waits for the owner's accept of the re-measure, and blocks nothing.
+    // candidate golden, and the merge waits for that. Nor is an unarmed run of the specialist's own preparation: its
+    // exam slice arms it. Nor is a baseline run its goldens' environment kept from being judged (`env_changed`, §6.5):
+    // it waits for the owner's accept of the re-measure, and blocks nothing.
     let mut found: Vec<Finding> = receipt
         .items
         .iter()
-        .filter(|i| !i.report && !matches!(i.result, ItemResult::Pass | ItemResult::EnvChanged))
+        .filter(|i| !i.report && !i.preparation && !matches!(i.result, ItemResult::Pass | ItemResult::EnvChanged))
         .map(|i| proof_finding(receipt, Some(i)))
         .collect();
     if found.is_empty() && receipt.label != ReceiptLabel::Passed {
@@ -1549,6 +1551,40 @@ mod tests {
             "{:?}",
             r.findings[0]
         );
+    }
+
+    #[test]
+    fn proof_findings_leave_out_unarmed_runs_of_own_preparation() {
+        // An unarmed run of the specialist's own preparation (specialists §6.2) is its exam slice's to arm, never a
+        // lane's failure; an unarmed run without the mark is one.
+        let head = "a".repeat(40);
+        let receipt = |runs: &[(&str, ItemResult, bool)]| {
+            let mut r = Receipt::default();
+            r.lane_head = head.clone();
+            r.label = ReceiptLabel::Passed;
+            for (item, result, preparation) in runs {
+                let mut i = ReceiptItem::default();
+                i.item = (*item).to_string();
+                i.result = *result;
+                i.preparation = *preparation;
+                r.items.push(i);
+            }
+            r
+        };
+        let mut review = Review::default();
+        review.sha = head.clone();
+        let own = receipt(&[
+            ("a.x", ItemResult::Pass, false),
+            ("a.capture", ItemResult::NotArmed, true),
+        ]);
+        let mut r = review.clone();
+        assert_eq!(add_proof_findings(&mut r, &[own]).unwrap(), 0);
+        let held = receipt(&[
+            ("a.x", ItemResult::Pass, false),
+            ("a.capture", ItemResult::NotArmed, false),
+        ]);
+        let mut r = review.clone();
+        assert_eq!(add_proof_findings(&mut r, &[held]).unwrap(), 1);
     }
 
     #[test]

@@ -23,7 +23,8 @@
 //!   run's `missing` result with its reason, never the job's failure.
 //! - **Receipt, in the tick** ([`receipt`]). The engine compares each value with the integration head's threshold
 //!   itself (`caster_core::proof::meets`); an instrument's own `pass` is never read. A timeout, crash, missing
-//!   result or unarmed item is a failure, and so is evidence over the cap (`EVIDENCE_TOO_LARGE`). The label is
+//!   result or unarmed item is a failure (an unarmed run of the slice's own preparation aside, below), and so is
+//!   evidence over the cap (`EVIDENCE_TOO_LARGE`). The label is
 //!   `passed` when every run passed and some run was selected because the diff touches an exam's class paths or an
 //!   item's `affected_by`; `claimed` when every run passed and none was (only the planner's class, a brief line or a
 //!   judge's source chose them: a display label); `failed` otherwise. A fingerprint not recorded is no receipt. One
@@ -38,6 +39,12 @@
 //!   manifest, every file hashed again): every judge reading the item must pass the golden the owner's accept would
 //!   write, and every mutant a spec makes from it must fail (it kills nothing, as the integration head does not hold
 //!   it yet). The merge wants the table this step records to pass before it asks for the accept.
+//! - **A specialist's own preparation** (§6.2). In a step `S<n>` of a specialist's charter track that an owner act
+//!   opened, a run of an item of that specialist's exam that the integration head leaves unarmed, and that no brief
+//!   line or rebaseline names (`caster_core::proof::SelectedRun::preparation`), is recorded `not_armed` as any
+//!   unarmed run, its receipt line marked `preparation` with a note saying so: it counts toward no label (nor
+//!   `covered`), no finding and no block. A receipt with nothing else to judge is `claimed`, proving nothing; the
+//!   merge selects again and decides the same runs itself.
 //! - **Fail-to-pass** (§7.3 step 8). A run selected for a class (its paths touched, or the planner's class) whose
 //!   `fail_to_pass` lists the item also runs on the integration head itself, the same overlay, its judge sources down
 //!   `from` with it; those base runs come first in the job, before the slice's own code runs in the trees. The item
@@ -189,6 +196,10 @@ pub struct Planned {
     /// It runs in report mode (module docs): its item is one the plan entry rebaselines.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub report: bool,
+    /// A run of the slice's own preparation (module docs, `caster_core::proof::SelectedRun::preparation`): ended
+    /// `not_armed`, it counts toward nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preparation: bool,
     /// A regression run (selected only by the diff touching its `affected_by`, or as a judge's source): one that
     /// fails within its specialist's debt passes as debt (§6.2). A class-required, planned or brief run never does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -880,12 +891,11 @@ fn plan_job(
         subject: subject.to_string(),
         proof: view.proof.clone(),
         covered: night
-            || due.selection.runs.iter().any(|r| {
-                !report.contains(&r.item)
-                    && r.reasons
-                        .iter()
-                        .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
-            }),
+            || due
+                .selection
+                .runs
+                .iter()
+                .any(|r| !report.contains(&r.item) && r.covers()),
         allowed: (!due.instruments.is_empty()).then(|| due.lane_head.clone()),
         measures: measures.to_string(),
         ..ProofJob::default()
@@ -907,6 +917,7 @@ fn plan_job(
             item: run.item.clone(),
             args: run.args.clone(),
             report: report.contains(&run.item),
+            preparation: run.preparation,
             // Only the diff touching its `affected_by`, or judges that are all regression runs reading it, selected
             // it: debt may cover it.
             regression: caster_state::proof::is_regression(&due.selection, i),
@@ -1657,11 +1668,17 @@ pub(crate) fn receipt(
             fail_on_base(job, &reading, &mut it);
         }
         it.report = pl.report;
+        // Only an unarmed end is the preparation's to forgive: a run that ran is judged as any other.
+        if pl.preparation && it.result == ItemResult::NotArmed {
+            it.preparation = true;
+            it.note = format!("{} (its specialist's own preparation: counts toward nothing)", it.note);
+        }
         items.push(it);
     }
-    // A run in report mode counts toward no label: its result is the owner's to judge, against the old golden. Runs
-    // not judged for their goldens' environment (§6.5) neither pass nor fail: with only them missing, it is claimed.
-    let counted: Vec<&ReceiptItem> = items.iter().filter(|i| !i.report).collect();
+    // A run in report mode counts toward no label: its result is the owner's to judge, against the old golden. Nor
+    // does an unarmed run of the slice's own preparation: nothing ran. Runs not judged for their goldens' environment
+    // (§6.5) neither pass nor fail: with only them missing, it is claimed.
+    let counted: Vec<&ReceiptItem> = items.iter().filter(|i| !i.report && !i.preparation).collect();
     let passed = counted.iter().all(|i| i.result == ItemResult::Pass);
     let env_only = counted
         .iter()
@@ -1685,9 +1702,10 @@ pub(crate) fn receipt(
     out.label = label;
     let good = counted.iter().filter(|i| i.result == ItemResult::Pass).count();
     let unjudged = counted.iter().filter(|i| i.result == ItemResult::EnvChanged).count();
-    let reported = items.len() - counted.len();
+    let reported = items.iter().filter(|i| i.report).count();
+    let preparing = items.iter().filter(|i| !i.report && i.preparation).count();
     let mut lines = vec![format!(
-        "{}: {good} of {} proof runs passed on {} (lane {}, integration {}){}{}",
+        "{}: {good} of {} proof runs passed on {} (lane {}, integration {}){}{}{}",
         label.as_str(),
         counted.len(),
         sha7(&job.subject),
@@ -1702,6 +1720,11 @@ pub(crate) fn receipt(
             0 => String::new(),
             1 => "; 1 run in report mode".to_string(),
             n => format!("; {n} runs in report mode"),
+        },
+        match preparing {
+            0 => String::new(),
+            1 => "; 1 run not armed yet in its specialist's own preparation".to_string(),
+            n => format!("; {n} runs not armed yet in their specialist's own preparation"),
         }
     )];
     for i in items.iter().filter(|i| i.report || i.result != ItemResult::Pass) {
@@ -3693,6 +3716,7 @@ mod tests {
             note: note.into(),
             base: None,
             report: false,
+            preparation: false,
             regression: false,
         }
     }
@@ -3803,6 +3827,135 @@ mod tests {
         lost[0] = ran(1, RunEnd::Missing, None, "the proof runner failed: CONFIG_INVALID: x");
         let why = receipt(&rec, &spec, &lost).unwrap_err();
         assert!(why.contains("CONFIG_INVALID"), "{why}");
+    }
+
+    /// A specialist's own preparation (§6.2): an unarmed run the selection marks counts toward no label, its line
+    /// marked and its note saying so, and a receipt with nothing else to judge is `claimed`; with a covering run that
+    /// passed it is `passed`. A marked run that ran anyway is judged as any other, and an unarmed run the selection
+    /// did not mark still fails.
+    #[test]
+    fn proof_receipt_counts_no_unarmed_run_of_own_preparation() {
+        let mut job = ProofJob {
+            slice: "A0-S3".into(),
+            integration: "a".repeat(40),
+            lane_head: "b".repeat(40),
+            subject: "c".repeat(40),
+            covered: false,
+            ..ProofJob::default()
+        };
+        for name in ["a.pass", "a.ran"] {
+            job.items.insert(name.into(), item(Some(2.0)));
+        }
+        let preparing = |item: &str, n: Option<u32>, result: ItemResult, note: &str| {
+            let mut p = planned(item, n, result, note);
+            p.preparation = true;
+            p
+        };
+        job.runs = vec![
+            preparing(
+                "a.capture",
+                None,
+                ItemResult::NotArmed,
+                "not armed: it takes {scene} and has no scenes",
+            ),
+            preparing("a.golden", None, ItemResult::NotArmed, "not armed: it has no arguments"),
+        ];
+        let mut fp = ran(1, RunEnd::Missing, None, "");
+        fp.proof.as_mut().unwrap().fingerprint = Some(Fingerprint::default());
+        let results = vec![
+            fp,
+            ran(2, RunEnd::Value, Some(2.5), ""),
+            ran(3, RunEnd::Value, Some(1.0), ""),
+        ];
+        let mut rec = StepRecord::default();
+        rec.step = "20260101-0001-proof-A0-S3".into();
+        let spec = |job: &ProofJob| JobSpec {
+            proof: Some(job.clone()),
+            ..JobSpec::default()
+        };
+        let (r, lines) = receipt(&rec, &spec(&job), &results).unwrap();
+        assert_eq!(r.label, ReceiptLabel::Claimed, "{r:#?}");
+        let got: Vec<(&str, ItemResult, bool)> = r
+            .items
+            .iter()
+            .map(|i| (i.item.as_str(), i.result, i.preparation))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a.capture", ItemResult::NotArmed, true),
+                ("a.golden", ItemResult::NotArmed, true),
+            ]
+        );
+        assert!(
+            r.items[1]
+                .note
+                .starts_with("not armed: it has no arguments (its specialist's own preparation"),
+            "{}",
+            r.items[1].note
+        );
+        assert!(
+            lines[0].starts_with("claimed: 0 of 0 proof runs passed")
+                && lines[0].ends_with("; 2 runs not armed yet in their specialist's own preparation"),
+            "{lines:#?}"
+        );
+        assert_eq!(lines.len(), 3, "each unarmed run is shown: {lines:#?}");
+
+        // Beside a covering run that passed, the receipt is `passed`.
+        job.covered = true;
+        job.runs.push(planned("a.pass", Some(2), ItemResult::Missing, ""));
+        assert_eq!(
+            receipt(&rec, &spec(&job), &results).unwrap().0.label,
+            ReceiptLabel::Passed
+        );
+        // A marked run that ran is judged: its value misses the threshold, so the receipt fails, unmarked.
+        job.runs.push(preparing("a.ran", Some(3), ItemResult::Missing, ""));
+        let (r, _) = receipt(&rec, &spec(&job), &results).unwrap();
+        assert_eq!(r.label, ReceiptLabel::Failed);
+        assert_eq!((r.items[3].result, r.items[3].preparation), (ItemResult::Fail, false));
+        // An unarmed run the selection did not mark fails as ever.
+        job.runs.truncate(3);
+        job.runs.push(planned(
+            "a.other",
+            None,
+            ItemResult::NotArmed,
+            "not armed: it has no threshold",
+        ));
+        let (r, _) = receipt(&rec, &spec(&job), &results).unwrap();
+        assert_eq!(r.label, ReceiptLabel::Failed);
+        assert!(!r.items[3].preparation);
+    }
+
+    /// `caster_core::proof::armed`, which the selection reads to mark a preparation's runs, gives the answer of the
+    /// runner's `not_armed` (`caster_formats::exam::not_armed`) for every shape of item.
+    #[test]
+    fn proof_armed_rule_matches_the_runner() {
+        let mut threshold = caster_contracts::proof::ExamThreshold::default();
+        threshold.value = Some(1.0);
+        threshold.direction = Some(caster_contracts::proof::ThresholdDirection::LowerIsTighter);
+        for args in [
+            "",
+            "  ",
+            "--out {out}",
+            "--scene {scene} --out {out}",
+            "--from {from} --out {out}",
+        ] {
+            for with_threshold in [false, true] {
+                for scenes in [&[][..], &["one"][..]] {
+                    let mut i = ExamItem::default();
+                    i.args = args.into();
+                    if with_threshold {
+                        i.threshold.insert("score".into(), threshold.clone());
+                    }
+                    i.scenes = scenes.iter().map(|s| s.to_string()).collect();
+                    assert_eq!(
+                        caster_state::proof::armed(&i),
+                        caster_flow::proof::not_armed(&i).is_none(),
+                        "{args:?} threshold {with_threshold} scenes {scenes:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// Debt over existing work (§6.2): a failing regression run passes as debt only within its entry (every failing

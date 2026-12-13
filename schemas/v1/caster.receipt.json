@@ -118,6 +118,10 @@
           "description": "It ran in report mode: its item is one the slice's plan entry rebaselines (docs/design/specialists.md §6.5),\nso its result counts toward nothing (not the label, not a finding) and its evidence is a candidate golden for\nthe owner's accept. The merge reads the plan entry, never this mark, to know which items wait for the accept.",
           "type": "boolean"
         },
+        "preparation": {
+          "description": "It ended `not_armed` in its specialist's own preparation (docs/design/specialists.md §6.2): the slice is a step\n`S<n>` of that specialist's charter track an owner act opened, and its exam at the integration head leaves the\nitem unarmed, so its result counts toward nothing (not the label, not a finding, not a block). The merge\nselects again and never reads this mark.",
+          "type": "boolean"
+        },
         "debt": {
           "description": "When it passed only as debt over existing work (docs/design/specialists.md §6.2): the `debt.toml` it failed\nwithin, `<path>@<sha8>` of the integration head that holds it; empty otherwise.",
           "type": "string"

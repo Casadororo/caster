@@ -31,6 +31,7 @@
 use crate::config::{PathScope, path_inside, paths_overlap, protected_paths};
 use crate::ids::IdGrammar;
 use caster_contracts::config::{ProjectConfig, SpecialistSection};
+use caster_contracts::ledger::LedgerLine;
 use caster_contracts::proof::{
     Exam, ExamItem, ExamLease, ExamThreshold, ExamTier, ItemResult, Receipt, ReceiptItem, ReceiptLabel,
     ThresholdDirection,
@@ -650,6 +651,25 @@ pub struct SelectedRun {
     pub args: BTreeMap<String, String>,
     /// Why it runs, sorted, at least one.
     pub reasons: Vec<Reason>,
+    /// The slice prepares this run's specialist ([`preparing`]: a step `S<n>` of its charter track an owner act
+    /// opened), its exam at the integration head leaves the item unarmed ([`armed`]), and neither a brief line nor
+    /// the plan entry's `rebaseline` names it (docs/design/specialists.md §6.2): the run ends `not_armed` and counts
+    /// toward nothing, neither the label nor a finding nor a block. An armed item, another specialist's item and
+    /// every run of any other slice are always judged.
+    pub preparation: bool,
+}
+
+impl SelectedRun {
+    /// Whether this run makes its receipt a proof of the touched paths (`passed`, not `claimed`): it is selected
+    /// because the diff touches a class's paths or the item's `affected_by`, and it is no run of the slice's own
+    /// preparation, which ends `not_armed` and proves nothing ([`SelectedRun::preparation`]).
+    pub fn covers(&self) -> bool {
+        !self.preparation
+            && self
+                .reasons
+                .iter()
+                .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
+    }
 }
 
 /// A brief's `proof:` line no exam at the integration head accepts, and why. The engine records it as a run that
@@ -713,6 +733,11 @@ impl Selection {
 /// merge's charter scope matches one (`PathScope`: case ignored, the path read as Windows reads it); a glob ending in
 /// `/` reads as `/**`, as an `owns` glob does, and a glob that does not compile matches every path, so a broken glob
 /// runs more, never less.
+///
+/// `preparing` is the specialist whose own preparation the slice is ([`preparing`]), else `None`: each run of an item
+/// of that specialist's exam that the exam leaves unarmed, which no brief line or rebaseline names, is marked
+/// [`SelectedRun::preparation`]. It is still selected, so the receipt shows it `not_armed`; it fails nothing, and the
+/// exemption ends item by item as the exam arms them (its exam slice merges).
 pub fn select(
     cfg: &ProjectConfig,
     exams: &BTreeMap<String, Exam>,
@@ -720,6 +745,7 @@ pub fn select(
     class: &str,
     rebaseline: &[String],
     lines: &[ProofLine],
+    preparing: Option<&str>,
 ) -> Selection {
     let mut runs = Runs::new();
     let planned = class.trim();
@@ -811,19 +837,51 @@ pub fn select(
         runs.add(&specialist, from, first_scene(source), Reason::Feeds(judge.clone()));
         todo.push((specialist, from.to_string()));
     }
+    let preparing = preparing.map(str::trim).filter(|p| !p.is_empty());
     Selection {
         runs: runs
             .0
             .into_iter()
-            .map(|((item, args), (specialist, reasons))| SelectedRun {
-                item,
-                specialist,
-                args,
-                reasons: reasons.into_iter().collect(),
+            .map(|((item, args), (specialist, reasons))| {
+                let preparation = preparing == Some(specialist.as_str())
+                    && !reasons.contains(&Reason::Brief)
+                    && !reasons.contains(&Reason::Rebaseline)
+                    && exams
+                        .get(&specialist)
+                        .and_then(|e| e.items.get(&item))
+                        .is_some_and(|i| !armed(i));
+                SelectedRun {
+                    item,
+                    specialist,
+                    args,
+                    reasons: reasons.into_iter().collect(),
+                    preparation,
+                }
             })
             .collect(),
         refused,
     }
+}
+
+/// Whether `item` can pass: it has arguments, a threshold, and scenes when its `args` take `{scene}` (specialists
+/// §3.3: an item without one of them is legal and not armed). The rule of `caster_formats::exam::not_armed`, which
+/// the proof runner and the brief lint read and this crate cannot call; a caster-engine test holds the two to one
+/// answer.
+pub fn armed(item: &ExamItem) -> bool {
+    item.args.split_ascii_whitespace().next().is_some()
+        && !item.threshold.is_empty()
+        && !(takes_scene(item) && item.scenes.is_empty())
+}
+
+/// The specialist whose own preparation slice `slice` is (docs/design/specialists.md §6.2), for [`select`]: a step
+/// `S<n>` of the charter track the specialist's `charter` names ([`crate::config::charter_exempt`], the shape the
+/// directory exemption reads) that an owner act opened for it ([`crate::owner::charter_opened`] over `events`, the
+/// ledger's owner acts and `charter.opened` records, as the hooks and `CHARTER_SCOPE` require). `None` for every
+/// other slice: a trial `T<n>`, a control `C<n>`, the bare track, a slice of another track, a charter step no owner
+/// act opened.
+pub fn preparing<'a>(cfg: &'a ProjectConfig, slice: &str, events: &[LedgerLine]) -> Option<&'a str> {
+    let (specialist, _) = crate::config::charter_exempt(cfg, slice)?;
+    crate::owner::charter_opened(events, slice, specialist).then_some(specialist)
 }
 
 /// The runs of the night job (docs/design/specialists.md §8), pure: every quiet item (in `[nightly]`, or `lease =
@@ -880,6 +938,7 @@ pub fn select_nightly(exams: &BTreeMap<String, Exam>) -> Selection {
                 specialist,
                 args,
                 reasons: reasons.into_iter().collect(),
+                preparation: false,
             })
             .collect(),
         refused: Vec::new(),
@@ -927,6 +986,7 @@ pub fn regression_runs(exam: &Exam, specialist: &str) -> Selection {
                 specialist,
                 args,
                 reasons: reasons.into_iter().collect(),
+                preparation: false,
             })
             .collect(),
         refused: Vec::new(),
@@ -1150,6 +1210,7 @@ pub fn remeasure_runs(exam: &Exam, specialist: &str, dirs: &[String]) -> Remeasu
             specialist: specialist.to_string(),
             args,
             reasons: vec![why],
+            preparation: false,
         });
         runs.len() - 1
     };
@@ -1232,6 +1293,10 @@ pub fn remeasure_runs(exam: &Exam, specialist: &str, dirs: &[String]) -> Remeasu
 /// an item's `affected_by` (the planner's class and the brief's lines alone: no exam covers the touched paths), as the
 /// engine labels it; `claimed` never stands in where an exam covers the touched paths, and `failed` never passes. A
 /// brief's `proof:` line no exam accepts ([`Selection::refused`]) never passes: the brief is fixed, not the proof.
+///
+/// A run of the slice's own preparation ([`SelectedRun::preparation`], the merge's selection deciding, never the
+/// receipt's mark) must be in the receipt, and may end `not_armed`; it covers nothing ([`SelectedRun::covers`]), so a
+/// receipt whose other runs leave the touched paths uncovered passes `claimed`, as the engine labels it.
 pub fn shortfall(selection: &Selection, r: &Receipt) -> Vec<String> {
     shortfall_env(selection, r, &BTreeSet::new())
 }
@@ -1256,7 +1321,8 @@ pub fn shortfall_env(selection: &Selection, r: &Receipt, env: &BTreeSet<String>)
     for s in &selection.runs {
         let text = run_text(&s.item, &s.args);
         let mine: Vec<&ReceiptItem> = r.items.iter().filter(|run| same(run, s)).collect();
-        match mine.iter().find(|run| !passes(run)) {
+        let ended = |run: &&&ReceiptItem| !passes(run) && !(run.result == ItemResult::NotArmed && s.preparation);
+        match mine.iter().find(ended) {
             _ if mine.is_empty() => out.push(format!("{text} did not run")),
             Some(run) => out.push(format!("{text} ended {}", run.result.as_str())),
             None => {}
@@ -1269,16 +1335,12 @@ pub fn shortfall_env(selection: &Selection, r: &Receipt, env: &BTreeSet<String>)
         }
         out.push(format!("{} ended {}", run_text(item, &run.args), run.result.as_str()));
     }
-    let covered = selection.runs.iter().any(|s| {
-        s.reasons
-            .iter()
-            .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
-    });
+    let covered = selection.runs.iter().any(SelectedRun::covers);
     // Only the environment's hole kept it from passing: every run that counts passed but those.
     let held = r.items.iter().any(|run| !run.report && excused(run))
         && r.items
             .iter()
-            .filter(|run| !run.report)
+            .filter(|run| !run.report && !run.preparation)
             .all(|run| run.result == ItemResult::Pass || excused(run));
     match r.label {
         ReceiptLabel::Passed => {}
@@ -2279,7 +2341,7 @@ args       = "--out {out}"
 
     fn sel_with(c: &ProjectConfig, ex: &BTreeMap<String, Exam>, paths: &[&str], class: &str) -> Selection {
         let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
-        select(c, ex, &paths, class, &[], &[])
+        select(c, ex, &paths, class, &[], &[], None)
     }
 
     fn sel(paths: &[&str], class: &str) -> Selection {
@@ -2402,7 +2464,7 @@ args       = "--out {out}"
         let with = |paths: &[&str], items: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
             let items: Vec<String> = items.iter().map(|i| i.to_string()).collect();
-            select(&cfg(), &exams(), &paths, "", &items, &[])
+            select(&cfg(), &exams(), &paths, "", &items, &[], None)
         };
         // A rebaselined item runs whatever the diff touches, with its first scene, and its judge's source with it.
         let s = with(&["docs/notes.md"], &["alpha.measure", " alpha.stats "]);
@@ -2509,7 +2571,7 @@ args       = "--out {out}"
             .extend(["alpha.soak".to_string(), "alpha.bench".to_string()]);
         let paths = vec!["src/alpha/core/x.rs".to_string()];
         let lines = [line("alpha.soak", &[]), line("alpha.bench", &[])];
-        let s = select(&cfg(), &ex, &paths, "core", &[], &lines);
+        let s = select(&cfg(), &ex, &paths, "core", &[], &lines, None);
         assert!(!quiet(&s), "{s:?}");
         assert_eq!(s.refused.len(), 2);
         assert!(
@@ -2635,7 +2697,7 @@ args       = "--out {out}"
             line("alpha.capture", &[("scene", "nine")]),
             line("alpha.stats", &[("scene", "one")]),
         ];
-        let s = select(&cfg(), &exams(), &paths, "", &[], &lines);
+        let s = select(&cfg(), &exams(), &paths, "", &[], &lines, None);
         // A line runs its scene and the first one; an item that feeds a judge is not pulled in by the judge alone.
         assert_eq!(
             runs(&s),
@@ -2655,7 +2717,7 @@ args       = "--out {out}"
         assert!(why[2].1.contains("takes no value") && why[3].1.contains("not one of the scenes"));
         assert!(why[4].1.contains("takes no {scene}"));
         // Refused lines alone still make a proof step: the brief asked for a check.
-        let s = select(&cfg(), &exams(), &paths, "", &[], &lines[2..3]);
+        let s = select(&cfg(), &exams(), &paths, "", &[], &lines[2..3], None);
         assert!(s.runs.is_empty() && !s.is_empty());
     }
 
@@ -2668,6 +2730,7 @@ args       = "--out {out}"
             specialist: "alpha".into(),
             args: BTreeMap::new(),
             reasons,
+            preparation: false,
         };
         let feeds = |judge: &str| Reason::Feeds(judge.into());
         let s = Selection {
@@ -2853,7 +2916,15 @@ args       = "--out {out}"
         assert_eq!(shortfall(&s, &extra), ["alpha.bench ended not_armed"]);
         // A brief's line no exam accepts never passes, whatever the receipt holds for it.
         let lines = [line("alpha.soak", &[])];
-        let with_line = select(&cfg(), &exams(), &["src/core/stats/a.rs".to_string()], "", &[], &lines);
+        let with_line = select(
+            &cfg(),
+            &exams(),
+            &["src/core/stats/a.rs".to_string()],
+            "",
+            &[],
+            &lines,
+            None,
+        );
         let mut missing = ReceiptItem::default();
         missing.item = "alpha.soak".into();
         let mut r2 = r.clone();
@@ -2861,6 +2932,179 @@ args       = "--out {out}"
         let why = shortfall(&with_line, &r2);
         assert_eq!(why.len(), 1, "{why:?}");
         assert!(why[0].contains("`proof: alpha.soak` cannot run"), "{why:?}");
+    }
+
+    /// A visual front's exam as its hire leaves it (specialists §6.2): a capture that takes `{scene}` with no
+    /// scenes and no threshold, a judge of it with no arguments, both required by the class `core`, beside one armed
+    /// item of the class.
+    const SKELETON: &str = r#"
+[items."alpha.capture"]
+kind        = "producer"
+tier        = "baseline"
+instrument  = "tools/proof/capture.py"
+args        = "--scene {scene} --out {out}"
+scenes      = []
+lease       = "display"
+
+[items."alpha.golden"]
+kind        = "judge"
+tier        = "metric"
+instrument  = "tools/proof/compare.py"
+from        = "alpha.capture"
+
+[items."alpha.lint"]
+kind        = "judge"
+tier        = "static"
+instrument  = "tools/proof/lint.py"
+args        = "--out {out}"
+threshold   = { problems = { value = 1.0, direction = "lower_is_tighter" } }
+
+[classes.core]
+required = ["alpha.capture", "alpha.golden", "alpha.lint"]
+"#;
+
+    /// Each run of `s` as `(item, preparation)`.
+    fn preparation(s: &Selection) -> Vec<(&str, bool)> {
+        s.runs.iter().map(|r| (r.item.as_str(), r.preparation)).collect()
+    }
+
+    #[test]
+    fn own_preparation_is_not_held_to_its_unarmed_items() {
+        let ex = BTreeMap::from([
+            ("alpha".to_string(), exam(SKELETON)),
+            ("head".to_string(), exam(HEAD_EXAM)),
+        ]);
+        let paths = vec!["src/alpha/core/chart.rs".to_string()];
+        let pick =
+            |preparing: Option<&str>, lines: &[ProofLine]| select(&cfg(), &ex, &paths, "", &[], lines, preparing);
+        // The class's paths touched in alpha's own preparation: its unarmed items are marked, the armed one is not.
+        let own = pick(Some("alpha"), &[]);
+        assert_eq!(
+            preparation(&own),
+            [("alpha.capture", true), ("alpha.golden", true), ("alpha.lint", false)]
+        );
+        assert!(
+            own.runs
+                .iter()
+                .all(|r| r.reasons.contains(&Reason::Class("core".into())))
+        );
+        // The receipt the engine writes for it: the unarmed runs `not_armed`, the armed one passed, `passed`.
+        let mut r = receipt_of(&own, ItemResult::Pass);
+        for i in r.items.iter_mut().filter(|i| i.item != "alpha.lint") {
+            i.result = ItemResult::NotArmed;
+        }
+        assert!(shortfall(&own, &r).is_empty(), "{:?}", shortfall(&own, &r));
+        // Each unarmed run must still be in the receipt, and may end no worse than not armed.
+        let mut fewer = r.clone();
+        fewer.items.retain(|i| i.item != "alpha.golden");
+        assert_eq!(shortfall(&own, &fewer), ["alpha.golden did not run"]);
+        let mut crashed = r.clone();
+        crashed.items[0].result = ItemResult::Crash;
+        assert_eq!(shortfall(&own, &crashed), ["alpha.capture ended crash"]);
+        // The armed item is judged as ever.
+        let mut failed = r.clone();
+        failed.items[2].result = ItemResult::Fail;
+        assert_eq!(shortfall(&own, &failed), ["alpha.lint ended fail"]);
+
+        // With every item of the class unarmed, nothing covers the touched paths: the receipt is `claimed`, and a
+        // `passed` one is what it always was.
+        let mut bare = exam(SKELETON);
+        bare.items.remove("alpha.lint");
+        bare.classes
+            .get_mut("core")
+            .expect("core")
+            .required
+            .retain(|i| i != "alpha.lint");
+        let ex2 = BTreeMap::from([("alpha".to_string(), bare)]);
+        let only = select(&cfg(), &ex2, &paths, "", &[], &[], Some("alpha"));
+        assert_eq!(preparation(&only), [("alpha.capture", true), ("alpha.golden", true)]);
+        assert!(!only.is_empty() && !only.runs.iter().any(SelectedRun::covers));
+        let mut claimed = receipt_of(&only, ItemResult::NotArmed);
+        claimed.label = ReceiptLabel::Claimed;
+        assert!(
+            shortfall(&only, &claimed).is_empty(),
+            "{:?}",
+            shortfall(&only, &claimed)
+        );
+        claimed.label = ReceiptLabel::Failed;
+        assert_eq!(shortfall(&only, &claimed), ["the receipt is labelled failed"]);
+
+        // Any other slice touching the same paths is held to every item: the unarmed runs fail it.
+        for other in [None, Some("head"), Some("gamma")] {
+            let s = pick(other, &[]);
+            assert!(s.runs.iter().all(|r| !r.preparation), "{other:?}: {s:?}");
+            let why = shortfall(&s, &r);
+            assert_eq!(
+                why,
+                ["alpha.capture ended not_armed", "alpha.golden ended not_armed"],
+                "{other:?}"
+            );
+        }
+        // A run a brief line asks for, or the plan entry rebaselines, is never forgiven, even in the preparation.
+        let asked = pick(Some("alpha"), &[line("alpha.golden", &[])]);
+        assert_eq!(
+            preparation(&asked),
+            [("alpha.capture", true), ("alpha.golden", false), ("alpha.lint", false)]
+        );
+        let rebaselined = select(
+            &cfg(),
+            &ex,
+            &paths,
+            "",
+            &["alpha.capture".to_string()],
+            &[],
+            Some("alpha"),
+        );
+        assert_eq!(
+            preparation(&rebaselined),
+            [("alpha.capture", false), ("alpha.golden", true), ("alpha.lint", false)]
+        );
+        // Once the exam arms an item (its exam slice merged), the preparation is judged on it.
+        let mut armed_exam = exam(SKELETON);
+        let threshold = armed_exam.items["alpha.lint"].threshold.clone();
+        let capture = armed_exam.items.get_mut("alpha.capture").expect("capture");
+        capture.scenes = vec!["one".into()];
+        capture.threshold = threshold;
+        let ex3 = BTreeMap::from([("alpha".to_string(), armed_exam)]);
+        let later = select(&cfg(), &ex3, &paths, "", &[], &[], Some("alpha"));
+        assert_eq!(
+            preparation(&later),
+            [("alpha.capture", false), ("alpha.golden", true), ("alpha.lint", false)]
+        );
+    }
+
+    #[test]
+    fn preparing_is_a_charter_step_an_owner_act_opened() {
+        use caster_contracts::ledger::{ActKind, CharterOpened, Event, OwnerAct, Provenance, Source, TtyProvenance};
+        let at = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("time");
+        let mut hire = OwnerAct::default();
+        hire.act = ActKind::Hire;
+        hire.specialist = Some("alpha".into());
+        hire.sha = Some("0123456789abcdef0123456789abcdef01234567".into());
+        hire.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+        let record = |id: &str, specialist: &str| {
+            let mut c = CharterOpened::default();
+            c.id = id.into();
+            c.specialist = specialist.into();
+            c.act = serde_json::to_value(at)
+                .expect("time")
+                .as_str()
+                .expect("text")
+                .to_string();
+            LedgerLine::new(at, Source::default(), Event::CharterOpened(c))
+        };
+        let ev = vec![
+            LedgerLine::new(at, Source::default(), Event::OwnerAct(hire)),
+            record("ALP0-S3", "alpha"),
+            record("ALP0-T1", "alpha"),
+        ];
+        assert_eq!(preparing(&cfg(), "ALP0-S3", &ev), Some("alpha"));
+        // Not opened, a trial, the bare track, another track, another specialist's charter, no ID at all.
+        for slice in ["ALP0-S4", "ALP0-T1", "ALP0", "ALP1-S3", "HQ0-S3", ""] {
+            assert_eq!(preparing(&cfg(), slice, &ev), None, "{slice}");
+        }
+        // The record alone opens nothing.
+        assert_eq!(preparing(&cfg(), "ALP0-S3", &ev[1..]), None);
     }
 
     #[test]

@@ -390,6 +390,12 @@ pub struct ReceiptItem {
     /// the owner's accept. The merge reads the plan entry, never this mark, to know which items wait for the accept.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub report: bool,
+    /// It ended `not_armed` in its specialist's own preparation (docs/design/specialists.md §6.2): the slice is a step
+    /// `S<n>` of that specialist's charter track an owner act opened, and its exam at the integration head leaves the
+    /// item unarmed, so its result counts toward nothing (not the label, not a finding, not a block). The merge
+    /// selects again and never reads this mark.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preparation: bool,
     /// When it passed only as debt over existing work (docs/design/specialists.md §6.2): the `debt.toml` it failed
     /// within, `<path>@<sha8>` of the integration head that holds it; empty otherwise.
     #[serde(skip_serializing_if = "String::is_empty")]

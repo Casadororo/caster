@@ -458,6 +458,61 @@ fn proof_is_ranked_before_review() {
     assert_eq!(ranked(&w), [ActionKind::Proof]);
 }
 
+/// Specialists §6.2: the selection `next` and the engine read marks the runs a specialist's own preparation is not
+/// held to. In a step `S<n>` of alpha's charter track, the unarmed item of alpha's exam is marked once an owner act
+/// opened the slice (the hire's `charter.opened` record), the armed one never; without the record nothing is.
+#[test]
+fn proof_selection_marks_own_preparation_runs() {
+    use caster_contracts::ledger::{CharterOpened, OwnerAct, Provenance, TtyProvenance};
+    const PREP: &str = "DOC0-S3";
+    let w = World::new(repo().plan("DOC0", &[PREP]).brief(PREP).lane(
+        PREP,
+        &[(
+            "src/doc0-s3.txt",
+            "a page
+",
+        )],
+    ));
+    let head = w.repo.lane_head(PREP).unwrap().to_string();
+    w.gate_pass(&head);
+    let unarmed = "
+[items.\"alpha.raw\"]
+kind = \"judge\"
+tier = \"static\"
+         instrument = \"tools/proof/check.sh\"
+args = \"{out}\"
+affected_by = [\"src/**\"]
+";
+    owner_commits_exam(&w, &team_config(PROOF_PATHS), &format!("{}{unarmed}", exam("src/**")));
+    let marks = |w: &World| -> Vec<(String, bool)> {
+        let view = caster_state::tick_view(&w.ctx()).unwrap();
+        let due = view.proof.due.get(PREP).expect("the proof is due");
+        due.selection
+            .runs
+            .iter()
+            .map(|r| (r.item.clone(), r.preparation))
+            .collect()
+    };
+    let want = |raw: bool| vec![("alpha.check".to_string(), false), ("alpha.raw".to_string(), raw)];
+    assert_eq!(marks(&w), want(false), "no owner act opened the slice");
+    let mut hire = OwnerAct::default();
+    hire.act = ActKind::Hire;
+    hire.specialist = Some("alpha".into());
+    hire.sha = Some("0123456789abcdef0123456789abcdef01234567".into());
+    hire.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+    w.event(1, Event::OwnerAct(hire));
+    let mut c = CharterOpened::default();
+    c.id = PREP.into();
+    c.specialist = "alpha".into();
+    c.act = serde_json::to_value(w.now() + chrono::Duration::minutes(1))
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    w.event(1, Event::CharterOpened(c));
+    assert_eq!(marks(&w), want(true));
+}
+
 /// A receipt of the slice at its lane head now, labelled `label`, as the engine records one: the ledger line, and
 /// the done proof step record `step` that holds its digest ([`caster_state::proof::Receipts::index`]).
 fn receipt_now(w: &World, step: &str, label: caster_contracts::proof::ReceiptLabel, minutes: i64) -> String {

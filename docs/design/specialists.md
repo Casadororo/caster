@@ -561,6 +561,23 @@ The example graphics front's charter track, `GFX0`:
 Production does not wait: until certification every deliverable is provisional. A specialist never opens its own
 charter slice, approves its own canon or confirms its own hire.
 
+**Its own preparation is not held to its unarmed items.** The hire's exam skeleton is not armed (no threshold, no
+arguments, no scenes, §3.3), and a front's real work that touches its class's paths waits for an armed exam: its
+unarmed items end `not_armed`, which fails. The preparation itself cannot wait for that: its pipeline step builds
+production tools in the owned paths before its exam step arms the items. As built (`caster_core::proof::preparing`,
+`SelectedRun::preparation`): in a step `S<n>` of a specialist's charter track that an owner act opened (the shape
+the directory exemption reads, `caster_core::config::charter_exempt`, and its `charter.opened` record with the act,
+`caster_core::owner::charter_opened`), each selected run of an item of that specialist's own exam that the exam at
+the integration head leaves unarmed (`caster_core::proof::armed`, the rule of `caster_formats::exam::not_armed`)
+and that no brief line or plan `rebaseline` names is still selected and recorded `not_armed`, its receipt line
+marked `preparation` with a note saying so, and counts toward nothing: not the label, not `covered`, not a review's
+proof finding, not a block. A receipt with nothing else to judge is `claimed`: nothing proved the touched paths. The
+merge decides the same runs from its own selection (`caster_core::proof::shortfall`: such a run must be in the
+receipt and may end `not_armed`), never from the mark. Armed items are always judged, so the exemption ends item by
+item as the exam step's merge arms them; another specialist's items, a trial `T<n>`, a control `C<n>`, a charter step
+no owner act opened and every slice off the charter track are held to every item. The pipeline step's noise floor is
+not measured by this: an unarmed capture does not run.
+
 **Existing content.** When a specialist's first exam merges into an area that already holds work (Head-built UI,
 placeholder cues), the engine runs its regression items over the integration head and commits `proof/debt.toml`: the
 current failures per item and path. Regression runs then fail only on new debt, class-required items stay absolute,
@@ -803,7 +820,8 @@ result. The worker is no registry op, so no agent can call it, and a run the eng
    `missing`); and the item each selected judge's `from` names, down the chain, so the artifacts it reads exist. A quiet item never runs. An item that takes `{scene}` always runs with its
    first scene too; one that takes none runs once with no value. Paths match as the charter scope matches (case
    ignored, read as Windows reads them), a glob ending in `/` as `/**`, and a glob that does not compile matches
-   every path.
+   every path. In a specialist's own preparation the runs of its unarmed items are marked and count toward nothing
+   (§6.2).
 4. **Tree.** Two persistent engine-owned worktrees, `<worktrees>/.proof/display` and `.proof/headless`, gitignored
    and outside every path the project's tools scan. Each run:
    - every git command runs with `-c core.hooksPath=<an empty engine dir> -c core.fsmonitor=false`, since the
@@ -1126,7 +1144,8 @@ read through `caster_io::receipts::Receipts::index` (moved there from caster-sta
 share it): a line counts with its done proof step record of the same slice and pair holding its digest. A receipt passes
 (`caster_core::proof::shortfall`) when labelled `passed` (or `claimed` when no selected run has a class-path or
 `affected_by` reason: the engine's label of a selection only the plan class or the brief made), every selected run (item
-and arguments) and every run it holds ended `pass`, and no brief line was refused. The receipt for the pair is judged;
+and arguments) and every run it holds ended `pass` (a run of the slice's own preparation may end `not_armed` and
+covers nothing, §6.2), and no brief line was refused. The receipt for the pair is judged;
 without one, the newest one of the lane head on an older integration head stands unless the integration head no longer
 holds that head, or `caster_core::proof::stale` finds a run whose `affected_by`, exam file, instrument, `uses`,
 `inputs`, `threshold_from` file or `caster.toml` the change since touches (the exam's declared dependencies are trusted:

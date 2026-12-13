@@ -311,8 +311,8 @@ pub struct Blocked {
     pub id: String,
     /// The lane heads whose proof failed since the slice last passed, in the order they first failed: two or more.
     pub heads: Vec<String>,
-    /// The runs of the newest failed receipt that did not pass (a run in report mode aside), as
-    /// `<item>[ (<args>)]: <result>`.
+    /// The runs of the newest failed receipt that did not pass (a run in report mode, or an unarmed run of the
+    /// specialist's own preparation, aside), as `<item>[ (<args>)]: <result>`.
     pub failing: Vec<String>,
     /// Whether the engine has raised the owner card of this block (`caster_state::proof::blocked_title`); set by
     /// caster-state, which reads the questions and the ledger.
@@ -344,7 +344,9 @@ pub fn blocked(id: &str, receipts: &[Receipt]) -> Option<Blocked> {
         .map(|r| {
             r.items
                 .iter()
-                .filter(|i| !i.report && !matches!(i.result, ItemResult::Pass | ItemResult::EnvChanged))
+                .filter(|i| {
+                    !i.report && !i.preparation && !matches!(i.result, ItemResult::Pass | ItemResult::EnvChanged)
+                })
                 .map(|i| {
                     let args: Vec<String> = i.args.iter().map(|(k, v)| format!("{k}={v}")).collect();
                     if args.is_empty() {
@@ -432,6 +434,30 @@ mod tests {
         assert_eq!(idx.latest("A1-S1", "aaaa"), Some(&claimed));
         assert_eq!(idx.judged("A1-S1", "aaaa"), Some(&new));
         assert!(idx.of("A1-S2").is_empty());
+    }
+
+    #[test]
+    fn io_blocked_lists_no_unarmed_run_of_own_preparation() {
+        // Two failed rounds block the slice; the runs it lists leave out an unarmed run of the specialist's own
+        // preparation (specialists §6.2), which failed nothing.
+        let run = |item: &str, result: ItemResult, preparation: bool| {
+            let mut i = caster_contracts::proof::ReceiptItem::default();
+            i.item = item.into();
+            i.result = result;
+            i.preparation = preparation;
+            i
+        };
+        let mut first = receipt("s1", "aaaa", "1111");
+        first.label = ReceiptLabel::Failed;
+        let mut second = receipt("s2", "bbbb", "1111");
+        second.label = ReceiptLabel::Failed;
+        second.items = vec![
+            run("a1.capture", ItemResult::NotArmed, true),
+            run("a1.edge", ItemResult::Fail, false),
+            run("a1.other", ItemResult::NotArmed, false),
+        ];
+        let b = blocked("A1-S1", &[first, second]).expect("blocked");
+        assert_eq!(b.failing, ["a1.edge: fail", "a1.other: not_armed"]);
     }
 
     #[test]
