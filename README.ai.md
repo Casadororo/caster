@@ -1,7 +1,7 @@
 # caster: reference for AI agents
 
 This file is for AI agents and LLMs that need to understand, adopt or drive caster. It is precise and complete
-rather than short; people should start at [README.md](README.md). Everything here is true of version 0.2. When
+rather than short; people should start at [README.md](README.md). Everything here is true of the 0.3 line (the workspace still reads 0.2.0 until the release). When
 this file and the generated reference disagree, the generated reference wins: [CLI](docs/src/reference/cli.md),
 [MCP](docs/src/reference/mcp.md), [hooks](docs/src/reference/hooks.md), [configuration](docs/src/reference/config.md),
 [data contracts](docs/src/reference/contracts.md), [errors and exit codes](docs/src/reference/errors.md).
@@ -37,6 +37,14 @@ remote. One human, the owner, answers questions and owns every decision.
 | Owner gate | A named set of slices the owner signs off together | `[[owner_gates]]` |
 | Ledger | Append-only launches, steps, costs, cuts, merges and owner acts | the ops dir, outside the repository |
 | Ops dir | Per-project state: ledger, lanes, questions, queue, quota cache and engine records | `[ops] root` |
+| Specialist | A declared front of work (`[specialists.<id>]`) with its own canon, owned paths, models and exam; caster ships templates, never named ones | `specialists/<id>/`, `caster specialist list/show` |
+| Head | The specialist whose charter covers the exam instruments (`[proof] instrument_paths`) | `[specialists.head]` |
+| Charter | The slice track `<TRACK>0`, steps `S<n>`, opened by an owner act; the only slice that may change a specialist's canon and exam | `caster charter open`, `specialist hire` |
+| Exam | `specialists/<id>/proof/exam.toml`: items (program, threshold, scenes, lease) grouped in classes; a lane cannot weaken it | `caster.exam/1` |
+| Receipt | The engine's record of a proof job: each run's value and evidence for one lane head | `proof.ran`, `caster.receipt/1`, `caster proof show <ID>` |
+| Ratchet | The merge's comparison of a changed exam with the integration head's: it may only tighten unless the owner's Allow names item, field and value | `RATCHET` |
+| Kill table | Each judge item run against goldens, known-bads and mutants: an item that kills nothing proves nothing | proof job, `unkilled` |
+| Lease | `@machine/display` or `@machine/quiet` in `touches`, or an item's `lease`: two pieces of work do not share the screen | `caster machine`, `[proof] night` |
 | Desktop app | The owner's window: engine, steps, questions, work and budget | `caster app` |
 
 State derives from evidence (commit trailers, the ledger, review and step records, and the remote), never from
@@ -91,6 +99,16 @@ hosts; tools never initiating contact; workflows never committing, pushing or me
 config scope. Soft, in full: per-role policies, review blindness, SendMessage, context guard, and agent-facing
 owner and push rules. `caster doctor --rules` reports the live set.
 
+Specialist and proof rules, by their real strength. **Hard** (the merge or the CLI refuses, outside the agent's
+reach): R-SPEC-01 (canon, exam and instruments only through an owner-opened charter slice and the owner's
+commit-bound Allow), R-SPEC-03 (no merge without the engine's passing receipt for the lane head), R-PROOF-01 (an
+exam never weakens without an Allow naming item, field and value) and R-PROOF-02 (an exam's files are protected and
+outside the measured specialist's paths). **Soft** (hooks and `next`; the merge stays the backstop): R-SPEC-02 (only
+the registered charter step writes its canon and exam), R-SPEC-04 (no display name in an engine prompt) and R-SPEC-05
+(a paused or held specialist starts nothing, while its merges go on). Lane code and proof jobs run with the owner's
+rights and the ops dir is lane-writable, so receipts raise the bar and do not close it; caster is not a sandbox
+([methodology 18](methodology/18-specialists.md)).
+
 ### Known gaps in 0.2
 
 - Terminal owner acts are heuristic; a detached process with a new console can pass.
@@ -131,6 +149,15 @@ See the [security model](docs/src/security.md) and [CHANGELOG](CHANGELOG.md#know
 | Owner | `hold [<name>]`, `go [<name>]`, `signoff`, `ask add/list/answer/board/release`, `decision add/list`, `allow-protected`, `attest-private`, `request`, `cancel`, `charter open`, `specialist hire`, `baseline accept`, `machine`, `engine start/stop`, `queue note` |
 | Budget and recovery | `quota`, `budget`, `recover`, `measure cost/timeline/context/forks` |
 | Interfaces | `app`, `mcp serve`, `hook` (Claude Code only), `schema list/show/dump` |
+
+Specialist and proof commands: `request <name>... "<text>"` and `cancel <R-id>` (owner) ask the team by name;
+`charter open <specialist> "<goal>"` opens a charter slice and `specialist hire <id> [--from build/hire/<id>]`
+adds a specialist and its preparation slices (owner); `baseline accept <ID> <sha8>` accepts a rebaseline and
+`baseline accept --env <sha8>` the engine's re-measure of the proof environment (owner); `machine` lets the proofs
+that wait for the screen run now (owner); `slice new` takes `--class`, `--touches`, `--request` and
+`--rebaseline <specialist>.<item>`; `proof show <ID>` and `evidence file` read receipts and their evidence (not the
+reviewers'). The owner's errors from the merge are `CHARTER_SCOPE`, `EXAM_INVALID`, `RATCHET`, `FOREIGN_HANDOFF`
+and `REBASELINE_PENDING`; the gate's is `PROOF_MISSING` (and `PROOF_STALE`): their remedy is in the error.
 
 The [CLI reference](docs/src/reference/cli.md) is generated from the binary and authoritative.
 

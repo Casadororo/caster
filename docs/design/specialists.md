@@ -731,8 +731,8 @@ no re-measure under that fingerprint waits (`crate::commit::remeasure_due`, `rem
 (slice part and receipt id `remeasure`, `caster_core::proof::remeasure_runs`) on the integration head runs each golden
 directory's item once (`golden/<item>[@<scene>]`), each cited noise floor's item twice (the golden's run counting as
 one) and the judges' sources; it ends done and raises one card, old against new per golden and noise floor. The
-owner's `caster baseline accept --env <sha8>` (an `accept` with no `id`, the re-measured head in `sha`; terminal only
-for now) lets the engine commit, through `land`, the kind `remeasure` (`EngineCommitKind::Remeasure`, the act's time
+owner's `caster baseline accept --env <sha8>` (an `accept` with no `id`, the re-measured head in `sha`; from a terminal,
+or the app's re-measure card below) lets the engine commit, through `land`, the kind `remeasure` (`EngineCommitKind::Remeasure`, the act's time
 in `act`): each golden file the head holds there from the run's evidence (sha-checked against its manifest), each
 re-measured specialist's `env.toml`, and the noise floors whose two values differ cited `remeasure@<sha8>` (EX009 and
 the ratchet's citation check read it as the receipt of id `remeasure` at that lane head). `engine_commit` refuses a
@@ -784,6 +784,32 @@ the receipt and holds the run of every directory it captures; it takes the head 
 never forwards them, refuses, writing nothing, when `owner state`'s row no longer names both, before the native dialog
 and again after the confirm, and records `caster baseline accept --env` with the head in full. An approval act:
 refused while a proof job runs. The noise floors' values stay on the engine's question card.
+
+Known gaps of the proof's as-built (open ends recorded while building, none a 0.3 blocker; each fails closed unless
+said otherwise):
+
+- Rebaseline (SP19.d): only the rebaseline run (the item's first scene) becomes `golden/<item>/`. The candidate table is
+  the receipt's step's, measured on that step's integration head. Candidate evidence that is gone, or a step that
+  recorded no table, refuses (`PROOF_MISSING` / `RATCHET`) and only a new lane commit runs a new proof. The ops dir is
+  lane-writable, so the merge re-hashes against a manifest that lives there (a digest in the receipt would need a
+  contract change). An accepted golden under an LFS, eol or autocrlf filter is refused `POLICY_DENIED`; case-variant
+  golden paths stay the lane's. A stage resumed after a conflict rewrites each golden directory whole.
+- Environment (SP19.e): a volatile fingerprint command makes every receipt a new environment and nothing names the
+  cause; the debt job (SP19.c) and the night job ignore the environment; an accept spends the re-measure when the
+  specialist's `proof/` or the instrument paths changed, and product code merged in between is not captured again; a
+  noise floor whose item takes `{seed}` gets the same seed twice (its citation is kept); a spent re-measure lives in
+  the engine's memory, so a restart tries the accept once more; `.proof/caches.json` is writable by lane-built code
+  (soft). The re-measure job yields only to a night job started in the same plan, does not wait for the `machine` act
+  when its items take `@machine/*`, and the evidence gc keeps only the newest counted re-measure's bundle.
+- Cards (SP19.f): the accept binds the commit, not the proof step, in the milliseconds between the app's recheck and
+  the op's ledger line; the golden listing reads at most about 16k files and keeps 4096, with no truncation marker;
+  card text is English only; no FLIP map on the re-measure card.
+- Proof trees (SP12.a): a tracked file edited in place with its size and dates restored survives a checkout of the
+  same blob; a stale `index.lock` makes `prepare` fail until removed; one proof job runs per tree at a time. Jobs have
+  no Job Object: `taskkill /T /F` ends the tree on Windows, and a process that left it is not ended.
+- A hire in a project whose `[proof] instrument_paths` misses `tools/proof/**` writes an exam that fails EX006; the
+  merge refuses it (SP10.b) and the hire does not warn beforehand.
+- The timing tests of `crates/caster-engine/tests/claude.rs` fail on a loaded machine and pass alone (TK.c).
 
 A change of taste ("menos saturado") is a charter change of the standards (one Allow) plus a production slice with
 `rebaseline` items (one accept). A sweep listing merged work that fails the new reference comes later.

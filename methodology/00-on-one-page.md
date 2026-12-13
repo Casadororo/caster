@@ -19,6 +19,7 @@ The whole method, in the order work flows:
 11. **Cuts are recovered from evidence**, not from anyone's memory ([12](12-resilience.md)).
 12. **Every rule is machine-checked**: it names its enforcement, its strength and the tests that prove it ([14](14-safety.md)).
 13. **The machine is part of the process** ([15](15-machine-hygiene.md)), **the process is measured** ([16](16-measurement.md)), and **adoption is reversible** ([17](17-adoption.md)).
+14. **A front with its own taste has a specialist, and its work is proven, not claimed**: charters, an exam the lane cannot lower, receipts, a ratchet and leases ([18](18-specialists.md)).
 
 ## How caster enforces it
 

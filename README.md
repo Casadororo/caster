@@ -27,6 +27,7 @@
 - **Parallel agents, one plan.** Three to eight Claude Code agents work at once, each on one small planned slice in its own git worktree.
 - **Proof, not stories.** Your own test command gates every commit and runs again at merge. Reviewers see the claims, never the narration.
 - **You decide, agents ask.** Questions come with their options and, where one makes sense, a default. Hold, go and sign-off are yours: caster records them only from your own prompt, terminal or a confirmed app action.
+- **Specialists with an exam.** A front with its own taste gets a specialist you ask by name; its work merges only with a receipt from an exam its own lane cannot lower ([methodology 18](methodology/18-specialists.md)).
 - **Spend you can see.** The engine does mechanical work without model tokens; quota windows, pace and a go, slow or hold verdict govern the reasoning steps.
 
 ## What it does
