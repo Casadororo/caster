@@ -811,6 +811,24 @@ fn last_line(text: &str) -> String {
         .to_string()
 }
 
+/// Before a rejected lane goes to brief its slice again (engine §3.2): its branch's tip kept under
+/// `refs/caster/rejected/<ID>/<sha7>` (no lane branch, so no slice reads it as its lane), so the commits the new brief
+/// replaces stay reachable. "no branch to keep" when the branch is gone.
+pub fn park_rejected(ctx: &Ctx, id: &str) -> Result<String, CasterError> {
+    let p = ctx.project()?;
+    checked_lane_dir(p, id)?;
+    let root = p.main_root.clone();
+    let branch = format!("refs/heads/{}^{{commit}}", lane_branch(id));
+    let tip = git(ctx, &root, &["rev-parse", "--verify", "--quiet", &branch])?;
+    if !tip.success() {
+        return Ok("no branch to keep".into());
+    }
+    let sha = tip.stdout.trim().to_string();
+    let name = format!("refs/caster/rejected/{id}/{}", sha7(&sha));
+    git_ok(ctx, &root, &["update-ref", &name, &sha])?;
+    Ok(format!("its head kept at {name}"))
+}
+
 /// After `merged`: the lane's worktree, its branch and its scratch dir (`paths.scratch` for the ID, when that
 /// path names the ID inside the main checkout) removed. Only the engine's own lane dir is touched
 /// ([`checked_lane_dir`]): it is deleted when `git worktree remove --force` removed the worktree and left files

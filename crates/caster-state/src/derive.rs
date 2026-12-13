@@ -57,6 +57,10 @@ pub struct SliceFacts {
     pub gate: Option<GateRecord>,
     /// The last cut that named the slice with no report since.
     pub cut_at: Option<DateTime<Utc>>,
+    /// The engine briefed the slice again after a lane report of it read `Accepted: no` (a done brief step of
+    /// `next`'s re-brief, docs/design/engine.md §3.2): the one re-brief a slice gets is spent, so its next rejection is
+    /// the owner's. The rejected report that step superseded (it ended after it) is no longer [`SliceFacts::report`].
+    pub rebriefed: bool,
 }
 
 /// The known-ID set of the evidence (architecture §3.2).
@@ -386,6 +390,8 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
     let mut gate_trees: BTreeMap<String, GateRecord> = BTreeMap::new();
     let mut gate_commits: BTreeMap<String, GateRecord> = BTreeMap::new();
     let mut cuts: Vec<(DateTime<Utc>, Vec<String>)> = Vec::new();
+    // When each slice's lane reports read `Accepted: no`.
+    let mut rejections: BTreeMap<String, Vec<DateTime<Utc>>> = BTreeMap::new();
     for l in &e.ledger {
         match &l.event {
             Event::LaneStarted(s) => {
@@ -405,6 +411,9 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
                         a.facts.agent_id = Some(agent.clone());
                     }
                     a.add_lane_commit(&r.report.sha);
+                    if r.report.accepted == Accepted::No {
+                        rejections.entry(r.id.clone()).or_default().push(l.ts);
+                    }
                     match r.report.accepted {
                         Accepted::Yes | Accepted::Partly => {
                             let word = if r.report.accepted == Accepted::Yes {
@@ -446,6 +455,37 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
             }
             Event::Cut(cut) => cuts.push((l.ts, cut.lanes.clone())),
             _ => {}
+        }
+    }
+    // A slice its lane rejected that the engine briefed again since (a done brief step that ended after the
+    // report, engine §3.2): the rejected report belongs to the brief it replaced, so it is no longer the slice's
+    // report and the slice is not rejected; the slice is briefed (the step removed the old lane) until its new lane
+    // starts. A reviewed slice is never briefed again, so its report stands.
+    for a in map.values_mut() {
+        let Some(times) = rejections.get(&a.id.raw) else {
+            continue;
+        };
+        // The engine's done brief steps that briefed the slice again (`next`'s `REBRIEF_WHY`), each with when it
+        // ended; one with no time is spent all the same, and supersedes nothing.
+        let rebriefs: Vec<Option<DateTime<Utc>>> = e
+            .steps
+            .iter()
+            .filter(|s| {
+                s.kind == caster_contracts::engine::StepKind::Brief
+                    && s.state == caster_contracts::engine::StepState::Done
+                    && s.slice.as_deref() == Some(a.id.raw.as_str())
+                    && s.action == crate::next::REBRIEF_WHY
+            })
+            .map(|s| s.ended_at.or(s.started_at))
+            .collect();
+        a.facts.rebriefed = !rebriefs.is_empty() && !times.is_empty();
+        let after = |t: &DateTime<Utc>| rebriefs.iter().flatten().any(|b| b > t);
+        let reviewed = has_review(e, &a.id.raw, &a.facts.review_key);
+        let superseded = a.facts.report.as_ref().is_some_and(|r| r.accepted == Accepted::No)
+            && a.facts.reported_at.as_ref().is_some_and(after)
+            && !reviewed;
+        if superseded {
+            a.facts.report = None;
         }
     }
     for a in map.values_mut() {
@@ -692,6 +732,13 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
         g.sort_key(&gx).cmp(&g.sort_key(&gy))
     });
     out
+}
+
+/// Whether a review of slice `id` is recorded under its review key `key` (one that names another slice is not its).
+pub(crate) fn has_review(e: &Evidence, id: &str, key: &str) -> bool {
+    e.reviews
+        .get(key)
+        .is_some_and(|rv| rv.id.trim().is_empty() || rv.id.trim() == id)
 }
 
 /// A merge (or legacy direct) commit's facts.

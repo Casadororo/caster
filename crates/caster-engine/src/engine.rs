@@ -775,9 +775,9 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 ///   launches nothing on a lease that is held or that a due proof takes (a waiting proof goes first). A step this
 ///   tick starts takes its leases at once: a later proof or launch on them waits, a later fix only for a proof job.
 ///   The reason names each wait and what holds the lease;
-/// - a slice its latest lane report rejects (`view.rejected`) gets only the owner's card from `next`, which no step
-///   serves: the reason names it as waiting for the owner, and the state word is `waiting` when nothing else starts or
-///   runs;
+/// - a slice its latest lane report rejects gets a brief step once, when `next` briefs it again (§3.2); one it does
+///   not (`view.rejected`) gets only the owner's card from `next`, which no step serves: the reason names it as
+///   waiting for the owner, and the state word is `waiting` when nothing else starts or runs;
 /// - the machine (specialists §8, `view.leases.machine`): by day, no proof whose items take `@machine/display` or
 ///   `@machine/quiet` starts until the owner's `machine` act lets it (one recorded at or after the engine queued it,
 ///   `caster_state::proof::machine_queue`) or the night window opens; the reason says what it waits for, and the

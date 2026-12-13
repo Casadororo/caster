@@ -34,7 +34,7 @@ mod workflow;
 pub use brief::{PARSE_RULE, PLACEHOLDER_RULE, SECRET_RULE};
 pub use gate::STEP_BUDGET;
 pub use hooks::LFS_HOOKS;
-pub use lane::{LANES_FILE, SetupCommand, charter_writes, lane_setup_commands};
+pub use lane::{LANES_FILE, SetupCommand, charter_writes, forget_lanes, lane_setup_commands};
 pub use ops::*;
 pub use site::verify_command;
 pub use workflow::{FORBIDDEN_STEPS, forbidden_steps};

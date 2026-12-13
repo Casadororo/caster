@@ -364,6 +364,18 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     let hold = caster_core::owner::hold_state(&e.ledger);
     let blocks = |role: &str| hold.active && cfg.owner.hold_blocks.iter().any(|b| b.trim() == role);
     if !blocks("brief-writer") {
+        // A slice its own lane rejected goes back to the brief step once, first (engine §3.2, [`rebrief_due`]).
+        for s in i.slices.iter().filter(|s| rebrief_due(e, s, i.slices)) {
+            out.push(action(
+                ActionKind::Brief,
+                Some(&s.id.raw),
+                REBRIEF_WHY.to_string(),
+                agent_prompt(
+                    "caster:brief-writer",
+                    format!("Brief {} again: its lane rejected the brief.", s.id.raw),
+                ),
+            ));
+        }
         let mut ready: Vec<&SliceState> = i
             .slices
             .iter()
@@ -463,7 +475,12 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
             d,
         ));
     }
-    out.extend(rejected_cards(i.slices));
+    let rebriefs: BTreeSet<String> = out
+        .iter()
+        .filter(|a| a.kind == ActionKind::Brief)
+        .filter_map(|a| a.id.clone())
+        .collect();
+    out.extend(rejected_cards(i.slices, &rebriefs));
     let waits_on = |q: &Question| {
         let tag = format!("Q{}", q.n);
         i.waiting.iter().find(|s| s.questions.iter().any(|x| x.trim() == tag))
@@ -592,12 +609,54 @@ fn awaiting_allow(
         .collect()
 }
 
+/// The `why` of every brief step that briefs a rejected slice again ([`rebrief_due`]), so its retries count as one
+/// action's attempts.
+pub const REBRIEF_WHY: &str = "rejected: its lane report reads `Accepted: no`; briefed again once, with the report";
+
+/// Whether a slice its own lane rejected goes back to the brief step (docs/design/engine.md §3.2): its latest lane
+/// report reads `Accepted: no` (the flag `rejected`), no diagnosis is planned for it, it was not briefed again after an
+/// earlier rejection ([`crate::derive::SliceFacts::rebriefed`]: one re-brief per slice; the next rejection is the
+/// owner's), no lane started after the report, the re-brief's brief steps did not fail [`REBRIEF_TRIES`] times since
+/// it, no review of it is recorded (reviewed work is the owner's to re-plan), and its dependencies merged. The
+/// engine's brief step gives the writer the report, removes the rejected lane, and commits the new brief, which
+/// supersedes the report; the lane then starts again from the integration head.
+fn rebrief_due(e: &Evidence, s: &SliceState, slices: &[SliceState]) -> bool {
+    let reported = s.facts.reported_at;
+    // A lane started after the report (by hand, outside the engine) is not the rejected one: nothing removes it.
+    let restarted = s.facts.started_at.is_some_and(|t| reported.is_none_or(|r| t > r));
+    // The re-brief's brief steps that failed since the report: after [`REBRIEF_TRIES`], the owner's card again.
+    let failed = e
+        .steps
+        .iter()
+        .filter(|st| {
+            st.kind == StepKind::Brief
+                && st.state == StepState::Failed
+                && st.slice.as_deref() == Some(s.id.raw.as_str())
+                && st.action == REBRIEF_WHY
+                && st
+                    .ended_at
+                    .or(st.started_at)
+                    .is_none_or(|t| reported.is_none_or(|r| t > r))
+        })
+        .count();
+    s.row.flags.contains(&Flag::Rejected)
+        && !s.row.flags.contains(&Flag::Diagnose)
+        && !s.facts.rebriefed
+        && !restarted
+        && failed < REBRIEF_TRIES
+        && !crate::derive::has_review(e, &s.id.raw, &s.facts.review_key)
+        && unmet_depends(s, slices).is_empty()
+}
+
+/// The brief steps a re-brief may fail before the slice is the owner's again: the engine's default `max_attempts`.
+const REBRIEF_TRIES: usize = 2;
+
 /// One owner card per slice its latest lane report rejects (`Accepted: no`, the flag `rejected`) with no diagnosis
-/// slice planned for it (no `diagnose`; app §2.2's "Rejected" row). `next` ranks no review, merge, launch or proof of
-/// such a slice, so no step takes it further and it waits for the owner. The card names the slice, its report's commit
-/// and the report's first deviation, else its first open item, as data; its `do` is `caster slice show <ID>`, which
-/// shows the report.
-fn rejected_cards(slices: &[SliceState]) -> Vec<NextAction> {
+/// slice planned for it (no `diagnose`; app §2.2's "Rejected" row) and no brief step that briefs it again
+/// (`rebriefs`, [`rebrief_due`]). `next` ranks no review, merge, launch or proof of such a slice, so no step takes it
+/// further and it waits for the owner. The card names the slice, its report's commit and the report's first deviation,
+/// else its first open item, as data; its `do` is `caster slice show <ID>`, which shows the report.
+fn rejected_cards(slices: &[SliceState], rebriefs: &BTreeSet<String>) -> Vec<NextAction> {
     let first = |items: &[String]| {
         items
             .iter()
@@ -607,7 +666,11 @@ fn rejected_cards(slices: &[SliceState]) -> Vec<NextAction> {
     };
     slices
         .iter()
-        .filter(|s| s.row.flags.contains(&Flag::Rejected) && !s.row.flags.contains(&Flag::Diagnose))
+        .filter(|s| {
+            s.row.flags.contains(&Flag::Rejected)
+                && !s.row.flags.contains(&Flag::Diagnose)
+                && !rebriefs.contains(&s.id.raw)
+        })
         .map(|s| {
             let id = s.id.raw.as_str();
             let report = s.facts.report.as_ref();
@@ -1550,6 +1613,19 @@ mod tests {
             self
         }
 
+        /// A done brief step of slice `id` that ended `minutes_ago`: the engine briefed it again (engine §3.2).
+        fn rebriefed(&mut self, id: &str, minutes_ago: i64) -> &mut Self {
+            let mut st = StepRecord::default();
+            st.step = format!("brief-{id}-{minutes_ago}");
+            st.kind = StepKind::Brief;
+            st.slice = Some(id.into());
+            st.state = StepState::Done;
+            st.action = REBRIEF_WHY.into();
+            st.ended_at = Some(Self::now() - Duration::minutes(minutes_ago));
+            self.e.steps.push(st);
+            self
+        }
+
         fn owner(&mut self, kind: ActKind) -> &mut Self {
             let mut a = OwnerAct::default();
             a.act = kind;
@@ -1559,6 +1635,13 @@ mod tests {
 
         fn rank(&self, verdict: Verdict) -> Vec<NextAction> {
             self.rank_with(verdict, &crate::proof::ProofView::default())
+        }
+
+        /// The slices as the ranking derives them.
+        fn slices(&self) -> Vec<SliceState> {
+            self.view(Verdict::Go, &crate::proof::ProofView::default(), None, |i| {
+                i.slices.to_vec()
+            })
         }
 
         /// [`World::rank`] over `proof` as the proof view.
@@ -1950,6 +2033,15 @@ mod tests {
             let p = w.e.plan.as_mut().unwrap();
             p.slice.iter_mut().find(|s| s.id == "G1-S2").unwrap().depends = vec!["G1-S1".into()];
         }
+        // The card is for a rejection after the one re-brief a slice gets (engine §3.2): an earlier lane rejected
+        // it, and a brief step briefed it again before the report below.
+        let mut first = LaneReport::default();
+        first.accepted = Accepted::No;
+        let mut r = LaneReported::default();
+        r.id = "G1-S1".into();
+        r.report = first;
+        w.event(40, Event::LaneReported(r));
+        w.rebriefed("G1-S1", 30);
         reject(
             &mut w,
             &[" ", "the parser\tskips\nblank lines \u{1b}[31m"],
@@ -1991,6 +2083,113 @@ mod tests {
         }
         let a = w.rank(Verdict::Go);
         assert!(a.is_empty(), "{:?}", kinds(&a));
+    }
+
+    /// A slice its own lane rejects goes back to the brief step once (engine §3.2): a brief action, no owner card;
+    /// once the brief step is done (it removed the lane), the rejected report no longer counts and the slice launches
+    /// again; its next rejection is the owner's card. A reviewed slice is the owner's at once.
+    #[test]
+    fn next_a_slice_its_lane_rejects_is_briefed_again_once() {
+        let mut w = World::new();
+        w.plan("G1-S1", &[], "").brief("G1-S1").lane("G1-S1", "1111111aaaa");
+        let reject = |w: &mut World, minutes_ago: i64| {
+            let mut report = LaneReport::default();
+            report.sha = "1111111aaaa".into();
+            report.accepted = Accepted::No;
+            report.deviations = vec!["stopped under the brief's stop rule (dossier lacks a needed source)".into()];
+            let mut r = LaneReported::default();
+            r.id = "G1-S1".into();
+            r.report = report;
+            w.event(minutes_ago, Event::LaneReported(r));
+        };
+        reject(&mut w, 40);
+        let a = w.rank(Verdict::Go);
+        assert_eq!(kinds(&a), [(ActionKind::Brief, "G1-S1".to_string())]);
+        assert_eq!(a[0].why, REBRIEF_WHY);
+        assert_eq!(a[0].do_.agent.as_deref(), Some("caster:brief-writer"));
+        // A hold that blocks the brief writer: the owner's card instead, as before.
+        let mut held = World::new();
+        held.plan("G1-S1", &[], "").brief("G1-S1").lane("G1-S1", "1111111aaaa");
+        reject(&mut held, 40);
+        held.cfg.owner.hold_blocks = vec!["brief-writer".into()];
+        held.owner(ActKind::Hold);
+        assert!(
+            held.rank(Verdict::Go)
+                .iter()
+                .any(|x| x.kind == ActionKind::AskOwner && x.id.as_deref() == Some("G1-S1")),
+            "the rejected slice's card"
+        );
+        // The brief step briefed it again and removed the lane: the slice is briefed, not rejected, and launches.
+        w.rebriefed("G1-S1", 30);
+        w.e.refs.clear();
+        w.e.lane_commits.clear();
+        let slices = w.slices();
+        let s = slices.iter().find(|s| s.id.raw == "G1-S1").unwrap();
+        assert_eq!(s.row.stage, Stage::Briefed);
+        assert!(!s.row.flags.contains(&Flag::Rejected), "{:?}", s.row.flags);
+        assert!(s.facts.rebriefed && s.facts.report.is_none());
+        assert_eq!(kinds(&w.rank(Verdict::Go)), [(ActionKind::Launch, "G1-S1".to_string())]);
+        // Its new lane rejects it too: the owner's card, no second re-brief.
+        w.lane("G1-S1", "2222222bbbb");
+        reject(&mut w, 10);
+        let a = w.rank(Verdict::Go);
+        assert_eq!(kinds(&a), [(ActionKind::AskOwner, "G1-S1".to_string())]);
+        assert!(a[0].why.starts_with("G1-S1 is rejected"), "{}", a[0].why);
+        // The re-brief's brief step failed twice since the report: the owner's card again.
+        let mut failing = World::new();
+        failing
+            .plan("G1-S1", &[], "")
+            .brief("G1-S1")
+            .lane("G1-S1", "1111111aaaa");
+        reject(&mut failing, 40);
+        for n in [30, 20] {
+            failing.rebriefed("G1-S1", n);
+            failing.e.steps.last_mut().unwrap().state = StepState::Failed;
+        }
+        assert_eq!(
+            kinds(&failing.rank(Verdict::Go)),
+            [(ActionKind::AskOwner, "G1-S1".to_string())]
+        );
+        // A lane started after the report (by hand) is not the rejected one: nothing briefs it again.
+        let mut restarted = World::new();
+        restarted
+            .plan("G1-S1", &[], "")
+            .brief("G1-S1")
+            .lane("G1-S1", "1111111aaaa");
+        reject(&mut restarted, 40);
+        let mut st = LaneStarted::default();
+        st.id = Some("G1-S1".into());
+        st.agent_id = "a2".into();
+        restarted.event(10, Event::LaneStarted(st));
+        assert!(
+            !restarted.rank(Verdict::Go).iter().any(|x| x.kind == ActionKind::Brief),
+            "no re-brief over a lane started since"
+        );
+        // A re-brief with no time is spent all the same, and supersedes nothing: the owner's card.
+        let mut timeless = World::new();
+        timeless
+            .plan("G1-S1", &[], "")
+            .brief("G1-S1")
+            .lane("G1-S1", "1111111aaaa");
+        reject(&mut timeless, 40);
+        timeless.rebriefed("G1-S1", 30);
+        timeless.e.steps.last_mut().unwrap().ended_at = None;
+        assert_eq!(
+            kinds(&timeless.rank(Verdict::Go)),
+            [(ActionKind::AskOwner, "G1-S1".to_string())]
+        );
+        // A slice rejected after its review is the owner's at once.
+        let mut reviewed = World::new();
+        reviewed
+            .plan("G1-S1", &[], "")
+            .brief("G1-S1")
+            .lane("G1-S1", "1111111aaaa");
+        reviewed.review("G1-S1", "1111111aaaa", 0);
+        reject(&mut reviewed, 40);
+        assert_eq!(
+            kinds(&reviewed.rank(Verdict::Go)),
+            [(ActionKind::AskOwner, "G1-S1".to_string())]
+        );
     }
 
     /// A merge refused for protected paths at the lane head (`owner state`'s card) is no merge until the owner's

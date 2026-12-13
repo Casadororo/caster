@@ -536,15 +536,34 @@ fn left_open(steps: &[&StepRecord], lines: &[LedgerLine]) -> Option<String> {
 /// The slices `rejected` now (their latest lane report reads `Accepted: no`), each as `slice show` gives it.
 fn rejected_slices(h: &Harness) -> Result<Vec<SliceDetail>, Halt> {
     let list: SliceList = h.read("slice.list", json!({"flag": "rejected"}))?;
+    if list.rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let next: Value = h.read("next", json!({"limit": 1000}))?;
+    let again = rebriefing(&next);
     list.rows
         .iter()
+        .filter(|r| !again.contains(&r.id))
         .map(|r| h.read("slice.show", json!({"id": r.id})))
         .collect()
 }
 
-/// Slices whose latest lane report reads `Accepted: no` (`rejected`): `next` ranks nothing a step serves for them
-/// and no act of the owner's table moves them, so the wait stops at once as `needs-human`, naming each and the first
-/// deviation (else open item) of the first one's report, rather than idle to the stage's timeout.
+/// The slices `next` ranks a brief for: a rejected one among them is briefed again once (engine §3.2), which the
+/// engine takes further, so the wait goes on; its second rejection gets the owner's card and no brief.
+fn rebriefing(next: &Value) -> BTreeSet<String> {
+    next["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["kind"].as_str() == Some("brief"))
+        .filter_map(|a| a["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// Slices whose latest lane report reads `Accepted: no` (`rejected`) and that `next` does not brief again
+/// ([`rebriefing`]): `next` ranks nothing a step serves for them and no act of the owner's table moves them, so the
+/// wait stops at once as `needs-human`, naming each and the first deviation (else open item) of the first one's
+/// report, rather than idle to the stage's timeout.
 fn rejected(what: &str, slices: &[SliceDetail]) -> Option<Halt> {
     let rejected: Vec<&SliceDetail> = slices
         .iter()
@@ -3219,6 +3238,17 @@ mod tests {
             "review of F1-S1 failed 2 times in a row since the engine started at 2026-12-05T10:10:00Z; the last: \
              EXECUTOR_FAILED: try 5"
         );
+    }
+
+    #[test]
+    fn acceptance_a_rejected_slice_next_briefs_again_does_not_stop_the_wait() {
+        let next = json!({"actions": [
+            {"kind": "brief", "id": "F1-S2", "why": "rejected: ..."},
+            {"kind": "ask_owner", "id": "F2-S1", "why": "F2-S1 is rejected"},
+            {"kind": "push"}
+        ]});
+        assert_eq!(rebriefing(&next), BTreeSet::from(["F1-S2".to_string()]));
+        assert!(rebriefing(&json!({})).is_empty());
     }
 
     #[test]

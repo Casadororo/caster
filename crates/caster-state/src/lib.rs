@@ -25,7 +25,7 @@ pub mod studies;
 
 pub use derive::{SliceFacts, known_ids};
 pub use next::{
-    HolderKind, LeaseHolder, Leases, MACHINE_DISPLAY, MACHINE_QUIET, is_token, lease_token, unknown_tokens,
+    HolderKind, LeaseHolder, Leases, MACHINE_DISPLAY, MACHINE_QUIET, REBRIEF_WHY, is_token, lease_token, unknown_tokens,
 };
 pub use ops::*;
 pub use snapshot::{CARD_TEXT_MAX, action_fact, card_text};
@@ -37,7 +37,9 @@ use caster_contracts::ids::SliceId;
 use caster_contracts::ledger::LedgerLine;
 use caster_contracts::review::Review;
 use caster_contracts::session::{SessionInfo, SubagentInfo};
-use caster_contracts::state::{EvidenceItem, Integration, LaneInfo, NextAction, SliceRow, StatusCard, StatusSnapshot};
+use caster_contracts::state::{
+    ActionKind, EvidenceItem, Integration, LaneInfo, NextAction, SliceRow, StatusCard, StatusSnapshot,
+};
 use caster_core::conventions::Conventions;
 use caster_core::ids::IdGrammar;
 use caster_io::gitx::{CommitInfo, RefInfo, Stamp, WorktreeInfo};
@@ -245,9 +247,9 @@ pub struct TickView {
     /// due proof take. `next` launches nothing on a lease that is held or that a due proof takes; the engine starts no
     /// proof whose lease another slice's work holds, and no fix step whose lease another slice's proof job holds.
     pub leases: Leases,
-    /// The slices whose latest lane report reads `Accepted: no` (`rejected`) with no diagnosis planned, in slice
-    /// order: `next` gives each an owner card and nothing a step serves, so the engine's reason says they wait for the
-    /// owner.
+    /// The slices whose latest lane report reads `Accepted: no` (`rejected`) with no diagnosis planned and no brief
+    /// step that briefs them again (`next`'s brief action, engine §3.2), in slice order: `next` gives each an owner card
+    /// and nothing a step serves, so the engine's reason says they wait for the owner.
     pub rejected: Vec<String>,
 }
 
@@ -297,6 +299,10 @@ pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
             .filter(|r| {
                 r.flags.contains(&caster_contracts::state::Flag::Rejected)
                     && !r.flags.contains(&caster_contracts::state::Flag::Diagnose)
+                    && !c
+                        .actions
+                        .iter()
+                        .any(|a| a.kind == ActionKind::Brief && a.id.as_deref() == Some(r.id.as_str()))
             })
             .map(|r| r.id.clone())
             .collect(),

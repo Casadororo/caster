@@ -64,6 +64,27 @@ fn write_lanes(_lock: &OpsLock, ops: &Path, lanes: Vec<LaneInfo>) -> Result<(), 
     opsfs::write_json(&ops.join(LANES_FILE), &list)
 }
 
+/// Drops the `lanes.json` records of slice `id`'s lanes that are no longer live (reported, cut or stopped), as `lane
+/// clean` drops those of the worktrees it removed: after the engine removed a rejected lane to brief its slice again
+/// (docs/design/engine.md §3.2), a new lane in the same worktree path is a new record with its own `lane.started`,
+/// not the old one's. A live record stays. Returns how many it dropped.
+pub fn forget_lanes(ctx: &Ctx, id: &str) -> Result<usize, CasterError> {
+    let site = Site::open(ctx)?;
+    let lock = site.lock()?;
+    let ops = site.ops_dir().to_path_buf();
+    let lanes = read_lanes(&ops);
+    let before = lanes.len();
+    let kept: Vec<LaneInfo> = lanes
+        .into_iter()
+        .filter(|l| l.id.as_deref() != Some(id) || is_live(l))
+        .collect();
+    let dropped = before - kept.len();
+    if dropped > 0 {
+        write_lanes(&lock, &ops, kept)?;
+    }
+    Ok(dropped)
+}
+
 /// The slice ID recorded for the lane in worktree `top`, if any.
 pub(crate) fn recorded_id(ops: &Path, top: &Path) -> Option<String> {
     read_lanes(ops)
