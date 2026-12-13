@@ -105,11 +105,15 @@ fn hire_draft_loads_its_files_and_fills_the_rest_from_the_template() {
             "canon/charter.md",
             "canon/standards.md",
             "proof/exam.toml",
+            "proof/rubric.toml",
             "research/dossier.md"
         ]
     );
     assert_eq!(draft.files[0].content, "# Charter: written by the draft\n");
-    assert_eq!(draft.from_template, ["canon/standards.md", "proof/exam.toml"]);
+    assert_eq!(
+        draft.from_template,
+        ["canon/standards.md", "proof/exam.toml", "proof/rubric.toml"]
+    );
     assert!(draft.files[1].content.starts_with("# Standards: Alpha"));
     assert_eq!(draft.preparation.slice.len(), 4);
 
@@ -291,5 +295,62 @@ fn template_exams_parse_and_lint_clean() {
             !findings.is_empty() && findings.iter().all(|f| f.id == "EX006"),
             "{kind}: {findings:?}"
         );
+    }
+}
+
+/// The example a skeleton's header shows (`# [[item]]` or `# [[mutant]]` to the next `#` line), uncommented, with its
+/// placeholders filled in.
+fn header_example(text: &str, table: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| *l == format!("# {table}"))
+        .unwrap_or_else(|| panic!("no {table} example in {text}"));
+    lines[start..]
+        .iter()
+        .take_while(|l| **l != "#")
+        .map(|l| l.strip_prefix("# ").unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("<name>", "edge")
+        .replace("<file>", "g1.png")
+        .replace("<low>", "1")
+        .replace("<high>", "3")
+}
+
+/// The rubric skeleton each template commits, and the visual kind's mutant specs (docs/design/specialists.md §7.6),
+/// hold no entry and read as the merge reads them, strictly; the example their header shows reads so too, and the
+/// rubric's lints clean, so a slice that copies the format writes what the merge takes.
+#[test]
+fn template_rubric_and_mutants_skeletons_show_a_format_the_merge_reads() {
+    for kind in SPECIALIST_KINDS {
+        let draft = load_hire_draft(draft_of(kind, &alpha()).path(), "alpha").expect("loads");
+        let file = |path: &str| draft.files.iter().find(|f| f.path == path).map(|f| f.content.clone());
+        let rubric = file("proof/rubric.toml").expect("the rubric skeleton");
+        assert!(draft.from_template.contains(&"proof/rubric.toml".to_string()), "{kind}");
+        let parsed = caster_formats::rubric::parse(&rubric).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(parsed.item.is_empty(), "{kind}");
+        assert_eq!(caster_formats::rubric::goldens(&rubric).unwrap(), Vec::<String>::new());
+        let example = header_example(&rubric, "[[item]]");
+        let one = caster_formats::rubric::parse(&example).unwrap_or_else(|e| panic!("{kind}: {e}\n{example}"));
+        assert_eq!(one.item.len(), 1, "{kind}: {example}");
+        assert_eq!(one.item[0].id, "alpha.edge");
+        let findings = caster_formats::rubric::lint(&one, "alpha");
+        assert!(findings.is_empty(), "{kind}: {findings:?}");
+
+        let mutants = file("proof/mutants.toml");
+        assert_eq!(mutants.is_some(), *kind == "visual", "{kind}");
+        if let Some(text) = mutants {
+            let parsed = caster_formats::exam::parse_mutants(&text).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            assert!(parsed.mutant.is_empty(), "{kind}");
+            let example = header_example(&text, "[[mutant]]");
+            let one =
+                caster_formats::exam::parse_mutants(&example).unwrap_or_else(|e| panic!("{kind}: {e}\n{example}"));
+            assert_eq!(one.mutant.len(), 1, "{kind}: {example}");
+            assert_eq!(
+                (one.mutant[0].item.as_str(), one.mutant[0].golden.as_str()),
+                ("alpha.golden", "golden/g1.png")
+            );
+        }
     }
 }

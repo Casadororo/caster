@@ -1,0 +1,16 @@
+{#- The rubric skeleton of a code front (docs/design/specialists.md §7.6, §7.8): its format, and no item yet.
+    Variables: `id`. Slice S4 writes the items. -#}
+# proof/rubric.toml: the binary questions a reviewer answers from evidence, for what no program can judge. Slice S4
+# adds the items under this header. The file is read strictly: the merge refuses, whatever the owner allows, a key or
+# a table this header does not name and an item that is not one binary question. Each item is one table:
+#
+# [[item]]
+# id       = "{{ id }}.<name>"    # <name> of a-z, 0-9, _ and -; no two items share an id
+# question = "Does every error message name the input it refuses?"
+# severity = "must"               # must, should or nice: the weight of a no
+#
+# A question is one line of printable ASCII, at most 200 characters. It opens with is, are, was, were, do, does,
+# did, has, have, had, can, could, will, would, shall, should, may, might or must, asks one thing and ends with its
+# only `?`: no second clause (`, is`, `and does`), no `!`, `;`, quote, backtick, `: ` or `. `, and none of the words
+# pass, fail, answer, ignore (in any form), yes, reviewer or verdict. What evidence answers it, and any note, goes
+# in `#` comments above the item, never in the question. A merged item changes or goes only by the owner's loosening.

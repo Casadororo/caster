@@ -1,0 +1,16 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: redact(&f.content)
+---
+# proof/mutants.toml: the known-bad variants the kill table makes from an accepted golden with one of the Head's
+# operators; the item each names must fail every one. Slice S4 adds the specs under this header. The file is read
+# strictly: the merge refuses, whatever the owner allows, a key or a table this header does not name, and a merged
+# spec is never removed or changed. Each spec is one table:
+#
+# [[mutant]]
+# item   = "alpha.golden"           # the exam item that must fail the variant
+# op     = "degrade"                 # the operator, a program under tools/proof/mutate/ by its name without extension
+# golden = "golden/<file>"           # the accepted golden it starts from, under proof/
+# params = { <name> = [<low>, <high>] }  # each parameter's range, inclusive; the operator gets --<name> <number>
+#
+# A parameter's name is of a-z, 0-9 and _ and starts with a letter; its range is two integers, or two numbers.

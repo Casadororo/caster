@@ -1040,7 +1040,43 @@ fn specialist_templates_render_for_visual_and_basic() {
         assert_eq!(spec["classes"]["taste"]["taste"].as_bool(), Some(true));
         assert_eq!(spec["classes"]["core"]["sample"].as_float(), Some(0.5));
         let paths: Vec<&str> = t.files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(paths, ["canon/charter.md", "canon/standards.md", "proof/exam.toml"]);
+        let mut want = vec![
+            "canon/charter.md",
+            "canon/standards.md",
+            "proof/exam.toml",
+            "proof/rubric.toml",
+        ];
+        if *kind == "visual" {
+            want.push("proof/mutants.toml");
+        }
+        assert_eq!(paths, want);
+        // The rubric and mutant specs skeletons read, as the merge reads them (strictly), as holding no entry, and
+        // their header shows the format.
+        let rubric: caster_contracts::proof::Rubric =
+            toml::from_str(&t.files[3].content).unwrap_or_else(|e| panic!("{kind} rubric: {e}"));
+        assert!(rubric.item.is_empty(), "{kind}");
+        for key in [
+            "[[item]]",
+            "id       = \"alpha.<name>\"",
+            "question = ",
+            "severity = \"must\"",
+        ] {
+            assert!(t.files[3].content.contains(key), "{kind} rubric: {key}");
+        }
+        if let Some(f) = t.files.get(4) {
+            let mutants: caster_contracts::proof::Mutants =
+                toml::from_str(&f.content).unwrap_or_else(|e| panic!("{kind} mutants: {e}"));
+            assert!(mutants.mutant.is_empty(), "{kind}");
+            for key in [
+                "[[mutant]]",
+                "item   = \"alpha.golden\"",
+                "op     = ",
+                "golden = ",
+                "params = ",
+            ] {
+                assert!(f.content.contains(key), "{kind} mutants: {key}");
+            }
+        }
         for f in &t.files {
             assert!(
                 !f.content.contains("{{") && !f.content.contains("{%"),
@@ -1089,7 +1125,7 @@ fn specialist_templates_carry_no_example_names() {
         "dotnet", "msbuild", "palette", "tileset",
     ];
     let names = list("specialist/");
-    assert_eq!(names.len(), 10, "{names:?}");
+    assert_eq!(names.len(), 13, "{names:?}");
     for name in names {
         let text = source(name).expect("a template").to_lowercase();
         for word in banned {

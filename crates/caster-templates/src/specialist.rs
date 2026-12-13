@@ -2,13 +2,14 @@
 //! skeleton of a hired specialist's directory, its config block and its preparation, rendered from the values of a
 //! hire draft. Nothing here writes: the hire act (SP9.c) does.
 //!
-//! A kind has five templates: `specialist.toml.j2` (the `[specialists.<id>]` block), `charter.md.j2` and
-//! `standards.md.j2` (`canon/`), `exam.toml.j2` (`proof/`) and `slices.toml.j2` (the preparation: the slices of
-//! the charter track with their `depends`, the instruments and operators the Head must provide, and the evidence
-//! media). The `visual` kind prepares in five slices (research, canon, pipeline, exam, rubric and playbook) and
-//! its exam skeleton has capture and golden items; the `basic` kind, for code fronts, in four (no pipeline slice,
-//! no goldens to accept) and its exam is the project's tests and lints over the owned paths, with no lease,
-//! goldens or LFS.
+//! A kind has these templates: `specialist.toml.j2` (the `[specialists.<id>]` block), `charter.md.j2` and
+//! `standards.md.j2` (`canon/`), `exam.toml.j2` and `rubric.toml.j2` (`proof/`), and `slices.toml.j2` (the
+//! preparation: the slices of the charter track with their `depends`, the instruments and operators the Head must
+//! provide, and the evidence media). The `visual` kind prepares in five slices (research, canon, pipeline, exam,
+//! rubric and playbook), its exam skeleton has capture and golden items, and it has `mutants.toml.j2` too; the
+//! `basic` kind, for code fronts, in four (no pipeline slice, no goldens to accept) and its exam is the project's
+//! tests and lints over the owned paths, with no lease, goldens or LFS. The rubric and mutant specs skeletons hold no
+//! entry: their header gives the format the merge reads strictly, so the slice that writes them knows it.
 
 use crate::{TemplateCtx, render};
 use caster_contracts::config::SpecialistSection;
@@ -105,7 +106,8 @@ pub struct SpecialistTemplate {
     pub kind: String,
     /// The `[specialists.<id>]` block, as it goes into `caster.toml`.
     pub config_block: String,
-    /// `canon/charter.md`, `canon/standards.md` and `proof/exam.toml`.
+    /// `canon/charter.md`, `canon/standards.md`, `proof/exam.toml` and `proof/rubric.toml`, then the visual kind's
+    /// `proof/mutants.toml`.
     pub files: Vec<SkeletonFile>,
     pub preparation: Preparation,
 }
@@ -179,14 +181,19 @@ pub fn specialist_template(
         .with("classes", json!(classes));
     let file = |name: &str| render(&format!("specialist/{kind}/{name}.j2"), &ctx);
     let preparation = parse_preparation(&file("slices.toml")?, charter)?;
+    let mut files = vec![
+        SkeletonFile::new("canon/charter.md", file("charter.md")?),
+        SkeletonFile::new("canon/standards.md", file("standards.md")?),
+        SkeletonFile::new("proof/exam.toml", file("exam.toml")?),
+        SkeletonFile::new("proof/rubric.toml", file("rubric.toml")?),
+    ];
+    if kind == "visual" {
+        files.push(SkeletonFile::new("proof/mutants.toml", file("mutants.toml")?));
+    }
     Ok(SpecialistTemplate {
         kind: kind.to_string(),
         config_block: file("specialist.toml")?,
-        files: vec![
-            SkeletonFile::new("canon/charter.md", file("charter.md")?),
-            SkeletonFile::new("canon/standards.md", file("standards.md")?),
-            SkeletonFile::new("proof/exam.toml", file("exam.toml")?),
-        ],
+        files,
         preparation,
     })
 }

@@ -36,7 +36,7 @@ Preparation {
                 "ALP0-S3",
             ],
             owner_act: "allow",
-            goal: "Write proof/rubric.toml with binary items for what a program cannot judge, and playbook/procedures/ for the\nrecurring work.",
+            goal: "Write the items of proof/rubric.toml, binary questions for what a program cannot judge, in the format its header\ngives (`[[item]]` tables of `id`, `question` and `severity`, and no other key), and playbook/procedures/ for the\nrecurring work.",
         },
     ],
     need: [

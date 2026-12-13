@@ -128,6 +128,7 @@ fn hire_writes_block_and_skeleton_commits_and_records_the_act() {
             "create specialists/alpha/canon/charter.md",
             "create specialists/alpha/canon/standards.md",
             "create specialists/alpha/proof/exam.toml",
+            "create specialists/alpha/proof/rubric.toml",
         ]
     );
     let diff = &plan.plan.steps[0].diff;
@@ -136,7 +137,10 @@ fn hire_writes_block_and_skeleton_commits_and_records_the_act() {
         "{diff}"
     );
     assert!(!diff.contains("-schema"), "the schema is 2 already: {diff}");
-    assert_eq!(plan.from_template, ["canon/standards.md", "proof/exam.toml"]);
+    assert_eq!(
+        plan.from_template,
+        ["canon/standards.md", "proof/exam.toml", "proof/rubric.toml"]
+    );
     assert_eq!(
         (plan.draft.as_str(), plan.template.as_str()),
         ("build/hire/alpha", "basic")
@@ -172,6 +176,7 @@ fn hire_writes_block_and_skeleton_commits_and_records_the_act() {
             "specialists/alpha/canon/charter.md",
             "specialists/alpha/canon/standards.md",
             "specialists/alpha/proof/exam.toml",
+            "specialists/alpha/proof/rubric.toml",
         ]
     );
     let message = w.git(&["log", "-1", "--format=%B"]).expect("log");

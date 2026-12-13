@@ -1188,7 +1188,9 @@ included, never loosened (`caster_formats::rubric::lint`, RB001-RB007: one line 
 characters, opening with an English auxiliary or modal, ending with its only `?`, no `!`, `;`, quote, backtick, `: `,
 `. ` or second clause such as `, is` or `and does`, none of pass, fail, answer, ignore, yes, reviewer or verdict, a
 severity, a plain golden path; a floor, not a judge of intent), and a golden such an item names must be a file the
-merge carries. An item the integration head holds as it is is not linted again.
+merge carries. An item the integration head holds as it is is not linted again. A hire commits `proof/rubric.toml`,
+and for the `visual` kind `proof/mutants.toml`, with no entry and a header that gives this format and the lint's
+rules, and the preparation slices that write them are told to follow it: nothing else a slice reads shows it.
 `mutants.toml` parses strictly (`caster_formats::exam::parse_mutants`: `[[mutant]]` with `item`, `op`, `params` as
 `[low, high]` integer or number ranges, `golden`), and every spec of the integration head's must stay as it is, as
 often as it is there, compared on parsed values (an integer range respelled as numbers is another spec). A `known-bad/**` or `golden/**` file must stay with the same content (a Git LFS pointer read
