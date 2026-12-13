@@ -556,6 +556,77 @@ fn cites_receipt(n: &str, grammar: Option<&IdGrammar>) -> bool {
     sha_ok && slice_ok
 }
 
+/// The noise floors `new` cites that `old` does not (docs/design/specialists.md §7.6): `(item, metric, citation)` for
+/// each citation new to its item's metric (an unchanged one was checked when it merged). The merge's ratchet and
+/// `lane commit` check each against the ledger's receipts with [`noise_floor_problem`].
+pub fn new_noise_floors(old: &Exam, new: &Exam) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for (name, n) in &new.items {
+        for (metric, t) in &n.threshold {
+            let Some(cited) = t.noise_floor.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
+                continue;
+            };
+            let was = old
+                .items
+                .get(name)
+                .and_then(|o| o.threshold.get(metric))
+                .and_then(|t| t.noise_floor.as_deref())
+                .map(str::trim);
+            if was != Some(cited) {
+                out.push((name.clone(), metric.clone(), cited.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a receipt measured a variation of `item`: two runs of it with the same arguments whose finite values
+/// differ.
+fn varies(r: &Receipt, item: &str) -> bool {
+    let mut runs: BTreeMap<&BTreeMap<String, String>, Vec<f64>> = BTreeMap::new();
+    for run in r.items.iter().filter(|run| run.item.trim() == item) {
+        if let Some(v) = run.value.filter(|v| v.is_finite()) {
+            runs.entry(&run.args).or_default().push(v);
+        }
+    }
+    runs.values().any(|v| v.iter().any(|x| *x != v[0]))
+}
+
+/// Why the noise floor `cited` (`<slice>@<sha8>`) of `item` does not count against `receipts`, the `proof.ran`
+/// receipts that count (`caster_io::receipts`): it must name the receipts of one lane head of that slice (the commit
+/// its proof step measured, never a base or merge commit), one of which measured a variation of the item
+/// ([`varies`]). Never loosened: the merge's ratchet refuses it (R-PROOF-01), and `lane commit` before it.
+pub fn noise_floor_problem(cited: &str, item: &str, receipts: &[Receipt]) -> Option<String> {
+    let Some((slice, sha8)) = cited.split_once('@').filter(|(s, h)| !s.is_empty() && h.len() >= 8) else {
+        return Some("is not <slice>@<sha8>".into());
+    };
+    let of = |r: &&Receipt| {
+        r.id.trim() == slice
+            && r.lane_head
+                .trim()
+                .get(..sha8.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(sha8))
+    };
+    let heads: BTreeSet<String> = receipts
+        .iter()
+        .filter(of)
+        .map(|r| r.lane_head.trim().to_ascii_lowercase())
+        .collect();
+    if heads.is_empty() {
+        return Some(format!("cites no proof.ran receipt of {slice} at {sha8} in the ledger"));
+    }
+    if heads.len() > 1 {
+        return Some(format!("{sha8} begins more than one lane head of {slice}'s receipts"));
+    }
+    if !receipts.iter().filter(of).any(|r| varies(r, item)) {
+        return Some(format!(
+            "the receipt measured no variation of {item}: a noise floor needs two runs of the item with the same \
+             arguments whose values differ (a deterministic run is not a noise model)"
+        ));
+    }
+    None
+}
+
 /// `EX010`, `EX012` on an item's `from`: an item of the exam, not itself, and no cycle.
 fn from(
     exam: &Exam,
@@ -3406,5 +3477,48 @@ required = ["alpha.capture", "alpha.golden", "alpha.lint"]
         );
         c.proof.instrument_paths = Vec::new();
         assert!(instrument_changes(&c, &paths).is_empty());
+    }
+
+    fn noise_receipt(slice: &str, head: &str, runs: &[(&str, f64)]) -> Receipt {
+        let mut r = Receipt::default();
+        r.id = slice.into();
+        r.lane_head = head.into();
+        for (item, value) in runs {
+            let mut run = ReceiptItem::default();
+            run.item = (*item).into();
+            run.value = Some(*value);
+            r.items.push(run);
+        }
+        r
+    }
+
+    /// A noise floor names the receipts of one lane head of the cited slice, one of which measured the item vary:
+    /// what the merge's ratchet and `lane commit` both read.
+    #[test]
+    fn noise_floor_problem_reads_one_lane_head_of_the_cited_slice() {
+        let head = format!("abcdef12{}", "0".repeat(32));
+        let measured = [noise_receipt(
+            "A1-S1",
+            &head,
+            &[("a.x", 0.5), ("a.x", 0.6), ("a.y", 0.1)],
+        )];
+        assert_eq!(noise_floor_problem("A1-S1@abcdef12", "a.x", &measured), None);
+        assert_eq!(
+            noise_floor_problem("A1-S1@ABCDEF12", "a.x", &measured),
+            None,
+            "hex digits in any case"
+        );
+        let problem = |c: &str, item: &str, rs: &[Receipt]| noise_floor_problem(c, item, rs).unwrap_or_default();
+        assert!(problem("A1-S2@abcdef12", "a.x", &measured).contains("cites no proof.ran receipt of A1-S2"));
+        assert!(problem("A1-S1@abcdef13", "a.x", &measured).contains("cites no proof.ran receipt"));
+        assert!(problem("A1-S1", "a.x", &measured).contains("is not <slice>@<sha8>"));
+        assert!(problem("A1-S1@abcdef12", "a.y", &measured).contains("measured no variation of a.y"));
+        // Digits that begin two lane heads of the slice's receipts count for neither.
+        let other = format!("abcdef12{}", "1".repeat(32));
+        let two = [
+            measured[0].clone(),
+            noise_receipt("A1-S1", &other, &[("a.x", 0.5), ("a.x", 0.7)]),
+        ];
+        assert!(problem("A1-S1@abcdef12", "a.x", &two).contains("begins more than one lane head"));
     }
 }

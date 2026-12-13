@@ -6,6 +6,9 @@ expression: redact(&f.content)
 # are (the ratchet refuses a change of them), and the instrument runs the check each one names. `affected_by`, the
 # paths whose change runs an item, only grows: an empty list reads as this front's `owns` and the Head's, and the
 # ratchet refuses a list that leaves out one of those entries as written (a wider glob does not stand in for it).
+# A threshold bounds the one value the instrument's `result.json` gives, under a metric name of a-z, 0-9 and _:
+# `threshold = { failures_max = { value = 0, direction = "lower_is_tighter" } }`. These counts take no `noise_floor`:
+# one must cite a proof receipt whose repeated runs of the item differ, and no proof step repeats these runs.
 
 [items."alpha.tests"]
 kind        = "producer"

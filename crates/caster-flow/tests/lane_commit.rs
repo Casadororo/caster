@@ -395,3 +395,93 @@ fn lane_commit_refuses_proof_files_the_merge_would_refuse() {
         rubric.trim_end()
     );
 }
+
+/// What the engine's proof step leaves for `receipt` in the ops dir `ops`: its `proof.ran` line, then its done step
+/// record holding the pair and the line's digest, so the receipt counts (`caster_io::receipts::Receipts::index`).
+fn proof_step(ops: &Path, receipt: caster_contracts::proof::Receipt) {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::ledger::{Event, Source};
+    let mut pair = StepProof::default();
+    pair.lane_head = receipt.lane_head.clone();
+    pair.integration = receipt.integration.clone();
+    pair.subject = receipt.subject.clone();
+    pair.receipt = caster_io::receipts::receipt_digest(&receipt);
+    let mut rec = StepRecord::default();
+    rec.v = 1;
+    rec.step = receipt.step.clone();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some(receipt.id.clone());
+    rec.state = StepState::Done;
+    rec.proof = Some(pair);
+    caster_io::ledger::Ledger::open(ops)
+        .unwrap()
+        .append_at(caster_op::fakes::epoch(), Event::ProofRan(receipt), Source::engine())
+        .unwrap();
+    let path = caster_io::opsfs::steps_dir(ops).join(format!("{}.json", rec.step));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    caster_io::opsfs::write_json(&path, &rec).unwrap();
+}
+
+/// A noise floor the merge would refuse whatever the owner allows (R-PROOF-01: it cites no receipt that counts, or
+/// one whose runs of the item agree) is refused by `lane commit` with the ratchet's own reading, `EXAM_INVALID`,
+/// nothing committed and no gate run; a citation of a lane head whose proof step measured the item vary commits.
+/// Acceptance pass 13: a lane cited its own base commit, which no proof step measured, and only the merge refused it.
+#[test]
+fn lane_commit_refuses_a_noise_floor_no_receipt_measured() {
+    let (w, wt) = proof_lane_world();
+    let before = w.git_in(&wt, &["rev-parse", "HEAD"]);
+    let exam = "[items.\"alpha.style\"]\nkind = \"producer\"\ntier = \"baseline\"\nlabel = \"the style check passes\"\n\
+                instrument = \"tools/proof/check.py\"\nuses = [\"tools/proof/check.py\"]\nargs = \"--check style\"\n\
+                threshold = { failures_max = { value = 0, direction = \"lower_is_tighter\", \
+                noise_floor = \"DOC0-S9@abcdef12\" } }\n";
+    put(&wt, "specialists/alpha/proof/exam.toml", exam);
+    let refused = |want: &str| {
+        let e = err(commit(&w, &wt));
+        assert_eq!(e.code, ErrorCode::ExamInvalid, "{}", e.message);
+        assert!(
+            e.message.contains(
+                "specialists/alpha/proof/exam.toml: alpha.style: threshold failures_max's noise floor DOC0-S9@abcdef12"
+            ) && e.message.contains(want)
+                && e.message.contains("drop it"),
+            "{want}: {}",
+            e.message
+        );
+        assert_eq!(w.git_in(&wt, &["rev-parse", "HEAD"]), before, "nothing was committed");
+        assert!(w.gate_log().is_empty(), "no gate ran");
+    };
+    refused("cites no proof.ran receipt of DOC0-S9 at abcdef12");
+
+    let receipt = |n: u32, values: &[f64]| {
+        let mut r = caster_contracts::proof::Receipt::default();
+        r.id = "DOC0-S9".into();
+        r.step = format!("20260101-00{n}-proof-DOC0-S9");
+        r.lane_head = format!("abcdef12{}", "3".repeat(32));
+        r.integration = "1".repeat(40);
+        r.subject = "2".repeat(40);
+        for v in values {
+            let mut run = caster_contracts::proof::ReceiptItem::default();
+            run.item = "alpha.style".into();
+            run.value = Some(*v);
+            r.items.push(run);
+        }
+        r
+    };
+    // A line no done proof step record backs counts for nothing, even with runs that differ.
+    caster_io::ledger::Ledger::open(&w.ops)
+        .unwrap()
+        .append_at(
+            caster_op::fakes::epoch(),
+            caster_contracts::ledger::Event::ProofRan(receipt(9, &[0.0, 1.0])),
+            caster_contracts::ledger::Source::engine(),
+        )
+        .unwrap();
+    refused("cites no proof.ran receipt of DOC0-S9 at abcdef12");
+
+    // Runs that agree measure no noise.
+    proof_step(&w.ops, receipt(1, &[0.0, 0.0]));
+    refused("measured no variation of alpha.style");
+
+    proof_step(&w.ops, receipt(2, &[0.0, 1.0]));
+    let c = commit(&w, &wt).expect("a noise floor a receipt measured commits");
+    assert_eq!(c.gate.expect("the commit's gate record").result, GateResult::Pass);
+}

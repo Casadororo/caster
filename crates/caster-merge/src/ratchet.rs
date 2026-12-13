@@ -96,6 +96,7 @@ use caster_contracts::proof::{
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::CharterScope;
 use caster_core::owner::{HEAD, bound_loosen, loosen_well_formed};
+use caster_core::proof::{new_noise_floors, noise_floor_problem};
 use caster_io::ledger::Filter;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -570,74 +571,6 @@ fn compare(old: &Exam, new: &Exam, defaults: &[String]) -> Found {
         &mut out,
     );
     out
-}
-
-/// The noise floors of `new` to check against the ledger: `(item, metric, citation)` for each citation new to its
-/// item's metric (an unchanged one was checked when it merged).
-fn citations(old: &Exam, new: &Exam) -> Vec<(String, String, String)> {
-    let mut out = Vec::new();
-    for (name, n) in &new.items {
-        for (metric, t) in &n.threshold {
-            let Some(cited) = t.noise_floor.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
-                continue;
-            };
-            let was = old
-                .items
-                .get(name)
-                .and_then(|o| o.threshold.get(metric))
-                .and_then(|t| t.noise_floor.as_deref())
-                .map(str::trim);
-            if was != Some(cited) {
-                out.push((name.clone(), metric.clone(), cited.to_string()));
-            }
-        }
-    }
-    out
-}
-
-/// Whether a receipt measured a variation of `item`: two runs of it with the same arguments whose finite values
-/// differ.
-fn varies(r: &Receipt, item: &str) -> bool {
-    let mut runs: BTreeMap<&BTreeMap<String, String>, Vec<f64>> = BTreeMap::new();
-    for run in r.items.iter().filter(|run| run.item.trim() == item) {
-        if let Some(v) = run.value.filter(|v| v.is_finite()) {
-            runs.entry(&run.args).or_default().push(v);
-        }
-    }
-    runs.values().any(|v| v.iter().any(|x| *x != v[0]))
-}
-
-/// Why the noise floor `cited` (`<slice>@<sha8>`) of `item` does not count, against the ledger's receipts: it must
-/// name the receipts of one lane head of that slice, one of which measured a variation of the item ([`varies`]).
-fn noise_problem(cited: &str, item: &str, receipts: &[Receipt]) -> Option<String> {
-    let Some((slice, sha8)) = cited.split_once('@').filter(|(s, h)| !s.is_empty() && h.len() >= 8) else {
-        return Some("is not <slice>@<sha8>".into());
-    };
-    let of = |r: &&Receipt| {
-        r.id.trim() == slice
-            && r.lane_head
-                .trim()
-                .get(..sha8.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(sha8))
-    };
-    let heads: BTreeSet<String> = receipts
-        .iter()
-        .filter(of)
-        .map(|r| r.lane_head.trim().to_ascii_lowercase())
-        .collect();
-    if heads.is_empty() {
-        return Some(format!("cites no proof.ran receipt of {slice} at {sha8} in the ledger"));
-    }
-    if heads.len() > 1 {
-        return Some(format!("{sha8} begins more than one lane head of {slice}'s receipts"));
-    }
-    if !receipts.iter().filter(of).any(|r| varies(r, item)) {
-        return Some(format!(
-            "the receipt measured no variation of {item}: a noise floor needs two runs of the item with the same \
-             arguments whose values differ (a deterministic run is not a noise model)"
-        ));
-    }
-    None
 }
 
 /// An exam read at the integration head or where the merge carries it: absent reads as an exam with nothing in it,
@@ -1707,12 +1640,12 @@ pub(crate) fn weakenings(
         for (what, lift) in compare(&old, &new, &defaults) {
             add(what, lift);
         }
-        let cited = citations(&old, &new);
+        let cited = new_noise_floors(&old, &new);
         if !cited.is_empty() && receipts.is_none() {
             receipts = Some(repo.receipts()?.all().cloned().collect());
         }
         for (item, metric, c) in cited {
-            if let Some(problem) = noise_problem(&c, &item, receipts.as_deref().unwrap_or_default()) {
+            if let Some(problem) = noise_floor_problem(&c, &item, receipts.as_deref().unwrap_or_default()) {
                 add(format!("{item}: threshold {metric}'s noise floor {c} {problem}"), None);
             }
         }
@@ -2132,45 +2065,8 @@ mod tests {
         // A threshold with no change but its noise floor's citation is no weakening here (the ledger judges it).
         let cited = ARMED.replace("direction", "noise_floor = \"A1-S1@abcdef12\", direction");
         assert_eq!(found(ARMED, &cited, &[]), Vec::<String>::new());
-        assert_eq!(citations(&exam(ARMED), &exam(&cited)).len(), 1);
-        assert!(citations(&exam(&cited), &exam(&cited)).is_empty());
-    }
-
-    fn receipt(slice: &str, head: &str, runs: &[(&str, f64)]) -> Receipt {
-        let mut r = Receipt::default();
-        r.id = slice.into();
-        r.lane_head = head.into();
-        for (item, value) in runs {
-            let mut run = caster_contracts::proof::ReceiptItem::default();
-            run.item = (*item).into();
-            run.value = Some(*value);
-            r.items.push(run);
-        }
-        r
-    }
-
-    #[test]
-    fn ratchet_noise_floor_reads_one_lane_head_of_the_cited_slice() {
-        let head = format!("abcdef12{}", "0".repeat(32));
-        let measured = [receipt("A1-S1", &head, &[("a.x", 0.5), ("a.x", 0.6), ("a.y", 0.1)])];
-        assert_eq!(noise_problem("A1-S1@abcdef12", "a.x", &measured), None);
-        assert_eq!(
-            noise_problem("A1-S1@ABCDEF12", "a.x", &measured),
-            None,
-            "hex digits in any case"
-        );
-        let problem = |c: &str, item: &str, rs: &[Receipt]| noise_problem(c, item, rs).unwrap_or_default();
-        assert!(problem("A1-S2@abcdef12", "a.x", &measured).contains("cites no proof.ran receipt of A1-S2"));
-        assert!(problem("A1-S1@abcdef13", "a.x", &measured).contains("cites no proof.ran receipt"));
-        assert!(problem("A1-S1", "a.x", &measured).contains("is not <slice>@<sha8>"));
-        assert!(problem("A1-S1@abcdef12", "a.y", &measured).contains("measured no variation of a.y"));
-        // Digits that begin two lane heads of the slice's receipts count for neither.
-        let other = format!("abcdef12{}", "1".repeat(32));
-        let two = [
-            measured[0].clone(),
-            receipt("A1-S1", &other, &[("a.x", 0.5), ("a.x", 0.7)]),
-        ];
-        assert!(problem("A1-S1@abcdef12", "a.x", &two).contains("begins more than one lane head"));
+        assert_eq!(new_noise_floors(&exam(ARMED), &exam(&cited)).len(), 1);
+        assert!(new_noise_floors(&exam(&cited), &exam(&cited)).is_empty());
     }
 
     /// The guarded proof files are read as the charter scope reads them: a respelling Windows or a case-insensitive

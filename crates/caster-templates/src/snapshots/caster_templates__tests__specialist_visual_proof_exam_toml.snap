@@ -27,6 +27,10 @@ uses        = ["tools/proof/compare.py"]
 from        = "alpha.capture"
 affected_by = ["src/area/**", "docs/area/**"]
 # threshold = { <metric>_max = { value = <number>, direction = "lower_is_tighter", noise_floor = "<slice>@<sha8>" } }
+# `noise_floor` is optional; a threshold without it is complete. It cites a proof receipt in the ledger: `<slice>` the
+# slice whose proof step measured this item, `<sha8>` the first 8 digits of the lane head that step measured (never a
+# base or merge commit), and that receipt's runs of the item must differ. The merge refuses any other, and lane
+# commit before it.
 
 [classes.core]
 required = ["alpha.capture", "alpha.golden"]

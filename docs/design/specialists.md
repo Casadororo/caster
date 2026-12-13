@@ -1265,9 +1265,10 @@ and for the `visual` kind `proof/mutants.toml`, with no entry and a header that 
 rules, and the preparation slices that write them are told to follow it: nothing else a slice reads shows it.
 `lane commit` reads the proof files a lane changes the same way before its gate (`caster_flow::exam::lane_problems`,
 the rubric's lint through the one `caster_formats::rubric::lint_changed` the ratchet uses): an exam, rubric or mutant
-specs that does not parse, an exam that does not lint, or a rubric item the lane adds or changes that does not lint or
-names a golden that is no file is refused there (`EXAM_INVALID`), where the lane can fix it; a refusal that does not
-parse names the file's format. What a loosening can lift stays the merge's alone.
+specs that does not parse, an exam that does not lint, a rubric item the lane adds or changes that does not lint or
+names a golden that is no file, or a noise floor new to its item's metric that the ledger's receipts do not back (the
+one `caster_core::proof::noise_floor_problem` the ratchet uses) is refused there (`EXAM_INVALID`), where the lane can
+fix it; a refusal that does not parse names the file's format. What a loosening can lift stays the merge's alone.
 `mutants.toml` parses strictly (`caster_formats::exam::parse_mutants`: `[[mutant]]` with `item`, `op`, `params` as
 `[low, high]` integer or number ranges, `golden`), and every spec of the integration head's must stay as it is, as
 often as it is there, compared on parsed values (an integer range respelled as numbers is another spec). A `known-bad/**` or `golden/**` file must stay with the same content (a Git LFS pointer read
