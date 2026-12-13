@@ -106,6 +106,7 @@ All notable changes to caster are recorded here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **A protected merge keeps its two tries after the owner's Allow.** The expected `PROTECTED_PATH_TOUCHED` refusal counted as a failed try of the merge, so one more refusal after the Allow (a `RATCHET`, a failed gate) left the merge to the owner at once, until the engine was restarted. A merge refusal that waits for an owner act (`PROTECTED_PATH_TOUCHED`, the Allow; `REBASELINE_PENDING`, the accept), which `caster next` holds the merge for, no longer counts: the merge has its full tries after the act. The same refusal twice in a row still counts, so a merge ranked while its refusal stands does not loop.
 - **A rebaseline that also waits for an Allow shows both owner cards.** A slice whose plan entry rebaselines items
   and whose merge was refused for protected paths at its lane head got neither card from `caster next`: the
   rebaseline's was left out with the merge, and the Allow's for the rebaseline. It now shows the Allow's card, then

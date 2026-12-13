@@ -152,6 +152,73 @@ fn engine_failures_before_the_run_do_not_count() {
     assert!(p.reason.contains("failed twice (e4)"), "{}", p.reason);
 }
 
+/// A merge refused for what only an owner act lifts (`PROTECTED_PATH_TOUCHED`: the Allow; `REBASELINE_PENDING`: the
+/// accept) is no failed try: `next` holds the merge until the act, after which it has its full tries (acceptance
+/// pass 9: AUD0-S3, refused for protected paths as expected, then `RATCHET` once after the Allow, was left to the
+/// owner at once). The same refusal right after it counts, so a merge `next` ranks while the refusal stands does
+/// not loop.
+#[test]
+fn a_merge_refusal_that_waits_for_an_owner_act_is_no_failed_try() {
+    let cfg = ProjectConfig::default();
+    let why = "reviewed at 1111111, 0/0 decided";
+    let mut view = TickView::default();
+    view.actions = vec![action(ActionKind::Merge, Some(S1), why)];
+    let merge = |n: usize, error: &str| {
+        record(
+            &format!("m{n}"),
+            StepKind::Merge,
+            Some(S1),
+            why,
+            StepState::Failed,
+            Some(error),
+        )
+    };
+    let steps_of =
+        |errors: &[&str]| -> Vec<StepRecord> { errors.iter().enumerate().map(|(n, e)| merge(n + 1, e)).collect() };
+    let protected = "PROTECTED_PATH_TOUCHED: G1-S1 changes protected paths at 11111111: docs/guard.md; only the \
+                     owner can allow it, for that commit (R-SPEC-01)";
+    let pending = "REBASELINE_PENDING: G1-S1 rebaselines a.golden: the owner accepts its candidates first";
+    let ratchet = "RATCHET: G1-S1 at 11111111 weakens a specialist's exam";
+    let runs = |errors: &[&str], attempt: u32| {
+        let p = plan(&view, &steps_of(errors), &cfg, true, 2, &[], None);
+        assert_eq!(
+            kinds_of(&p),
+            [(StepKind::Merge, Some(S1.to_string()))],
+            "{errors:?}: {}",
+            p.reason
+        );
+        assert_eq!(p.starts[0].attempt, attempt, "{errors:?}");
+    };
+    let left = |errors: &[&str], last: &str| {
+        let p = plan(&view, &steps_of(errors), &cfg, true, 2, &[], None);
+        assert!(p.starts.is_empty(), "{errors:?}: {:?}", kinds_of(&p));
+        assert_eq!(
+            p.reason,
+            format!("left to the owner: merge G1-S1: failed twice ({last})")
+        );
+    };
+    // Refused for protected paths, then refused once after the Allow: one failed try, so the merge runs again.
+    runs(&[protected, ratchet], 3);
+    // A second failure after it is two in a row.
+    left(&[protected, ratchet, ratchet], ratchet);
+    // The owner's act gives the merge its full tries: a failure before the refusal does not add up with one after.
+    runs(&["GATE_FAILED: the gate failed", protected, ratchet], 4);
+    // The accept a rebaseline waits for, likewise; one of each kind in a row is two owner acts.
+    runs(&[pending, ratchet], 3);
+    runs(&[protected, pending, ratchet], 4);
+    // The same refusal right after it counts (`next` ranked the merge while it stood): the merge does not loop.
+    runs(&[protected, protected], 3);
+    left(&[protected, protected, protected], protected);
+    left(&[pending, pending, pending], pending);
+    // Only the first of such a run is free: after it, one more failure is two in a row.
+    left(&[protected, protected, ratchet], ratchet);
+    // Only a merge's refusal is read so, and only by its code.
+    left(
+        &[ratchet, "the merge said PROTECTED_PATH_TOUCHED: no"],
+        "the merge said PROTECTED_PATH_TOUCHED: no",
+    );
+}
+
 #[test]
 fn an_action_that_failed_twice_is_left_to_the_owner() {
     let project = Project::new();

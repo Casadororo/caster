@@ -16,7 +16,8 @@
 //! `blocked`) gets no review, decision or merge (so no fix): only its proof, for a new lane head, and an owner action,
 //! right after the exam cards. A slice whose merge was refused for protected paths at its lane head gets no merge
 //! until the owner's Allow covers that refusal (as `owner state` lists it, [`awaiting_allow`]): `merge stage` would
-//! refuse it again, and every refusal counts toward the engine's tries; an owner card names it instead. A slice its
+//! refuse it again, and a second such refusal in a row counts as a failed try of the engine's (the first does not:
+//! this hold waits for the owner); an owner card names it instead. A slice its
 //! latest lane report rejects (`Accepted: no`, `rejected`) gets no review,
 //! merge, launch or proof, so no step takes it further: with no diagnosis planned, an owner card names it, after the
 //! blocked slices' ([`rejected_cards`]).
@@ -230,7 +231,7 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     let blocked = |s: &SliceState| s.row.flags.contains(&Flag::Blocked);
     let held = |s: &SliceState| i.proof.held.contains_key(&s.id.raw);
     // A merge refused for protected paths at the lane head waits for the owner's Allow (`owner state`'s card): a merge
-    // started meanwhile is refused again, and two refusals in a row leave the merge to the owner for the engine's run.
+    // started meanwhile is refused again, and a second such refusal in a row counts as a failed try of the engine's.
     // A receipt that waits for the environment's re-measure ([`env_waits`]) waits for it here too.
     let allow = awaiting_allow(cfg, &e.ledger, i.slices);
     let would_merge = |s: &SliceState| merge_ready(s) && !proof_due(s) && !blocked(s) && !held(s) && !env_waits(i, s);
@@ -1916,8 +1917,8 @@ mod tests {
     }
 
     /// A merge refused for protected paths at the lane head (`owner state`'s card) is no merge until the owner's
-    /// Allow covers it: `merge stage` would refuse it again, and the engine leaves a merge refused twice in a row to
-    /// the owner for its run (acceptance pass 8: HQ0-S2 refused again before the Allow, never merged). An owner card
+    /// Allow covers it: `merge stage` would refuse it again, and the engine counts the refusal repeated as a failed
+    /// try (acceptance pass 8: HQ0-S2 refused again before the Allow, left to the owner, never merged). An owner card
     /// names it instead. A lane that moved past the refused commit is judged again.
     #[test]
     fn next_holds_a_merge_whose_protected_refusal_waits_for_the_allow() {

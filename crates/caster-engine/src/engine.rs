@@ -369,6 +369,21 @@ fn conflicted(error: Option<&str>) -> bool {
     error.is_some_and(|e| e.trim_start().starts_with(ErrorCode::MergeConflict.as_str()))
 }
 
+/// The refusals of a merge that wait for an owner act, not for the lane: `PROTECTED_PATH_TOUCHED` (the owner's
+/// Allow) and `REBASELINE_PENDING` (the owner's accept). `next` ranks no merge while either stands at the lane head
+/// (it shows the owner's card instead), and the act lifts it.
+const OWNER_WAITS: [ErrorCode; 2] = [ErrorCode::ProtectedPathTouched, ErrorCode::RebaselinePending];
+
+/// The code of a failed merge step's refusal that waits for an owner act ([`OWNER_WAITS`]), read from its error
+/// (`<CODE>: <message>`).
+fn owner_wait(error: Option<&str>) -> Option<ErrorCode> {
+    let e = error?.trim_start();
+    OWNER_WAITS
+        .iter()
+        .copied()
+        .find(|c| e.strip_prefix(c.as_str()).is_some_and(|rest| rest.starts_with(':')))
+}
+
 /// The slice's last merge step when its stage conflicted, or its last proof step when its subject did (specialists
 /// §7.3), and no fix step is done since: the merge, or the proof, is a fix step's now (E3).
 fn last_conflict<'a>(steps: &'a [StepRecord], slice: &str) -> Option<&'a StepRecord> {
@@ -459,7 +474,11 @@ struct Tries {
     /// The attempts that failed in a row since the last one that did not fail (done or cancelled). A launch's
     /// worktree that worked is part of the same attempt as its build, so it neither counts nor resets. A failed step
     /// that started before the engine run's start (`since`) does not count: starting the engine again retries an
-    /// action left to the owner.
+    /// action left to the owner. A merge refused for what only an owner act lifts ([`owner_wait`]) is no failed try
+    /// either: `next` holds the merge until the act, after which it has its full tries, so the refusal starts the
+    /// count again. Refused with the same code right after (`next` ranked the merge while the refusal stood: it was
+    /// not recorded, or recorded without its commit), it counts, so such a merge does not loop; only the first of
+    /// such a run is free.
     failed_in_row: u32,
     /// The error of the last failure that counts.
     last_error: Option<String>,
@@ -479,12 +498,21 @@ fn tries(
         (s.kind == kind || (launch && s.kind == StepKind::Worktree)) && s.slice.as_deref() == slice && s.action == why
     });
     let before_run = |s: &StepRecord| since.is_some_and(|run| s.started_at.is_some_and(|at| at < run));
+    // The previous attempt's refusal that waited for an owner act, if it was one.
+    let mut waited: Option<ErrorCode> = None;
     for s in mine {
         if s.kind == first {
             t.all += 1;
         }
+        let wait = (kind == StepKind::Merge && s.state == StepState::Failed)
+            .then(|| owner_wait(s.error.as_deref()))
+            .flatten();
         match s.state {
             StepState::Failed if before_run(s) => {}
+            StepState::Failed if wait.is_some() && wait != waited => {
+                t.failed_in_row = 0;
+                t.last_error = None;
+            }
             StepState::Failed => {
                 t.failed_in_row += 1;
                 t.last_error = s.error.clone();
@@ -496,6 +524,7 @@ fn tries(
             }
             _ => {}
         }
+        waited = wait.filter(|_| !before_run(s));
     }
     t
 }
@@ -639,7 +668,9 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 ///   applies (E3); the limit's reason joins the hold's, or any other, and never replaces it;
 /// - a merge whose review has FIX items not yet fixed, or whose last stage conflicted with no fix since, is a fix
 ///   step (E3); a merge that failed `max_attempts` times in a row in this run is left to the owner, fix steps
-///   between them or not, so a conflict that comes back after every fix ends with the owner;
+///   between them or not, so a conflict that comes back after every fix ends with the owner. A refusal that waits for
+///   an owner act (`PROTECTED_PATH_TOUCHED`, `REBASELINE_PENDING`: [`owner_wait`]) is no failed try and starts the
+///   count again, since `next` holds the merge until the act; the same refusal right after it counts;
 /// - when no mechanical step or launch ended the plan: a `slices` step while a plan step's slices wait in
 ///   `@ops/engine/plan.json`, else a plan step while the plan has no slice (E3) or an owner's request is open
 ///   (`view.requests_open`, specialists §5.1): `(plan_empty || requests_open) && !plan_pending`, one plan step at a
