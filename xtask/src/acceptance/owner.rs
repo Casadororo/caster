@@ -14,6 +14,8 @@
 use super::record::NONCE_FILE;
 use anyhow::{Context, Result, bail};
 use caster_contracts::config::UserConfig;
+use caster_contracts::engine::StepRecord;
+use caster_contracts::ledger::{Event, LedgerLine};
 use caster_contracts::owner::Question;
 use caster_contracts::state::OwnerState;
 use caster_contracts::{CasterError, ErrorCode};
@@ -314,6 +316,11 @@ pub enum Card {
     },
     /// A gate whose slices merged and that waits for the owner's sign-off.
     Gate { name: String },
+    /// A review's `cant_tell` card (docs/design/specialists.md §7.8): an open question `review record` added for a
+    /// rubric item the review could not tell from the evidence, which no step waits on. Its answer is the owner's
+    /// own reading of the evidence, which no table fakes; nothing waits on it, in the engine or the merge, so it is
+    /// left to the owner and the run goes on, as the engine does.
+    CantTell { n: u32, title: String },
 }
 
 impl Card {
@@ -324,6 +331,7 @@ impl Card {
             Card::Quote { request, tasks, .. } => format!("quote {request} ({tasks} tasks)"),
             Card::Protected { id, sha, .. } => format!("protected {id} {}", sha8(sha)),
             Card::Gate { name } => format!("gate {name}"),
+            Card::CantTell { n, title } => format!("cant_tell question Q{n} ({title})"),
         }
     }
 }
@@ -332,10 +340,39 @@ fn sha8(sha: &str) -> &str {
     &sha[..sha.len().min(8)]
 }
 
-/// The cards of `owner state` and the open questions of `ask list`.
-pub fn cards(state: &OwnerState, questions: &[Question]) -> Vec<Card> {
+/// The questions that are a review's `cant_tell` cards (specialists §7.8), by number, with the title they were added
+/// under: the latest `ask.added` of the number names `review record` as its source (caster writes it, never an
+/// agent's `ask add`), and no step of `steps` lists the question, so nothing waits on it.
+pub fn cant_tell_questions(lines: &[LedgerLine], steps: &[StepRecord]) -> BTreeMap<u32, String> {
+    let listed = |n: u32| {
+        let tag = format!("Q{n}");
+        steps.iter().any(|s| s.questions.iter().any(|t| t.trim() == tag))
+    };
+    let mut latest: BTreeMap<u32, Option<String>> = BTreeMap::new();
+    for l in lines {
+        if let Event::AskAdded(a) = &l.event {
+            let review = l.src.cli.as_deref() == Some("review.record");
+            latest.insert(a.n, review.then(|| a.title.trim().to_string()));
+        }
+    }
+    latest
+        .into_iter()
+        .filter_map(|(n, title)| title.filter(|_| !listed(n)).map(|t| (n, t)))
+        .collect()
+}
+
+/// The cards of `owner state` and the open questions of `ask list`, an open question of `cant_tell`
+/// ([`cant_tell_questions`], the same number and title) as a [`Card::CantTell`].
+pub fn cards(state: &OwnerState, questions: &[Question], cant_tell: &BTreeMap<u32, String>) -> Vec<Card> {
     let mut out = Vec::new();
     for q in questions.iter().filter(|q| q.is_open()) {
+        if cant_tell.get(&q.n).is_some_and(|t| *t == q.title.trim()) {
+            out.push(Card::CantTell {
+                n: q.n,
+                title: q.title.clone(),
+            });
+            continue;
+        }
         out.push(Card::Question {
             n: q.n,
             title: q.title.clone(),
@@ -384,9 +421,10 @@ pub struct OwnerTable {
 
 impl OwnerTable {
     /// The act for a card, `(op, input)`, or `None` for a card the table does not know: the run stops as
-    /// `needs-human`.
+    /// `needs-human`. A [`Card::CantTell`] has none either: the poll leaves it to the owner before it asks.
     pub fn act(&self, card: &Card) -> Option<(&'static str, Value)> {
         match card {
+            Card::CantTell { .. } => None,
             Card::Question { n, default, .. } => default.as_ref().map(|d| ("ask.answer", json!({"n": n, "text": d}))),
             Card::Quote { request, go, .. } => go.then(|| ("go", json!({"request": request}))),
             Card::Protected { id, paths, sha } => {
@@ -537,18 +575,81 @@ mod tests {
         state.gates.push(g);
         let mut answered = question(1, Some("a"));
         answered.answer = Some("a".into());
-        let cards = cards(&state, &[answered, question(2, Some("b")), question(3, None)]);
+        let cards = cards(
+            &state,
+            &[answered, question(2, Some("b")), question(3, None), question(4, None)],
+            &BTreeMap::from([(4, "t4".to_string())]),
+        );
         let labels: Vec<String> = cards.iter().map(Card::label).collect();
         assert_eq!(
             labels,
             [
                 "question Q2 (t2)",
                 "question Q3 (t3)",
+                "cant_tell question Q4 (t4)",
                 "quote R2 (4 tasks)",
                 "protected S1 01234567",
                 "gate M1"
             ]
         );
+    }
+
+    /// A review's `cant_tell` card is an open question `review record` added that no step lists: one an agent's
+    /// `ask add` added, or one a step waits on, stays a question the table answers or stops on.
+    #[test]
+    fn acceptance_cant_tell_cards_are_review_questions_no_step_waits_on() {
+        use caster_contracts::ledger::AskAdded;
+        let added = |n: u32, op: &str| {
+            let mut a = AskAdded::default();
+            a.n = n;
+            a.title = format!("t{n}");
+            let mut l = LedgerLine::default();
+            l.src.cli = Some(op.to_string());
+            l.event = Event::AskAdded(a);
+            l
+        };
+        let lines = vec![
+            added(3, "review.record"),
+            added(4, "review.record"),
+            added(5, "ask.add"),
+            added(6, "review.record"),
+            added(7, "review.record"),
+            added(7, "ask.add"),
+        ];
+        let mut waiting = StepRecord::default();
+        waiting.questions = vec!["Q4".into()];
+        let ids = cant_tell_questions(&lines, &[waiting]);
+        assert_eq!(ids, BTreeMap::from([(3, "t3".to_string()), (6, "t6".to_string())]));
+        let table = OwnerTable::default();
+        // Q6 under another title than the one review record added is not the card it added.
+        let mut renamed = question(6, None);
+        renamed.title = "another".into();
+        let cards = cards(
+            &OwnerState::default(),
+            &[question(3, None), question(5, None), renamed],
+            &ids,
+        );
+        assert_eq!(
+            cards,
+            [
+                Card::CantTell {
+                    n: 3,
+                    title: "t3".into()
+                },
+                Card::Question {
+                    n: 5,
+                    title: "t5".into(),
+                    default: None
+                },
+                Card::Question {
+                    n: 6,
+                    title: "another".into(),
+                    default: None
+                }
+            ]
+        );
+        assert_eq!(table.act(&cards[0]), None, "the table never answers for the owner");
+        assert_eq!(cards[0].label(), "cant_tell question Q3 (t3)");
     }
 
     #[test]

@@ -134,6 +134,30 @@ fn golden_review_packet_prompt_with_proof() {
     insta::assert_snapshot!(review::packet_prompt(&p));
 }
 
+/// A rubric with no evidence copy names the tree at the reviewed commit as the evidence (acceptance pass 12: a reviewer
+/// told only to answer "from the evidence", with none named, could not tell an item the tree answers).
+#[test]
+fn review_packet_prompt_names_the_tree_as_evidence_without_a_copy() {
+    let mut p = ReviewPacket::default();
+    p.id = "SUM0-S5".into();
+    p.sha = "a3b4c3d".into();
+    let mut r = PacketRubricItem::default();
+    r.id = "summary.mean".into();
+    r.specialist = "summary".into();
+    r.question = "Is the mean readable?".into();
+    p.rubric = vec![r];
+    let prompt = review::packet_prompt(&p);
+    assert!(
+        prompt.contains("Each asks about the tree at a3b4c3d, whatever the change touched."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("which you read and do not run, and no evidence copy comes with this review."),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Evidence: the engine's read-only copy"), "{prompt}");
+}
+
 #[test]
 fn golden_lane_report() {
     let r = report::parse_lane_report(REPORT, 10).unwrap();

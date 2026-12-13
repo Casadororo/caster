@@ -39,7 +39,7 @@
 //! does with its prompt. Its Head writes working instruments (`instruments/`) and its exam slices arm the fronts'
 //! exams ([`armed_exam`]), so the proof jobs, which the engine runs for real, measure the scripted work.
 
-use super::owner::OwnerTable;
+use super::owner::{Card, OwnerTable};
 use super::record;
 use super::{Halt, Harness, Poll, Stage, StopReason, missing_caps, with_caps};
 use anyhow::Context;
@@ -1083,15 +1083,21 @@ fn check_request(h: &mut Harness, request: &str, steps: &[StepRecord], lines: &[
 }
 
 /// Once the work merged, nothing waits for the owner: every card was answered from the table.
+/// No card but a review's `cant_tell` card, which nothing waits on and which the evidence names as left to the owner
+/// (specialists §7.8).
 fn check_no_card(h: &mut Harness, p: &Poll) {
-    h.check(
-        "no card is left for the owner",
-        p.cards.is_empty(),
-        format!(
-            "open cards: {}",
-            list(&p.cards.iter().map(super::owner::Card::label).collect::<Vec<_>>())
-        ),
+    let (left, open): (Vec<&Card>, Vec<&Card>) = p.cards.iter().partition(|c| matches!(c, Card::CantTell { .. }));
+    let mut evidence = format!(
+        "open cards: {}",
+        list(&open.iter().map(|c| c.label()).collect::<Vec<_>>())
     );
+    if !left.is_empty() {
+        evidence.push_str(&format!(
+            "; left to the owner: {}",
+            list(&left.iter().map(|c| c.label()).collect::<Vec<_>>())
+        ));
+    }
+    h.check("no card is left for the owner", open.is_empty(), evidence);
 }
 
 /// Engine §14's facts, F-MODEL and F-MCPENV, as the steps show them; `not-probed` in a scripted run.

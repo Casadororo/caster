@@ -1381,7 +1381,11 @@ known-bads from escapes, the Allow card's table, the table in `caster proof show
   severity with `source = "rubric"`, after the proof's; a `cant_tell` adds an `ask.added` question under the item's
   specialist, titled by the slice, the commit and the item (once per review), that blocks the slice with no step
   waiting on it; a `pass` adds nothing, and no proof gate reads it. The review step's schema requires each verdict's
-  `item` and `verdict`; it cannot require one per item (no `minItems` has passed `--json-schema` live).
+  `item` and `verdict`; it cannot require one per item (no `minItems` has passed `--json-schema` live). The prompt
+  names the evidence, with or without a copy: the tree at the reviewed commit (its code, data and documents, read and
+  not run) and the evidence copy when one comes; each question asks about that tree, whatever the change touched. The
+  rubric template's header tells the item's author the same: the reviewer reads the question alone, never its `#`
+  comments, and runs nothing, so a program's output counts only where a committed file or a proof run's log holds it.
 - **Later.** Judge steps on the Reviewer role, never on Digest, the fail-closed sink
   (`crates/caster-hooks/src/role.rs:24`); a judge PASS counts only once owner-labelled negatives measure its
   true-negative rate.

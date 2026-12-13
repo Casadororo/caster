@@ -1232,6 +1232,8 @@ pub struct Harness {
     checks: Vec<Check>,
     /// The cards acted on, with when: one still there after [`CARD_GRACE`] stops the run.
     acted: BTreeMap<String, Instant>,
+    /// The `cant_tell` cards left to the owner, each written to the progress log once.
+    left: BTreeSet<String>,
     last_next: String,
     /// The last failure to save `run.toml`: an invocation that lost its record does not end `done`.
     save_error: Option<String>,
@@ -1283,6 +1285,7 @@ impl Harness {
             poll,
             checks: Vec::new(),
             acted: BTreeMap::new(),
+            left: BTreeSet::new(),
             last_next: String::new(),
             save_error: None,
         };
@@ -1582,8 +1585,8 @@ impl Harness {
             ));
         }
         let since = self.invocation().started;
-        if let Some(cut) = self
-            .ledger()?
+        let lines = self.ledger()?;
+        if let Some(cut) = lines
             .iter()
             .rev()
             .find(|l| l.event.kind() == "cut" && since.is_some_and(|s| l.ts >= s))
@@ -1608,9 +1611,23 @@ impl Harness {
         }
         let owner: OwnerState = self.read("owner.state", json!({}))?;
         let asks: AskList = self.read("ask.list", json!({"open": true, "limit": 100}))?;
-        let cards = owner::cards(&owner, &asks.questions);
+        let cards = owner::cards(
+            &owner,
+            &asks.questions,
+            &owner::cant_tell_questions(&lines, &status.steps),
+        );
         for card in &cards {
             let label = card.label();
+            // A review's cant_tell card asks the owner's own reading of the evidence, which the table never fakes;
+            // nothing waits on it, so the run goes on and the record names it (specialists §7.8).
+            if let Card::CantTell { .. } = card {
+                if self.left.insert(label.clone()) {
+                    self.progress(&format!(
+                        "left to the owner: {label}: a review's cant_tell card, which nothing waits on"
+                    ));
+                }
+                continue;
+            }
             let Some((op, input)) = self.table.act(card) else {
                 return Err(Halt::new(
                     StopReason::NeedsHuman,
