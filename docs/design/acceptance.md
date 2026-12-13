@@ -75,7 +75,10 @@ edit the refusal's code anyway.
 The owner's judgment is a table, card to act: a question gets `ask answer` with its default; a quote gets `go`; a
 protected refusal gets `allow-protected <ID> <sha8>` only when the refused diff stays inside paths the harness derives
 from its own seed (the front's `specialists/<id>/` and the instrument paths of the config it wrote), never from agent
-output; `--loosen` only where the scenario asks. An unknown card stops the run as `needs-human`, a failure to fix.
+output; `--loosen` only where the scenario asks; the card of the proof jobs that wait for the machine by day
+(`status --full`'s `machine`, specialists §8) gets `machine`, once for the jobs it shows (a job queued later is another
+card): it approves nothing, and a display proof here is the agents' own tool, spawned with no window. An unknown card
+stops the run as `needs-human`, a failure to fix.
 A review's `cant_tell` card (specialists §7.8: an open question whose `ask.added` `review record` wrote, listed by no
 step) asks the owner's own reading of the evidence, which the table never fakes; nothing waits on it, so the run
 leaves it to the owner, names it in the progress log and in the no-card check's evidence, and goes on.

@@ -8,8 +8,9 @@
 //!   is "only its own project" (§2.3), checked before every act; [`canary`] is §2.5.
 //! - The owner's judgment is a table, card to act ([`OwnerTable`]): a question gets `ask answer` with its default; a
 //!   quote gets `go`; a protected refusal gets `allow-protected <ID> <sha8>` only when every refused path lies
-//!   inside globs the harness derived from its own seed; a gate gets `signoff` only when the scenario names it. Any
-//!   other card is unknown, and the run stops as `needs-human`.
+//!   inside globs the harness derived from its own seed; a gate gets `signoff` only when the scenario names it; the
+//!   card of the proof jobs that wait for the machine by day gets `machine`, once for the jobs it shows. Any other card
+//!   is unknown, and the run stops as `needs-human`.
 
 use super::record::NONCE_FILE;
 use anyhow::{Context, Result, bail};
@@ -17,7 +18,7 @@ use caster_contracts::config::UserConfig;
 use caster_contracts::engine::StepRecord;
 use caster_contracts::ledger::{Event, LedgerLine};
 use caster_contracts::owner::Question;
-use caster_contracts::state::OwnerState;
+use caster_contracts::state::{MachineCard, OwnerState};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_op::{Capabilities, Ctx, EnvFacts, marker_vars, same_path};
 use serde_json::{Value, json};
@@ -321,6 +322,9 @@ pub enum Card {
     /// own reading of the evidence, which no table fakes; nothing waits on it, in the engine or the merge, so it is
     /// left to the owner and the run goes on, as the engine does.
     CantTell { n: u32, title: String },
+    /// The proof jobs that wait by day for the owner's `machine` act (specialists §8), `<slice>@<since>` each, as
+    /// `status --full`'s `machine` card shows them: a job the engine queues later is another card.
+    Machine { jobs: Vec<String> },
 }
 
 impl Card {
@@ -332,6 +336,7 @@ impl Card {
             Card::Protected { id, sha, .. } => format!("protected {id} {}", sha8(sha)),
             Card::Gate { name } => format!("gate {name}"),
             Card::CantTell { n, title } => format!("cant_tell question Q{n} ({title})"),
+            Card::Machine { jobs } => format!("machine {}", jobs.join(" ")),
         }
     }
 }
@@ -362,8 +367,13 @@ pub fn cant_tell_questions(lines: &[LedgerLine], steps: &[StepRecord]) -> BTreeM
 }
 
 /// The cards of `owner state` and the open questions of `ask list`, an open question of `cant_tell`
-/// ([`cant_tell_questions`], the same number and title) as a [`Card::CantTell`].
-pub fn cards(state: &OwnerState, questions: &[Question], cant_tell: &BTreeMap<u32, String>) -> Vec<Card> {
+/// ([`cant_tell_questions`], the same number and title) as a [`Card::CantTell`], then `status --full`'s machine card.
+pub fn cards(
+    state: &OwnerState,
+    questions: &[Question],
+    cant_tell: &BTreeMap<u32, String>,
+    machine: Option<&MachineCard>,
+) -> Vec<Card> {
     let mut out = Vec::new();
     for q in questions.iter().filter(|q| q.is_open()) {
         if cant_tell.get(&q.n).is_some_and(|t| *t == q.title.trim()) {
@@ -400,6 +410,15 @@ pub fn cards(state: &OwnerState, questions: &[Question], cant_tell: &BTreeMap<u3
             out.push(Card::Gate { name: g.name.clone() });
         }
     }
+    if let Some(m) = machine.filter(|m| !m.jobs.is_empty()) {
+        out.push(Card::Machine {
+            jobs: m
+                .jobs
+                .iter()
+                .map(|j| format!("{}@{}", j.slice, j.since.to_rfc3339()))
+                .collect(),
+        });
+    }
     out
 }
 
@@ -421,10 +440,13 @@ pub struct OwnerTable {
 
 impl OwnerTable {
     /// The act for a card, `(op, input)`, or `None` for a card the table does not know: the run stops as
-    /// `needs-human`. A [`Card::CantTell`] has none either: the poll leaves it to the owner before it asks.
+    /// `needs-human`. A [`Card::CantTell`] has none either: the poll leaves it to the owner before it asks. A
+    /// [`Card::Machine`] gets `machine`: it lets go the proof jobs the engine queued by then and approves nothing, and
+    /// a display proof here is the agents' own tool, spawned with no window (specialists §8).
     pub fn act(&self, card: &Card) -> Option<(&'static str, Value)> {
         match card {
             Card::CantTell { .. } => None,
+            Card::Machine { jobs } => (!jobs.is_empty()).then(|| ("machine", json!({}))),
             Card::Question { n, default, .. } => default.as_ref().map(|d| ("ask.answer", json!({"n": n, "text": d}))),
             Card::Quote { request, go, .. } => go.then(|| ("go", json!({"request": request}))),
             Card::Protected { id, paths, sha } => {
@@ -579,6 +601,7 @@ mod tests {
             &state,
             &[answered, question(2, Some("b")), question(3, None), question(4, None)],
             &BTreeMap::from([(4, "t4".to_string())]),
+            None,
         );
         let labels: Vec<String> = cards.iter().map(Card::label).collect();
         assert_eq!(
@@ -628,6 +651,7 @@ mod tests {
             &OwnerState::default(),
             &[question(3, None), question(5, None), renamed],
             &ids,
+            None,
         );
         assert_eq!(
             cards,
@@ -727,5 +751,46 @@ mod tests {
         assert_eq!(table.act(&gate), None);
         table.signoff.push("M1".into());
         assert_eq!(table.act(&gate), Some(("signoff", json!({"gate": "M1"}))));
+    }
+
+    /// The machine card of `status --full` (specialists §8) is a card the table lets go with `machine`, named by its
+    /// jobs, so a job the engine queues later makes another card, acted on again; an empty one is no card.
+    #[test]
+    fn acceptance_owner_table_lets_the_machine_go_for_the_jobs_its_card_shows() {
+        use caster_contracts::state::MachineJob;
+        use chrono::TimeZone;
+        let job = |slice: &str, minute: u32| {
+            let mut j = MachineJob::default();
+            j.slice = slice.into();
+            j.since = chrono::Utc.with_ymd_and_hms(2026, 12, 13, 17, minute, 0).unwrap();
+            j
+        };
+        let mut machine = MachineCard::default();
+        assert_eq!(
+            cards(&OwnerState::default(), &[], &BTreeMap::new(), Some(&machine)),
+            [],
+            "no job, no card"
+        );
+        machine.jobs.push(job("G1-S3", 20));
+        machine.display = true;
+        let first = cards(&OwnerState::default(), &[], &BTreeMap::new(), Some(&machine));
+        assert_eq!(
+            first,
+            [Card::Machine {
+                jobs: vec!["G1-S3@2026-12-13T17:20:00+00:00".into()]
+            }]
+        );
+        assert_eq!(first[0].label(), "machine G1-S3@2026-12-13T17:20:00+00:00");
+        let table = OwnerTable::default();
+        assert_eq!(table.act(&first[0]), Some(("machine", json!({}))));
+        machine.jobs.push(job("G1-S4", 25));
+        let second = cards(&OwnerState::default(), &[], &BTreeMap::new(), Some(&machine));
+        assert_ne!(
+            second[0].label(),
+            first[0].label(),
+            "a job queued later is another card"
+        );
+        assert_eq!(table.act(&second[0]), Some(("machine", json!({}))));
+        assert_eq!(table.act(&Card::Machine { jobs: Vec::new() }), None);
     }
 }

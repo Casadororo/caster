@@ -38,7 +38,7 @@ use caster_contracts::config::{ProjectConfig, RoleModel};
 use caster_contracts::engine::{EngineStatus, EngineWord, StepRecord};
 use caster_contracts::ledger::LedgerLine;
 use caster_contracts::owner::{AskList, Question};
-use caster_contracts::state::OwnerState;
+use caster_contracts::state::{OwnerState, StatusSnapshot};
 use chrono::{DateTime, Utc};
 use owner::{Owner, owner_vars, process_env};
 use record::{Heartbeat, Invocation, Record, StageRecord};
@@ -1611,10 +1611,14 @@ impl Harness {
         }
         let owner: OwnerState = self.read("owner.state", json!({}))?;
         let asks: AskList = self.read("ask.list", json!({"open": true, "limit": 100}))?;
+        // The machine card (specialists §8): `next` above computed the state afresh and stored it, so this read of
+        // the full snapshot is that state, the engine's machine queue included.
+        let full: StatusSnapshot = self.read("status", json!({"full": true}))?;
         let cards = owner::cards(
             &owner,
             &asks.questions,
             &owner::cant_tell_questions(&lines, &status.steps),
+            full.machine.as_ref(),
         );
         for card in &cards {
             let label = card.label();
@@ -1635,8 +1639,10 @@ impl Harness {
                 ));
             };
             // A card acted on may stay until the engine's next tick takes the act in; past the grace it is stuck.
+            // The machine card stays until its jobs start, which may wait for a lease another lane holds: the act
+            // let its jobs go once, and a job the engine queues later is another card.
             if let Some(at) = self.acted.get(&label) {
-                if at.elapsed() < CARD_GRACE {
+                if at.elapsed() < CARD_GRACE || matches!(card, Card::Machine { .. }) {
                     continue;
                 }
                 return Err(Halt::new(
