@@ -31,6 +31,10 @@ pub struct AgentTask {
     pub action: NextAction,
     /// What the engine adds to the step's prompt: for a fix step after a conflicting merge, the merge's error (E3).
     pub note: String,
+    /// For a fix step after a merge refused for what its lane can fix (`RATCHET`, `CHARTER_SCOPE`, the slice's own
+    /// `EXAM_INVALID`, `FOREIGN_HANDOFF`), the refusal as the merge step recorded it (`<CODE>: <message>`), which the
+    /// prompt lists as the first FIX item; none otherwise.
+    pub finding: Option<String>,
     /// The specialist whose slice the step serves, from the trusted config (specialists §9.2); none for a step of
     /// no specialist.
     pub specialist: Option<String>,

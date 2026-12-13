@@ -1870,6 +1870,10 @@ fn loosen_command(id: &str, sha: &str, weak: &[Weakening]) -> Option<String> {
     Some(cmd)
 }
 
+/// What a `RATCHET` refusal says when only the owner's loosening lifts every weakening it names: the owner's call,
+/// not the lane's ([`crate::merge::lane_can_fix`]).
+pub(crate) const OWNER_LOOSENS: &str = "Only the owner can loosen an exam or a rubric";
+
 /// The `RATCHET` refusal of slice `id` at the judged commit `sha`. When a loosening may lift every weakening, it
 /// says only the owner loosens, and names the owner's `allow-protected` command for that commit when each value is
 /// one the owner can type; otherwise it names what is never loosened. The owner's loosenings for the commit that
@@ -1895,9 +1899,8 @@ pub(crate) fn refusal(id: &str, sha: &str, r: &Ratchet) -> CasterError {
     );
     if r.weak.iter().all(|w| w.lift.is_some()) {
         message.push_str(&format!(
-            " Only the owner can loosen an exam or a rubric, for that commit: an allow-protected act at {sha8} \
-             naming each change as --loosen <item>.<field>=<value> (a rubric item by its id), the value the file \
-             now holds"
+            " {OWNER_LOOSENS}, for that commit: an allow-protected act at {sha8} naming each change as --loosen \
+             <item>.<field>=<value> (a rubric item by its id), the value the file now holds"
         ));
     } else {
         message.push_str(&format!(
@@ -2220,5 +2223,76 @@ mod tests {
         );
         assert!(e.message.contains("that lift nothing: a.x.args=--x"), "{}", e.message);
         assert!(e.remediation.is_none());
+    }
+
+    /// The refusals the engine sends back to the slice's lane (engine.md §3.2) are those its own commit fixes: a
+    /// `RATCHET` but one only the owner's loosening lifts, the slice's own exam's `EXAM_INVALID` but not one at the
+    /// integration head, `CHARTER_SCOPE` and `FOREIGN_HANDOFF`; no other code.
+    #[test]
+    fn lane_can_fix_reads_the_refusals_a_slice_fixes_itself() {
+        use crate::merge::lane_can_fix;
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let fixes = |e: &CasterError| lane_can_fix(e.code, &e.message);
+        let loosen = Weakening {
+            path: "specialists/a/proof/exam.toml".into(),
+            what: "a.x: affected_by drops src/**".into(),
+            lift: Some(Lift {
+                item: "a.x".into(),
+                field: "affected_by",
+                value: Value::set(&["game/**".into()], true),
+            }),
+            kill: false,
+        };
+        let never = Weakening {
+            path: "specialists/a/proof/exam.toml".into(),
+            what: "item a.y is removed".into(),
+            lift: None,
+            kill: false,
+        };
+        let kill = Weakening {
+            path: "specialists/a/proof/exam.toml".into(),
+            what: "a.x: a mutant passes".into(),
+            lift: None,
+            kill: true,
+        };
+        let mut r = Ratchet::default();
+        r.weak.push(loosen.clone());
+        assert!(!fixes(&refusal("A1-S1", sha, &r)), "only the owner loosens");
+        r.weak.push(never);
+        assert!(
+            fixes(&refusal("A1-S1", sha, &r)),
+            "a weakening never loosened is dropped"
+        );
+        r.weak = vec![kill];
+        assert!(fixes(&refusal("A1-S1", sha, &r)), "a kill table is fixed in the slice");
+        assert!(fixes(&crate::proof::refusal("A1-S1", &[])), "the slice's own exam");
+        assert!(
+            !fixes(&crate::proof::guarding_refusal("A1-S1", &[])),
+            "an exam at the integration head"
+        );
+        assert!(fixes(&crate::proof::handoff_refusal(
+            "A1-S1",
+            &[("handoff/spec.md".into(), "beta".into())]
+        )));
+        assert!(lane_can_fix(
+            ErrorCode::CharterScope,
+            "A1-S1 changes a specialist's canon"
+        ));
+        for code in [
+            ErrorCode::ProtectedPathTouched,
+            ErrorCode::RebaselinePending,
+            ErrorCode::MergeConflict,
+            ErrorCode::GateFailed,
+        ] {
+            assert!(
+                !lane_can_fix(code, "A1-S1 changes an exam that cannot be used (R-PROOF-02)"),
+                "{code:?}"
+            );
+        }
+        // The code decides first: an EXAM_INVALID that does not name the slice's own exam is the owner's.
+        assert!(!lane_can_fix(
+            ErrorCode::ExamInvalid,
+            "specialists/a/proof/rubric.toml at the integration head"
+        ));
     }
 }

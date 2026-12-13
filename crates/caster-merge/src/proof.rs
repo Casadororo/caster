@@ -281,15 +281,18 @@ pub(crate) fn summary(bad: &[BadExam]) -> String {
         .join(" | ")
 }
 
+/// What the `EXAM_INVALID` refusal of a slice's own exam says right after the slice's ID: the slice fixes it
+/// ([`crate::merge::lane_can_fix`]).
+pub(crate) const OWN_EXAM: &str = "changes an exam that cannot be used (R-PROOF-02)";
+
 /// The `EXAM_INVALID` refusal of slice `id` for `bad`. No Allow lifts it, so it names no `allow-protected` command:
 /// the slice fixes its exam, or the owner changes `caster.toml` on the integration branch first.
 pub(crate) fn refusal(id: &str, bad: &[BadExam]) -> CasterError {
     CasterError::new(
         ErrorCode::ExamInvalid,
         format!(
-            "{id} changes an exam that cannot be used (R-PROOF-02), read against caster.toml at the integration \
-             branch's head: {}. No allow-protected act lifts this: fix the exam in {id}, or the owner changes \
-             caster.toml on the integration branch first",
+            "{id} {OWN_EXAM}, read against caster.toml at the integration branch's head: {}. No allow-protected act \
+             lifts this: fix the exam in {id}, or the owner changes caster.toml on the integration branch first",
             summary(bad)
         ),
     )

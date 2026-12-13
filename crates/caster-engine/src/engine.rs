@@ -384,25 +384,95 @@ fn owner_wait(error: Option<&str>) -> Option<ErrorCode> {
         .find(|c| e.strip_prefix(c.as_str()).is_some_and(|rest| rest.starts_with(':')))
 }
 
-/// The slice's last merge step when its stage conflicted, or its last proof step when its subject did (specialists
-/// §7.3), and no fix step is done since: the merge, or the proof, is a fix step's now (E3).
-fn last_conflict<'a>(steps: &'a [StepRecord], slice: &str) -> Option<&'a StepRecord> {
-    let mut out = None;
+/// The codes of the merge refusals the slice's own lane may fix with a new commit, read from a failed merge step's
+/// error (`<CODE>: <message>`); [`caster_merge::merge::lane_can_fix`] reads the message for which ones it can.
+const LANE_FIXES: [ErrorCode; 4] = [
+    ErrorCode::Ratchet,
+    ErrorCode::CharterScope,
+    ErrorCode::ExamInvalid,
+    ErrorCode::ForeignHandoff,
+];
+
+/// The code of a failed merge step's refusal that its lane can fix ([`LANE_FIXES`]), read from its error.
+fn lane_fix(error: Option<&str>) -> Option<ErrorCode> {
+    let e = error?.trim_start();
+    LANE_FIXES.iter().copied().find(|c| {
+        e.strip_prefix(c.as_str())
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(|message| caster_merge::merge::lane_can_fix(*c, message))
+    })
+}
+
+/// What a slice's steps say of the fix step its merge or proof action is now (E3), counted in the engine's run
+/// (`since`, as [`Tries`] counts).
+#[derive(Debug, Default)]
+struct Sent<'a> {
+    /// The step a fix step serves now, no fix step done since: the slice's last merge step when its stage conflicted,
+    /// or when it was refused for what the lane can fix ([`lane_fix`]) under a code no fix step was sent back for
+    /// before in the run; or its last proof step when its subject conflicted (specialists §7.3).
+    fix: Option<&'a StepRecord>,
+    /// The slice's last merge step when it was refused for what the lane can fix under a code a fix step was already
+    /// sent back for, and done, in the run: the refusal came back after the lane's fix, so the merge of that action
+    /// (its `why`) is left to the owner, with no second round.
+    again: Option<&'a StepRecord>,
+}
+
+fn sent_back<'a>(steps: &'a [StepRecord], slice: &str, since: Option<DateTime<Utc>>) -> Sent<'a> {
+    let before_run = |s: &StepRecord| since.is_some_and(|run| s.started_at.is_some_and(|at| at < run));
+    let mut out = Sent::default();
+    // The lane-fixable code `out.fix` holds, and the codes a done fix step served in the run.
+    let mut pending: Option<ErrorCode> = None;
+    let mut sent: Vec<ErrorCode> = Vec::new();
     for s in steps.iter().filter(|s| s.slice.as_deref() == Some(slice)) {
-        match (s.kind, s.state) {
-            (StepKind::Merge | StepKind::Proof, StepState::Failed) if conflicted(s.error.as_deref()) => out = Some(s),
-            (StepKind::Merge | StepKind::Proof, _) => out = None,
-            (StepKind::Fix, StepState::Done) => out = None,
+        let refused = (s.kind == StepKind::Merge && s.state == StepState::Failed && !before_run(s))
+            .then(|| lane_fix(s.error.as_deref()))
+            .flatten();
+        match (s.kind, s.state, refused) {
+            (StepKind::Merge | StepKind::Proof, StepState::Failed, _) if conflicted(s.error.as_deref()) => {
+                out = Sent {
+                    fix: Some(s),
+                    again: None,
+                };
+                pending = None;
+            }
+            (StepKind::Merge, StepState::Failed, Some(code)) => {
+                if sent.contains(&code) {
+                    out = Sent {
+                        fix: None,
+                        again: Some(s),
+                    };
+                    pending = None;
+                } else {
+                    out = Sent {
+                        fix: Some(s),
+                        again: None,
+                    };
+                    pending = Some(code);
+                }
+            }
+            (StepKind::Merge | StepKind::Proof, _, _) => {
+                out = Sent::default();
+                pending = None;
+            }
+            (StepKind::Fix, StepState::Done, _) => {
+                out.fix = None;
+                sent.extend(pending.take());
+            }
             _ => {}
         }
     }
     out
 }
 
+/// The step a fix step of the slice serves now ([`Sent::fix`]): its merge, or its proof, is a fix step's (E3).
+fn last_conflict<'a>(steps: &'a [StepRecord], slice: &str, since: Option<DateTime<Utc>>) -> Option<&'a StepRecord> {
+    sent_back(steps, slice, since).fix
+}
+
 /// Whether a merge action of the slice is a fix step (E3): its review has FIX items and no fix yet, or its last
-/// stage conflicted and no fix step is done since.
-fn needs_fix(view: &TickView, steps: &[StepRecord], slice: Option<&str>) -> bool {
-    slice.is_some_and(|id| view.to_fix.iter().any(|x| x == id) || last_conflict(steps, id).is_some())
+/// stage conflicted, or was refused for what the lane can fix, and no fix step is done since.
+fn needs_fix(view: &TickView, steps: &[StepRecord], slice: Option<&str>, since: Option<DateTime<Utc>>) -> bool {
+    slice.is_some_and(|id| view.to_fix.iter().any(|x| x == id) || last_conflict(steps, id, since).is_some())
 }
 
 /// The action of a step that serves no action of `next`: a plan or a slices step.
@@ -478,7 +548,9 @@ struct Tries {
     /// either: `next` holds the merge until the act, after which it has its full tries, so the refusal starts the
     /// count again. Refused with the same code right after (`next` ranked the merge while the refusal stood: it was
     /// not recorded, or recorded without its commit), it counts, so such a merge does not loop; only the first of
-    /// such a run is free.
+    /// such a run is free. A merge refused for what its lane can fix ([`lane_fix`]) is read the same way: the slice
+    /// goes back to its lane as a fix step ([`sent_back`]) instead of a failed try, and the same refusal after that
+    /// fix is left to the owner ([`Sent::again`]).
     failed_in_row: u32,
     /// The error of the last failure that counts.
     last_error: Option<String>,
@@ -505,7 +577,7 @@ fn tries(
             t.all += 1;
         }
         let wait = (kind == StepKind::Merge && s.state == StepState::Failed)
-            .then(|| owner_wait(s.error.as_deref()))
+            .then(|| owner_wait(s.error.as_deref()).or_else(|| lane_fix(s.error.as_deref())))
             .flatten();
         match s.state {
             StepState::Failed if before_run(s) => {}
@@ -559,6 +631,16 @@ fn left_note(what: &str, slice: Option<&str>, t: &Tries) -> String {
     }
     s.push_str(&format!(": failed {}", times(t.failed_in_row)));
     if let Some(e) = t.last_error.as_deref().filter(|e| !e.trim().is_empty()) {
+        s.push_str(&format!(" ({})", e.lines().next().unwrap_or_default().trim()));
+    }
+    s
+}
+
+/// The note for a merge whose refusal the lane can fix came back after the lane's fix ([`Sent::again`]):
+/// `left to the owner: merge <slice>: refused again after the lane's fix (<error>)`.
+fn refused_again_note(slice: &str, error: Option<&str>) -> String {
+    let mut s = format!("left to the owner: merge {slice}: refused again after the lane's fix");
+    if let Some(e) = error.filter(|e| !e.trim().is_empty()) {
         s.push_str(&format!(" ({})", e.lines().next().unwrap_or_default().trim()));
     }
     s
@@ -869,6 +951,16 @@ pub fn plan(
             continue;
         }
         if matches!(kind, StepKind::Merge | StepKind::Proof) {
+            // A refusal the lane can fix that came back after the lane's fix: one round only, then the owner. Bound
+            // to the action it refused (its `why`, as `tries` counts): a lane the owner moved on and a new review
+            // judged is a new action, merged once before it is left again.
+            if kind == StepKind::Merge
+                && let Some(id) = slice
+                && let Some(again) = sent_back(steps, id, run_started).again.filter(|s| s.action == a.why)
+            {
+                left.push(refused_again_note(id, again.error.as_deref()));
+                continue;
+            }
             let own = tries(steps, kind, false, slice, &a.why, run_started);
             if own.failed_in_row >= max_attempts {
                 left.push(left_note(kind.as_str(), slice, &own));
@@ -876,9 +968,9 @@ pub fn plan(
             }
             // A proof whose subject conflicted takes the conflict path first: a fix step (specialists §7.3).
             let fix = if kind == StepKind::Merge {
-                needs_fix(view, steps, slice)
+                needs_fix(view, steps, slice, run_started)
             } else {
-                slice.is_some_and(|id| last_conflict(steps, id).is_some())
+                slice.is_some_and(|id| last_conflict(steps, id, run_started).is_some())
             };
             if fix {
                 // A slice its proof blocks gets no fix step (specialists §5.4): the owner acts on it.
@@ -3250,10 +3342,19 @@ impl Engine {
                 .as_deref()
                 .is_some_and(|s| self.confirmed_on(s, claude_version.as_deref()));
         // A fix step after a conflict learns the merge's error, and keeps the paths its stage left conflicted, which
-        // its fix may change (E3).
+        // its fix may change (E3). One after a refusal its lane can fix gets the refusal as a FIX item; it widens
+        // nothing its fix may change unreviewed.
+        let mut finding = None;
         let note = if kind == StepKind::Fix {
             let steps = files::read_steps(&self.ops);
-            match last_conflict(&steps, &id) {
+            match last_conflict(&steps, &id, self.started_at) {
+                Some(merge) if merge.kind == StepKind::Merge && lane_fix(merge.error.as_deref()).is_some() => {
+                    finding = merge.error.clone();
+                    format!(
+                        "The engine's last merge of {id} was refused for what this lane can fix: the refusal is the \
+                         first FIX item below. The merge checks it again and refuses until it no longer holds."
+                    )
+                }
                 Some(merge) => {
                     rec.conflicts = merge.conflicts.clone();
                     let what = if merge.kind == StepKind::Proof {
@@ -3282,6 +3383,7 @@ impl Engine {
             attempt: rec.attempt,
             action: action.clone(),
             note,
+            finding,
             specialist: specialist.clone(),
             request: if kind == StepKind::Plan {
                 rec.request.clone()

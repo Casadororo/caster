@@ -1428,14 +1428,38 @@ fn decide_prompt(id: &str, sha: &str, review: &Value, briefs: &str) -> String {
     )
 }
 
-/// The prompt of a fix step (E3): the integration branch to merge into the lane, why the merge stopped (a conflict),
-/// the FIX items of the slice's review, and the lane report the step ends with, whose `Accepted:` is the slice's
+/// The most characters of a merge's refusal a fix step's prompt quotes as its FIX item.
+const REFUSAL_MAX: usize = 2000;
+
+/// The FIX items of a fix step's prompt: a merge's refusal its lane can fix first (`finding`, as the merge step
+/// recorded it, flattened to one line, capped and redacted), then the FIX items of the slice's review.
+fn fix_items(finding: Option<&str>, review: &Value) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    // Redacted whole before the cap, so no secret is cut where its shape no longer reads.
+    if let Some(f) = finding.map(|f| redact(&flat(f))).filter(|f| !f.is_empty()) {
+        let mut refusal: String = f.chars().take(REFUSAL_MAX).collect();
+        if f.chars().count() > REFUSAL_MAX {
+            refusal.push_str("...");
+        }
+        items.push(format!(
+            "FIX (the merge's refusal): {refusal}\n  Proposed fix: change the lane so that this refusal no longer holds, \
+             as it says (drop or fix what it names); the merge's check is never loosened, and what it says only the \
+             owner lifts stays the owner's."
+        ));
+    }
+    items.extend(fix_findings(review).iter().map(|f| finding_text(f, "FIX")));
+    items
+}
+
+/// The prompt of a fix step (E3): the integration branch to merge into the lane, why the merge stopped (a conflict,
+/// or a refusal its lane can fix, which is then the first FIX item), the FIX items of the slice's review, and the lane
+/// report the step ends with, whose `Accepted:` is the slice's
 /// acceptance, not the fixer's own summary. A charter slice's prompt ends with the line `lane plan` gives its build
 /// step ([`caster_flow::charter_writes`]): the hooks exempt its fixer as they do its lane, in the same shapes.
 fn fix_prompt(ctx: &Ctx, task: &AgentTask, id: &str, sha: &str, review: &Value) -> Result<String, CasterError> {
     let p = ctx.project()?;
     let branch = p.config.git.integration_branch.trim();
-    let items: Vec<String> = fix_findings(review).iter().map(|f| finding_text(f, "FIX")).collect();
+    let items = fix_items(task.finding.as_deref(), review);
     let items = if items.is_empty() {
         "none: the merge of the integration branch is the whole fix.".to_string()
     } else {
@@ -2636,6 +2660,33 @@ impl ClaudeAgents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Engine §3.2: a fix step after a merge refused for what its lane can fix lists the refusal as its first FIX
+    /// item, whole on one line up to its cap, before the review's own FIX items.
+    #[test]
+    fn claude_fix_items_put_the_merges_refusal_first() {
+        let review = json!({"findings": [
+            {"n": 1, "severity": "SHOULD", "lens": "tests", "file": "a.rs", "line": 3, "summary": "s",
+             "decision": {"value": "fix", "reason": "r"}},
+            {"n": 2, "severity": "NIT", "lens": "style", "file": "b.rs", "summary": "t",
+             "decision": {"value": "wontfix"}}
+        ]});
+        assert_eq!(fix_items(None, &review).len(), 1);
+        let refusal = "RATCHET: G1-S1 at 01234567 weakens a specialist's exam ...:\n specialists/a/proof/exam.toml: \
+                       a.x: a noise floor no engine receipt measured. Drop that change from G1-S1";
+        let items = fix_items(Some(refusal), &review);
+        assert_eq!(items.len(), 2);
+        assert!(
+            items[0].starts_with("FIX (the merge's refusal): RATCHET: G1-S1 at 01234567")
+                && items[0].contains("a noise floor no engine receipt measured. Drop that change from G1-S1"),
+            "{}",
+            items[0]
+        );
+        assert!(items[1].starts_with("FIX 1 (SHOULD, tests) at a.rs:3"), "{}", items[1]);
+        let long = format!("RATCHET: {}", "x".repeat(3 * REFUSAL_MAX));
+        assert!(fix_items(Some(&long), &json!({}))[0].contains(&format!("{}...", "x".repeat(10))));
+        assert!(fix_items(Some("  "), &json!({})).is_empty());
+    }
 
     #[test]
     fn claude_session_ids_are_uuid_v4() {

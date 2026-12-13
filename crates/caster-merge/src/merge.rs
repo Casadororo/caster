@@ -248,6 +248,24 @@ fn charter_scope(repo: &Repo, cfg: &ProjectConfig, id: &str, paths: &[String]) -
     })
 }
 
+/// Whether a merge refusal of code `code` and message `message` names what the refused slice's own lane can fix with
+/// a new commit (docs/design/engine.md §3.2, the fix step), so the engine sends the slice back to its lane with the
+/// refusal as a FIX item: `CHARTER_SCOPE` and `FOREIGN_HANDOFF` (drop those changes from the slice), `EXAM_INVALID`
+/// for an exam the slice changes (fix it in the slice; not one at the integration head, which no commit of the slice
+/// fixes), and `RATCHET` (drop or fix the weakening, or make the kill table pass), unless only the owner's loosening
+/// lifts every weakening it names, which is the owner's call. The refusal stands either way: no code is lifted here.
+pub fn lane_can_fix(code: ErrorCode, message: &str) -> bool {
+    match code {
+        ErrorCode::CharterScope | ErrorCode::ForeignHandoff => true,
+        ErrorCode::ExamInvalid => message
+            .trim_start()
+            .split_once(' ')
+            .is_some_and(|(_, rest)| rest.starts_with(crate::proof::OWN_EXAM)),
+        ErrorCode::Ratchet => !message.contains(ratchet::OWNER_LOOSENS),
+        _ => false,
+    }
+}
+
 /// The `CHARTER_SCOPE` refusal of `paths` for slice `id`. No Allow lifts it, so it names no `allow-protected`
 /// command: the change belongs in the specialist's charter slice, which only the owner opens.
 fn charter_refusal(id: &str, paths: &[String]) -> CasterError {

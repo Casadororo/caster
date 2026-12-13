@@ -178,7 +178,9 @@ fn a_merge_refusal_that_waits_for_an_owner_act_is_no_failed_try() {
     let protected = "PROTECTED_PATH_TOUCHED: G1-S1 changes protected paths at 11111111: docs/guard.md; only the \
                      owner can allow it, for that commit (R-SPEC-01)";
     let pending = "REBASELINE_PENDING: G1-S1 rebaselines a.golden: the owner accepts its candidates first";
-    let ratchet = "RATCHET: G1-S1 at 11111111 weakens a specialist's exam";
+    // A weakening only the owner's loosening lifts: no fix of the lane's lifts it, so it counts as a failed try.
+    let ratchet = "RATCHET: G1-S1 at 11111111 weakens a specialist's exam or what it is measured against: a.x: \
+                   affected_by drops src/**. Only the owner can loosen an exam or a rubric, for that commit";
     let runs = |errors: &[&str], attempt: u32| {
         let p = plan(&view, &steps_of(errors), &cfg, true, 2, &[], None);
         assert_eq!(
@@ -217,6 +219,141 @@ fn a_merge_refusal_that_waits_for_an_owner_act_is_no_failed_try() {
         &[ratchet, "the merge said PROTECTED_PATH_TOUCHED: no"],
         "the merge said PROTECTED_PATH_TOUCHED: no",
     );
+}
+
+/// A merge refused for what the slice's own lane can fix (`RATCHET` but a loosening's, `CHARTER_SCOPE`, the slice's
+/// own `EXAM_INVALID`, `FOREIGN_HANDOFF`) goes back to the lane as a fix step instead of a failed try (acceptance
+/// pass 13: SUM0-S3, refused `RATCHET` twice, ended the run); after the fix the merge runs again; the same refusal
+/// after that fix is left to the owner, with no second round.
+#[test]
+fn a_merge_refusal_the_lane_can_fix_goes_back_to_the_lane_once() {
+    let cfg = ProjectConfig::default();
+    let why = "reviewed at 1111111, 0/0 decided";
+    let mut view = TickView::default();
+    view.actions = vec![action(ActionKind::Merge, Some(S1), why)];
+    let ratchet = "RATCHET: G1-S1 at 11111111 weakens a specialist's exam or what it is measured against, against \
+                   the integration branch's head (R-PROOF-01): specialists/a/proof/exam.toml: a.x: threshold \
+                   value_max's noise floor G1-S1@11111111 cites no proof.ran receipt. A noise floor no engine \
+                   receipt measured is never loosened: drop that change from G1-S1";
+    let charter = "CHARTER_SCOPE: G1-S1 changes a specialist's canon or exam, or an instrument, outside what a \
+                   charter slice the owner opened may change: specialists/a/canon.md";
+    let exam = "EXAM_INVALID: G1-S1 changes an exam that cannot be used (R-PROOF-02), read against caster.toml at \
+                the integration branch's head: specialists/a/proof/exam.toml";
+    let handoff = "FOREIGN_HANDOFF: G1-S1 changes a file another specialist produces for its consumers";
+    let guarding = "EXAM_INVALID: an exam at the integration branch's head guards the work of G1-S1 and cannot be used";
+    let protected = "PROTECTED_PATH_TOUCHED: G1-S1 changes protected paths at 22222222: specialists/a/proof/exam.toml";
+    let merge = |n: usize, error: &str| {
+        record(
+            &format!("m{n}"),
+            StepKind::Merge,
+            Some(S1),
+            why,
+            StepState::Failed,
+            Some(error),
+        )
+    };
+    let fix = |n: usize, state: StepState| record(&format!("f{n}"), StepKind::Fix, Some(S1), why, state, None);
+    let planned = |steps: &[StepRecord], since: Option<chrono::DateTime<Utc>>| {
+        let p = plan(&view, steps, &cfg, true, 2, &[], since);
+        (kinds_of(&p), p.reason)
+    };
+    let fix_step = vec![(StepKind::Fix, Some(S1.to_string()))];
+    let merge_step = vec![(StepKind::Merge, Some(S1.to_string()))];
+    // Each refusal the lane can fix: a fix step serving the merge's action, not a merge tried again.
+    for refusal in [ratchet, charter, exam, handoff] {
+        let (kinds, reason) = planned(&[merge(1, refusal)], None);
+        assert_eq!(kinds, fix_step, "{refusal}: {reason}");
+        // After the owner's Allow of an earlier protected refusal too.
+        assert_eq!(
+            planned(&[merge(1, protected), merge(2, refusal)], None).0,
+            fix_step,
+            "{refusal}"
+        );
+        // After the lane's fix, the merge runs again, and checks it again.
+        let steps = [merge(1, refusal), fix(2, StepState::Done)];
+        let p = plan(&view, &steps, &cfg, true, 2, &[], None);
+        assert_eq!(kinds_of(&p), merge_step, "{refusal}");
+        assert_eq!(p.starts[0].attempt, 2, "{refusal}");
+        // The same refusal after the fix is the owner's: no second round, whatever counts the tries.
+        let steps = [merge(1, refusal), fix(2, StepState::Done), merge(3, refusal)];
+        for max in [2, 5] {
+            let p = plan(&view, &steps, &cfg, true, max, &[], None);
+            assert!(p.starts.is_empty(), "{refusal}: {:?}", kinds_of(&p));
+            assert_eq!(
+                p.reason,
+                format!("left to the owner: merge G1-S1: refused again after the lane's fix ({refusal})")
+            );
+        }
+        // So is it when the fix's new head needed the owner's Allow first.
+        let steps = [
+            merge(1, refusal),
+            fix(2, StepState::Done),
+            merge(3, protected),
+            merge(4, refusal),
+        ];
+        assert!(
+            planned(&steps, None).1.contains("refused again after the lane's fix"),
+            "{refusal}"
+        );
+    }
+    // Another refusal the lane can fix after the fix of the first one gets its own round.
+    let steps = [merge(1, ratchet), fix(2, StepState::Done), merge(3, charter)];
+    assert_eq!(planned(&steps, None).0, fix_step);
+    // A conflict's fix is no round of a refusal: the refusal after it goes back to the lane.
+    let conflict = "MERGE_CONFLICT: picking 1111111 for G1-S1: cherry-pick conflicts in a.txt";
+    let steps = [merge(1, conflict), fix(2, StepState::Done), merge(3, ratchet)];
+    assert_eq!(planned(&steps, None).0, fix_step);
+    // Left to the owner for the action it refused: a lane moved on and judged again (a new `why`) merges once more.
+    let steps = [merge(1, ratchet), fix(2, StepState::Done), merge(3, ratchet)];
+    let mut moved = view.clone();
+    moved.actions = vec![action(ActionKind::Merge, Some(S1), "reviewed at 3333333, 0/0 decided")];
+    let p = plan(&moved, &steps, &cfg, true, 2, &[], None);
+    assert_eq!(kinds_of(&p), merge_step, "{}", p.reason);
+    // A fix step that fails is tried again, then left to the owner as any step; the merge is not tried meanwhile.
+    assert_eq!(
+        planned(&[merge(1, ratchet), fix(2, StepState::Failed)], None).0,
+        fix_step
+    );
+    let (kinds, reason) = planned(
+        &[merge(1, ratchet), fix(2, StepState::Failed), fix(3, StepState::Failed)],
+        None,
+    );
+    assert!(kinds.is_empty(), "{kinds:?}");
+    assert!(
+        reason.starts_with("left to the owner: fix G1-S1: failed twice"),
+        "{reason}"
+    );
+    // What no commit of the lane fixes is a failed try, as before: an exam at the integration head, or a weakening
+    // only the owner's loosening lifts.
+    let loosen = "RATCHET: G1-S1 at 11111111 weakens a.x: affected_by drops src/**. Only the owner can loosen an \
+                  exam or a rubric, for that commit";
+    for refusal in [guarding, loosen, "GATE_FAILED: the gate failed"] {
+        assert_eq!(planned(&[merge(1, refusal)], None).0, merge_step, "{refusal}");
+        let (kinds, reason) = planned(&[merge(1, refusal), merge(2, refusal)], None);
+        assert!(kinds.is_empty(), "{refusal}: {kinds:?}");
+        assert_eq!(
+            reason,
+            format!("left to the owner: merge G1-S1: failed twice ({refusal})")
+        );
+    }
+    // A run started again (an owner's or a resume's engine start) gives the lane a new round: steps before it
+    // count for nothing.
+    let started = |mut r: StepRecord, minute: u32| {
+        r.started_at =
+            Some(Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap() + chrono::Duration::minutes(minute.into()));
+        r
+    };
+    let before = [
+        started(merge(1, ratchet), 1),
+        started(fix(2, StepState::Done), 2),
+        started(merge(3, ratchet), 3),
+    ];
+    let run = Some(Utc.with_ymd_and_hms(2026, 1, 1, 11, 0, 0).unwrap());
+    assert!(planned(&before, None).1.contains("refused again"), "within one run");
+    assert_eq!(planned(&before, run).0, merge_step, "the new run merges first");
+    let mut after = before.to_vec();
+    after.push(started(merge(4, ratchet), 61));
+    assert_eq!(planned(&after, run).0, fix_step, "and sends a refusal back once more");
 }
 
 #[test]
