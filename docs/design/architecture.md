@@ -1332,7 +1332,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | BR006 | code map lacks `path:line` |
 | BR007 | the ID does not match the file name or the grammar |
 | BR008 | executor brief leaks a forbidden term (§12.4) |
-| BR009 | a `run:` line uses the network, `git push`, `git config` or a credential path (§6.6) |
+| BR009 | a `run:` line uses the network, `git push`, `git config` or a credential path (§6.6), or the merger's policy refuses it as `accept` would (§8.3) |
 | PLACEHOLDER | a line still holds the `brief new` skeleton's placeholder text (`<...>`, the sample acceptance line) |
 
 A leak term in any brief (the static leak terms and `forbidden_terms`) and a secret (the secret lint) are reported too, under their own rule IDs.

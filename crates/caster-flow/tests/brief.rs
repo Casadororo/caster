@@ -425,3 +425,39 @@ fn brief_lint_br010_skips_a_slice_without_class() {
     write_brief(&plain, ID, &["proof: alpha.capture"]);
     assert_eq!(rules_of(&plain, ID), ["BR011"]);
 }
+
+/// BR009 as the merge reads it: a `run:` line the merger's policy refuses before anything runs is refused at lint,
+/// with the check the acceptance runs. Acceptance pass 11's line: a `python -I -c "..."` one-liner whose
+/// double-quoted program holds a backtick, which starts a command substitution in sh, so the policy cannot parse
+/// it. A plain `python -m unittest` line and a one-liner without one pass.
+#[test]
+fn brief_lint_br009_refuses_a_run_line_the_merge_policy_cannot_parse() {
+    let w = World::with_config(&config());
+    let unittest = "run: python -m unittest discover -s tests -t . -q";
+    let one_liner = "run: python -I -c \"import glob,sys; sys.exit(0 if glob.glob('tests/*.py') else 1)\"";
+    write_brief(&w, ID, &[unittest, one_liner]);
+    assert_eq!(rules_of(&w, ID), Vec::<String>::new());
+
+    let tick = '`';
+    let unparsable = format!(
+        "run: python -I -c \"import re,sys; q='Is it?'; sys.exit(1 if re.search(r'[;!\\\"\\x27{tick}]|: ',q) else 0)\""
+    );
+    write_brief(&w, ID, &[unittest, &unparsable]);
+    let l = lint(&w, Some(ID), false);
+    assert!(!l.ok);
+    let findings = &l.briefs[0].findings;
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let f = &findings[0];
+    assert_eq!(f.rule, "BR009");
+    assert!(
+        f.message.contains("PARSE") && f.message.contains("script"),
+        "{}",
+        f.message
+    );
+    let text = std::fs::read_to_string(w.root().join(format!("docs/process/briefs/{ID}.md"))).unwrap();
+    let at = text
+        .lines()
+        .position(|l| l == unparsable)
+        .map(|i| u32::try_from(i + 1).unwrap());
+    assert_eq!(f.line, at, "the finding names the line");
+}

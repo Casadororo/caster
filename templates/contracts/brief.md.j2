@@ -29,6 +29,8 @@ checkable.
 - Write only under the briefs directory.
 - Prose stays within `brief.max_words` (400 by default); fenced blocks do not count.
 - `run:` lines are executed at acceptance: no network, no `git push`, no `git config`, no credential path.
+  Keep each one a plain command (no backticks or `$(...)`): put any logic in a script under the
+  slice's paths and run that, since the lint refuses a line the merger's policy cannot parse.
 - `proof:` lines are never run as commands: only the engine runs the exam's items, with values of
   `[a-z0-9][a-z0-9._=-]*`.
 - The engine commits the brief with `caster brief commit <ID>`; a brief counts only once committed.

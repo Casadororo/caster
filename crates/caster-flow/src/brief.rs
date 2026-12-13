@@ -32,6 +32,7 @@ use caster_formats::{plan, secrets};
 use caster_io::fsx::atomic_write;
 use caster_io::text::one_line;
 use caster_op::Ctx;
+use caster_policy::Actor;
 use caster_templates::TemplateCtx;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -200,6 +201,7 @@ pub(crate) fn lint_brief(
     lc.required = required.as_deref();
     let mut findings = fbrief::lint(brief, &site.cfg.brief, &lc);
     findings.extend(placeholders(brief));
+    findings.extend(policy_refused(site, brief));
     for hit in secrets::scan(text) {
         findings.push(LintFinding::new(
             SECRET_RULE,
@@ -208,6 +210,39 @@ pub(crate) fn lint_brief(
         ));
     }
     Ok(findings)
+}
+
+/// BR009 as the merge reads it: the `run:` lines the merger's policy refuses in the integration worktree, with the
+/// check the acceptance runs before anything is spawned ([`crate::accept::policy_refusal`]), a line the policy's
+/// parser cannot read included, in the worktree and on the branch where `merge finish` runs it. A line BR009 already
+/// refuses on its own text, or a placeholder, is not reported twice.
+fn policy_refused(site: &Site, brief: &Brief) -> Vec<LintFinding> {
+    let lines: Vec<_> = brief
+        .acceptance
+        .iter()
+        .filter(|c| c.kind == AcceptanceKind::Run && !is_placeholder(&c.text))
+        .filter(|c| fbrief::run_line_violation(&c.text).is_none())
+        .collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let dir = site.integration.as_path();
+    let spec = site.ctx.providers.policy.spec(site.ctx, Actor::Merger, Some(dir));
+    let branch = site.git_at(dir).ok().and_then(|g| g.current_branch().ok().flatten());
+    lines
+        .into_iter()
+        .filter_map(|c| {
+            let why = crate::accept::policy_refusal(&spec, &c.text, dir, branch.as_deref())?;
+            Some(LintFinding::new(
+                fbrief::BR009,
+                format!(
+                    "`run:` line is refused by the merger's policy ({why}); keep `run:` lines plain commands and \
+                     put any logic in a script under the slice's paths"
+                ),
+                Some(c.line),
+            ))
+        })
+        .collect()
 }
 
 /// Whether a value is a whole skeleton placeholder such as `<title>` or `<a command that must pass>`.

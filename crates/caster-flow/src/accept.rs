@@ -67,6 +67,18 @@ fn refusal(spec: &caster_policy::PolicySpec, line: &str, dir: &Path, branch: Opt
     if let Some(why) = run_line_violation(line) {
         return Some(format!("BR009: the line {why}"));
     }
+    policy_refusal(spec, line, dir, branch)
+}
+
+/// Why the merger's policy `spec` refuses one acceptance line started in `dir` (`<rule>: <reason>`), `None` when it
+/// allows it. `brief lint` asks the same of each `run:` line (BR009), so a line the merge would refuse, one the
+/// parser cannot read included, is sent back to the brief writer instead of reaching the owner at merge.
+pub(crate) fn policy_refusal(
+    spec: &caster_policy::PolicySpec,
+    line: &str,
+    dir: &Path,
+    branch: Option<&str>,
+) -> Option<String> {
     let mut bc = BashContext::default();
     bc.cwd = Some(dir);
     bc.branch = branch;
