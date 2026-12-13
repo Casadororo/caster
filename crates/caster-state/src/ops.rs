@@ -452,7 +452,8 @@ impl Op for SpecialistShowOp {
 
 /// `caster proof show` (reads): a slice's proof receipts that count, newest first, each run with its result, value,
 /// threshold, evidence directory and the files its manifest lists, and each receipt with the goldens its rubrics name
-/// (specialists §7.4, §9.3). No MCP tool, and off the reviewer's allowlist
+/// (specialists §7.4, §9.3). With the ID `remeasure`, the engine's re-measures of the proof environment, each with the
+/// files of the golden directories it captures again (§6.5). No MCP tool, and off the reviewer's allowlist
 /// (`caster_hooks::REVIEWER_WITHHELD`): a review is blind to receipts and to the ops dir (R-REV-01, R-REV-02).
 pub struct ProofShowOp;
 
@@ -467,15 +468,21 @@ impl Op for ProofShowOp {
     type Output = Out<ProofShow>;
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        // The environment's re-measure (specialists §6.5) is no slice: its receipts are read as one's.
+        if input.id.trim() == crate::proof::REMEASURE {
+            let e = crate::gather(ctx)?;
+            return crate::proof::show(ctx, &e, crate::proof::REMEASURE, false).map(Into::into);
+        }
         let (e, s) = find_slice(ctx, &input.id)?;
-        crate::proof::show(ctx, &e, &s).map(Into::into)
+        crate::proof::show_slice(ctx, &e, &s).map(Into::into)
     }
 }
 
 /// `caster evidence file` (reads): one file of a run's evidence, by its manifest entry only (specialists §7.4,
 /// §9.3): a name the manifest does not list, a path that leaves the run's directory, or a link or reparse point on
 /// the way is refused. With the run `golden`, one golden the receipt's rubrics name, read from git at its integration
-/// head. No MCP tool, and off the reviewer's allowlist, like `proof show`.
+/// head. With the ID `remeasure`, a file of a re-measure's runs or of a golden it captures again (§6.5). No MCP tool,
+/// and off the reviewer's allowlist, like `proof show`.
 pub struct EvidenceFileOp;
 
 /// `evidence file`'s output: the `caster.evidence.file/1` data and, for the text, the file as text when it is one.
@@ -493,8 +500,13 @@ impl Op for EvidenceFileOp {
     type Output = EvidenceFileOut;
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
-        let (e, s) = find_slice(ctx, &input.id)?;
-        crate::proof::evidence_file(ctx, &e, &s.id.raw, &input.sha, &input.run, &input.file)
+        let (e, id) = if input.id.trim() == crate::proof::REMEASURE {
+            (crate::gather(ctx)?, crate::proof::REMEASURE.to_string())
+        } else {
+            let (e, s) = find_slice(ctx, &input.id)?;
+            (e, s.id.raw)
+        };
+        crate::proof::evidence_file(ctx, &e, &id, &input.sha, &input.run, &input.file)
             .map(|(out, text)| TextPlus(out, text))
     }
 }

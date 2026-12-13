@@ -28,6 +28,7 @@ pub const COMMANDS: &[&str] = &[
     "act_answer",
     "act_allow_protected",
     "act_baseline_accept",
+    "act_remeasure_accept",
     "queue_note",
     "adopt_view",
     "adopt_plan",

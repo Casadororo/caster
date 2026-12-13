@@ -471,7 +471,7 @@ pub struct SpecialistHireInput {
 #[serde(default)]
 #[non_exhaustive]
 pub struct ProofShowInput {
-    /// The slice.
+    /// The slice, or `remeasure` for the engine's re-measures of the proof environment.
     #[arg(value_name = "ID")]
     pub id: String,
 }
@@ -483,7 +483,7 @@ pub struct ProofShowInput {
 #[serde(default)]
 #[non_exhaustive]
 pub struct EvidenceFileInput {
-    /// The slice.
+    /// The slice, or `remeasure` for the engine's re-measures of the proof environment.
     #[arg(value_name = "ID")]
     pub id: String,
     /// The commit the run measured (a receipt's `subject`): 8 to 64 hex digits of it.

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-act-remeasure-accept"
+description = "Enables the act_remeasure_accept command without any pre-configured scope."
+commands.allow = ["act_remeasure_accept"]
+
+[[permission]]
+identifier = "deny-act-remeasure-accept"
+description = "Denies the act_remeasure_accept command without any pre-configured scope."
+commands.deny = ["act_remeasure_accept"]

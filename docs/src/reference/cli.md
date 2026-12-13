@@ -1147,7 +1147,7 @@ Show a slice's proof receipts, newest first: each run's result, value and thresh
 Usage: caster proof show [OPTIONS] <ID>
 
 Arguments:
-  <ID>  The slice
+  <ID>  The slice, or `remeasure` for the engine's re-measures of the proof environment
 
 Options:
   -h, --help  Print help
@@ -1198,7 +1198,7 @@ Read one file of a run's proof evidence by its manifest entry, or a golden of it
 Usage: caster evidence file [OPTIONS] <ID> <SHA> <RUN> <FILE>
 
 Arguments:
-  <ID>    The slice
+  <ID>    The slice, or `remeasure` for the engine's re-measures of the proof environment
   <SHA>   The commit the run measured (a receipt's `subject`): 8 to 64 hex digits of it
   <RUN>   The run: its evidence directory's name, as `proof show` gives it (the item, then
           `@<key>=<value>` per value), or `golden` for a golden of the receipt

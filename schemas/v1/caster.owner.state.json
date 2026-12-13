@@ -63,6 +63,13 @@
       "items": {
         "$ref": "#/$defs/RebaselineRequest"
       }
+    },
+    "remeasure": {
+      "description": "The environment's re-measure waiting for the owner's accept (docs/design/specialists.md §6.5): at most one, the\nnewest. Omitted when none waits.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RemeasureRequest"
+      }
     }
   },
   "required": [
@@ -620,6 +627,93 @@
         "step",
         "subject",
         "at"
+      ]
+    },
+    "RemeasureRequest": {
+      "description": "The environment's re-measure waiting for the owner's accept (docs/design/specialists.md §6.5): the engine's proof\nstep that ran the golden and noise-floor items of the specialists whose goldens' record (`env.toml`) holds another\nfingerprint again on the integration head, under the newest receipt's fingerprint, whose receipt counts and that no\naccept answered yet. `caster baseline accept --env <sha8>` accepts it; the captures and the goldens they replace are\n`proof show remeasure`'s receipt `step`.",
+      "type": "object",
+      "properties": {
+        "sha": {
+          "description": "The integration head it ran on, in full: the commit the accept binds (`--env`).",
+          "type": "string",
+          "default": ""
+        },
+        "step": {
+          "description": "Its proof step, whose receipt holds the runs that captured the goldens.",
+          "type": "string",
+          "default": ""
+        },
+        "subject": {
+          "description": "The commit those runs measured (the receipt's `subject`): `evidence file remeasure` takes it as `<SHA>`.",
+          "type": "string",
+          "default": ""
+        },
+        "specialists": {
+          "description": "The specialists re-measured: each records another fingerprint than the step's, sorted.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "changes": {
+          "description": "How each one's fingerprint changed, in a few words: `<specialist>: <what changed>`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "goldens": {
+          "description": "Each golden directory the accept captures again, with the run whose artifacts replace its files.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RemeasureCapture"
+          }
+        },
+        "at": {
+          "description": "When its receipt was recorded.",
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        }
+      },
+      "required": [
+        "sha",
+        "step",
+        "subject",
+        "specialists",
+        "at"
+      ]
+    },
+    "RemeasureCapture": {
+      "description": "A golden directory a re-measure captures again ([`RemeasureRequest::goldens`]): the accept writes, from the run's\nevidence, each file the directory holds at the re-measured head, and adds or removes none.",
+      "type": "object",
+      "properties": {
+        "dir": {
+          "description": "The directory, `specialists/<id>/proof/golden/<name>`.",
+          "type": "string",
+          "default": ""
+        },
+        "item": {
+          "description": "The item whose run captured it, `<specialist>.<name>`.",
+          "type": "string",
+          "default": ""
+        },
+        "args": {
+          "description": "That run's arguments (its scene).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "kept": {
+          "description": "Why the accept keeps the directory as it is (its run did not pass, or is not in the receipt); empty when it is\ncaptured again.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dir",
+        "item"
       ]
     }
   }

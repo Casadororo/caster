@@ -217,6 +217,17 @@ pub async fn act_baseline_accept(
 }
 
 #[tauri::command]
+pub async fn act_remeasure_accept(
+    core: State<'_, Shared>,
+    project: String,
+    sha: String,
+    step: String,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_remeasure_accept(&core, &project, &sha, &step)).await
+}
+
+#[tauri::command]
 pub async fn queue_note(
     core: State<'_, Shared>,
     project: String,

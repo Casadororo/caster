@@ -535,6 +535,52 @@ pub struct RebaselineRequest {
     pub at: DateTime<Utc>,
 }
 
+/// The environment's re-measure waiting for the owner's accept (docs/design/specialists.md §6.5): the engine's proof
+/// step that ran the golden and noise-floor items of the specialists whose goldens' record (`env.toml`) holds another
+/// fingerprint again on the integration head, under the newest receipt's fingerprint, whose receipt counts and that no
+/// accept answered yet. `caster baseline accept --env <sha8>` accepts it; the captures and the goldens they replace are
+/// `proof show remeasure`'s receipt `step`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RemeasureRequest {
+    /// The integration head it ran on, in full: the commit the accept binds (`--env`).
+    pub sha: String,
+    /// Its proof step, whose receipt holds the runs that captured the goldens.
+    pub step: String,
+    /// The commit those runs measured (the receipt's `subject`): `evidence file remeasure` takes it as `<SHA>`.
+    pub subject: String,
+    /// The specialists re-measured: each records another fingerprint than the step's, sorted.
+    pub specialists: Vec<String>,
+    /// How each one's fingerprint changed, in a few words: `<specialist>: <what changed>`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
+    /// Each golden directory the accept captures again, with the run whose artifacts replace its files.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub goldens: Vec<RemeasureCapture>,
+    /// When its receipt was recorded.
+    pub at: DateTime<Utc>,
+}
+
+/// A golden directory a re-measure captures again ([`RemeasureRequest::goldens`]): the accept writes, from the run's
+/// evidence, each file the directory holds at the re-measured head, and adds or removes none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RemeasureCapture {
+    /// The directory, `specialists/<id>/proof/golden/<name>`.
+    pub dir: String,
+    /// The item whose run captured it, `<specialist>.<name>`.
+    pub item: String,
+    /// That run's arguments (its scene).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub args: BTreeMap<String, String>,
+    /// Why the accept keeps the directory as it is (its run did not pass, or is not in the receipt); empty when it is
+    /// captured again.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kept: String,
+}
+
 /// `owner state` (`caster.owner.state/1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -561,6 +607,10 @@ pub struct OwnerState {
     /// when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rebaseline: Vec<RebaselineRequest>,
+    /// The environment's re-measure waiting for the owner's accept (docs/design/specialists.md §6.5): at most one, the
+    /// newest. Omitted when none waits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remeasure: Vec<RemeasureRequest>,
 }
 
 /// An owner's request of `owner state` (docs/design/specialists.md §5.1): open, so `caster cancel` withdraws it, or

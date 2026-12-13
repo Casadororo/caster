@@ -129,6 +129,11 @@ export function actBaselineAccept(project: string, id: string, sha: string, step
   return ipc().invoke<ActOutcomeOwnerAct>('act_baseline_accept', { project, id, sha, step });
 }
 
+/** Accepts the environment's re-measure after the native confirm, bound to the re-measured head and the proof step the card showed (registry op `baseline.accept --env`); refused when either has moved, or while a proof job runs. */
+export function actRemeasureAccept(project: string, sha: string, step: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_remeasure_accept', { project, sha, step });
+}
+
 /** Adds a note to today's queue after the native confirm (registry op `queue.note`). */
 export function queueNote(project: string, text: string): Promise<ActOutcomeQueueNote> {
   return ipc().invoke<ActOutcomeQueueNote>('queue_note', { project, text });
@@ -294,7 +299,7 @@ export function frontendError(screen: string, name: string, message: string, sta
   return ipc().invoke<void>('frontend_error', { screen, name, message, stack, components });
 }
 
-/** A slice's proof receipts, newest first, with each run's evidence files and each receipt's goldens (registry op `proof.show`). */
+/** A slice's proof receipts, or with `remeasure` the engine's re-measures of the proof environment, newest first, with each run's evidence files and each receipt's goldens (registry op `proof.show`). */
 export function proofShow(project: string, id: string): Promise<ProofShow> {
   return ipc().invoke<ProofShow>('proof_show', { project, id });
 }

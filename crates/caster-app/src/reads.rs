@@ -106,6 +106,15 @@ pub(crate) fn slice_ctx(core: &AppCore, project: &str, id: &str) -> Result<Ctx, 
     Ok(ctx)
 }
 
+/// The context of a proof read: [`slice_ctx`] for a slice, or the project's for the engine's re-measures of the proof
+/// environment (`remeasure`, docs/design/specialists.md §6.5), whose receipts are no slice's.
+fn proof_ctx(core: &AppCore, project: &str, id: &str) -> Result<Ctx, CasterError> {
+    if id.trim() == caster_state::proof::REMEASURE {
+        return slot_ctx(core, project).map(|(_, ctx)| ctx);
+    }
+    slice_ctx(core, project, id)
+}
+
 /// `owner_state`: `caster.owner.state/1`.
 pub fn owner_state(core: &AppCore, project: &str) -> Result<Value, CasterError> {
     project_read(core, project, "owner.state", json!({}))
@@ -145,9 +154,10 @@ pub fn review_show(core: &AppCore, project: &str, id: &str) -> Result<Value, Cas
 }
 
 /// `proof_show`: a slice's proof receipts that count, newest first, each run with its manifest's files and each
-/// receipt with its rubrics' goldens, `caster.proof.show/1` (the evidence viewer, SP15.e).
+/// receipt with its rubrics' goldens, `caster.proof.show/1` (the evidence viewer, SP15.e); with `remeasure`, the
+/// engine's re-measures of the proof environment (the re-measure card, §6.5).
 pub fn proof_show(core: &AppCore, project: &str, id: &str) -> Result<Value, CasterError> {
-    let ctx = slice_ctx(core, project, id)?;
+    let ctx = proof_ctx(core, project, id)?;
     run_read(core, &ctx, "proof.show", json!({"id": id}))
 }
 
@@ -190,7 +200,7 @@ pub fn evidence_file(
     if !plain {
         return Err(usage(format!("{:?} is not a run of a receipt", clip(run))));
     }
-    let ctx = slice_ctx(core, project, id)?;
+    let ctx = proof_ctx(core, project, id)?;
     let shown: ProofShow = serde_json::from_value(run_read(core, &ctx, "proof.show", json!({"id": id}))?)
         .map_err(|e| CasterError::new(ErrorCode::Internal, format!("proof show did not read: {e}")))?;
     let short = &subject[..8];

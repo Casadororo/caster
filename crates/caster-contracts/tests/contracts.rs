@@ -386,6 +386,8 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         OwnerRequest,
         RequestQuote,
         RebaselineRequest,
+        RemeasureRequest,
+        RemeasureCapture,
         OwnerState,
         RecoverOutput,
         SpecialistRow,

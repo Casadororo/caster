@@ -99,9 +99,9 @@ export interface CandidatePair {
 }
 
 /** The candidate files of the report run `run` paired with the current golden of its item (the receipt's `baseline`
- * goldens): the accept makes the golden directory exactly the candidate's files, so each side is shown by its path. */
-export function candidatePairs(receipt: ProofShowReceipt, run: ProofShowItem): CandidatePair[] {
-  const dir = goldenDir(run.item);
+ * goldens): the accept makes the golden directory exactly the candidate's files, so each side is shown by its path.
+ * `dir` is the golden directory with its final `/`: the item's, or the one a re-measure captures with the run. */
+export function candidatePairs(receipt: ProofShowReceipt, run: ProofShowItem, dir: string = goldenDir(run.item)): CandidatePair[] {
   const pairs = new Map<string, CandidatePair>();
   (run.files ?? []).forEach((f, entry) => {
     pairs.set(f.path, { rel: f.path, candidate: { entry, path: f.path, sha256: f.sha256, bytes: f.bytes }, golden: null });
@@ -134,7 +134,7 @@ export function mapsOf(receipt: ProofShowReceipt, run: ProofShowItem): { run: st
   return out;
 }
 
-function sameArgs(a: Record<string, string>, b: Record<string, string>): boolean {
+export function sameArgs(a: Record<string, string>, b: Record<string, string>): boolean {
   const ka = Object.keys(a).sort();
   const kb = Object.keys(b).sort();
   return ka.length === kb.length && ka.every((k, i) => k === kb[i] && a[k] === b[k]);

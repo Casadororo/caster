@@ -9,7 +9,7 @@ import { useStore } from 'zustand';
 import type { ProofShowItem, ProofShowReceipt } from '../lib/gen/contracts';
 import * as api from '../lib/gen/ipc';
 import { useOwnerLanguage } from '../lib/engine';
-import { asText, candidatePairs, candidateRuns, decodeBase64, goldenDir, goldensOf, looseGoldens, mapsOf, mediaKind, receiptTone, receiptWords, size, TEXT_SHOWN, VIEW_MAX } from '../lib/evidence';
+import { asText, candidatePairs, candidateRuns, decodeBase64, goldenDir, goldensOf, looseGoldens, mapsOf, mediaKind, receiptTone, receiptWords, sameArgs, size, TEXT_SHOWN, VIEW_MAX } from '../lib/evidence';
 import { clock, sha7 } from '../lib/format';
 import { useAppStore } from '../lib/stores/app';
 import { proofShow, selected } from '../lib/stores/reads';
@@ -179,17 +179,30 @@ function LooseGolden({ at, entry, path, question, item }: { at: At; entry: numbe
  * receipt's integration head), and the difference maps the evidence carries (a diff or FLIP image of the run, or of a
  * judge reading it). Read by position, like the viewer; the first image pair and the first map open at once.
  */
-export function CandidateBeside({ at, receipt, item }: { at: At; receipt: ProofShowReceipt; item: string }) {
-  const runs = candidateRuns(receipt, item);
-  return <div className="ev-beside" data-testid="accept-item" aria-label={`Candidates of ${item}`}>
-    <div className="ev-bh"><b className="mono">{item}</b><span className="t3">golden at integration {sha7(receipt.integration)}</span></div>
-    {runs.length === 0 ? <p className="t3">This receipt holds no run of {item} in report mode: nothing to show beside its golden.</p>
-      : runs.map((run) => <CandidateRun key={run.run || JSON.stringify(run.args)} at={at} receipt={receipt} run={run}/>)}
+export function CandidateBeside({ at, receipt, item, capture }: { at: At; receipt: ProofShowReceipt; item: string; capture?: Capture }) {
+  // A re-measure's capture (specialists §6.5) is its run of the item with the directory's arguments, the first one (a
+  // noise floor's second run captures nothing).
+  const runs = capture
+    ? receipt.items.filter((it) => !it.report && it.item === item && sameArgs(it.args, capture.args)).slice(0, 1)
+    : candidateRuns(receipt, item);
+  return <div className="ev-beside" data-testid="accept-item" aria-label={`Candidates of ${capture ? capture.dir : item}`}>
+    <div className="ev-bh"><b className="mono">{capture ? capture.dir : item}</b><span className="t3">{capture ? `captured by ${item} · ` : ''}golden at integration {sha7(receipt.integration)}</span></div>
+    {runs.length === 0 ? <p className="t3">{capture ? `This receipt holds no run of ${item} that captures it: nothing to show beside its golden.` : `This receipt holds no run of ${item} in report mode: nothing to show beside its golden.`}</p>
+      : runs.map((run) => <CandidateRun key={run.run || JSON.stringify(run.args)} at={at} receipt={receipt} run={run} capture={capture}/>)}
   </div>;
 }
 
-function CandidateRun({ at, receipt, run }: { at: At; receipt: ProofShowReceipt; run: ProofShowItem }) {
-  const pairs = candidatePairs(receipt, run);
+/** A golden directory a re-measure captures again with its run's files: the directory, and the run's arguments. */
+export interface Capture {
+  dir: string;
+  args: Record<string, string>;
+}
+
+function CandidateRun({ at, receipt, run, capture }: { at: At; receipt: ProofShowReceipt; run: ProofShowItem; capture?: Capture }) {
+  // A capture writes only the files the golden holds: a file of the run's evidence the golden lacks is not written.
+  const pairs = capture
+    ? candidatePairs(receipt, run, `${capture.dir}/`).filter((p) => p.golden !== null)
+    : candidatePairs(receipt, run);
   const maps = mapsOf(receipt, run);
   const args = Object.entries(run.args).map(([k, v]) => `${k}=${v}`).join(' ');
   const image = pairs.findIndex((p) => mediaKind(p.rel) === 'image');
@@ -249,14 +262,14 @@ function CandidateRun({ at, receipt, run }: { at: At; receipt: ProofShowReceipt;
   return <div className="ev-crun" data-testid="accept-run">
     {args && <div className="t3 mono">{args}</div>}
     {pairs.length === 0 ? <p className="t3">{run.over_cap ? 'Its candidate was over the evidence cap: only its manifest was kept.' : 'Neither a candidate file nor a current golden file to show: its evidence is no longer kept, or its manifest does not check (`caster evidence file` says why).'}</p>
-      : <ul className="ev-files ev-pairs">{pairs.map((q, n) => <li key={q.rel} className={pick === n ? 'on' : ''}><button type="button" className="ev-name" data-testid="accept-pair" onClick={() => open(n)}><Icon name="file" size={12}/>{q.rel}</button><span className="t3">{q.candidate && q.golden ? 'replaces the golden' : q.candidate ? 'new: no golden file' : 'removed: the candidate has none'}</span></li>)}</ul>}
+      : <ul className="ev-files ev-pairs">{pairs.map((q, n) => <li key={q.rel} className={pick === n ? 'on' : ''}><button type="button" className="ev-name" data-testid="accept-pair" onClick={() => open(n)}><Icon name="file" size={12}/>{q.rel}</button><span className="t3">{q.candidate && q.golden ? 'replaces the golden' : capture ? 'the capture gives none: the directory is kept as it is' : q.candidate ? 'new: no golden file' : 'removed: the candidate has none'}</span></li>)}</ul>}
     {p && <div className="ev-compare ev-pair">
       <section className="ev-side" data-testid="accept-candidate" aria-label="Candidate">
         <div className="ev-sh"><b>Candidate</b><span className="t3 mono">{run.run || 'no run'}</span></div>
-        {p.candidate ? <><code className="ev-hash" data-testid="accept-candidate-hash" title="SHA-256 in the run's manifest">{p.candidate.sha256}</code>{run.over_cap ? <p className="t3">Over the evidence cap: only its manifest was kept.</p> : p.candidate.bytes > VIEW_MAX && <p className="t3">Too large to show here: `caster evidence file` reads it.</p>}<Loaded side={candidate}/></> : <p className="t3">The candidate has no {p.rel}: the accept removes it from the golden.</p>}
+        {p.candidate ? <><code className="ev-hash" data-testid="accept-candidate-hash" title="SHA-256 in the run's manifest">{p.candidate.sha256}</code>{run.over_cap ? <p className="t3">Over the evidence cap: only its manifest was kept.</p> : p.candidate.bytes > VIEW_MAX && <p className="t3">Too large to show here: `caster evidence file` reads it.</p>}<Loaded side={candidate}/></> : <p className="t3">{capture ? `The run kept no ${p.rel}: the accept keeps the directory as it is.` : `The candidate has no ${p.rel}: the accept removes it from the golden.`}</p>}
       </section>
       <section className="ev-side" data-testid="accept-golden" aria-label="Current golden">
-        <div className="ev-sh"><b>Current golden</b><span className="t3 mono">{p.golden ? p.golden.path : goldenDir(run.item)}</span></div>
+        <div className="ev-sh"><b>Current golden</b><span className="t3 mono">{p.golden ? p.golden.path : capture ? `${capture.dir}/` : goldenDir(run.item)}</span></div>
         {p.golden ? <Loaded side={golden}/> : <p className="t3">No current golden file: the accept adds it.</p>}
       </section>
       <section className="ev-side" data-testid="accept-map" aria-label="Difference map">

@@ -52,7 +52,7 @@ use caster_contracts::config::{ProjectConfig, ProofSection};
 use caster_contracts::ledger::{Event, LedgerLine};
 use caster_contracts::proof::{EvidenceManifest, Exam, ItemResult, Receipt, ReceiptLabel};
 use caster_contracts::state::{
-    EvidenceFileOutput, Flag, ProofShow, ProofShowGolden, ProofShowItem, ProofShowReceipt, Stage,
+    EvidenceFileOutput, Flag, ProofShow, ProofShowGolden, ProofShowItem, ProofShowReceipt, RemeasureCapture, Stage,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{Project, is_specialist_id};
@@ -1306,27 +1306,8 @@ fn baseline_goldens(git: &Git, integration: &str, item: &str) -> Vec<ProofShowGo
     if !is_specialist_id(s) || item.contains('/') || !caster_formats::rubric::golden_ok(item) {
         return Vec::new();
     }
-    let mut files: Vec<String> = Vec::new();
-    let mut dirs: Vec<(String, usize)> = vec![(format!("{SPECIALISTS}/{s}/proof/golden/{item}"), 0)];
-    while let Some((dir, depth)) = dirs.pop() {
-        let Ok(entries) = git.children(integration, &dir) else {
-            continue;
-        };
-        for e in entries {
-            match e.mode.as_str() {
-                "100644" | "100755" => files.push(e.path),
-                "040000" if depth < BASELINE_DEPTH_MAX => dirs.push((e.path, depth + 1)),
-                _ => {}
-            }
-        }
-        // Well past any golden a run's evidence (`[proof] evidence_cap_mb`) makes: stop reading git there.
-        if files.len() > BASELINE_FILES_MAX * 4 {
-            break;
-        }
-    }
-    files.sort();
-    files.truncate(BASELINE_FILES_MAX);
-    files
+    golden_tree(git, integration, &format!("{SPECIALISTS}/{s}/proof/golden/{item}"))
+        .0
         .into_iter()
         .map(|path| {
             let mut g = ProofShowGolden::default();
@@ -1336,6 +1317,199 @@ fn baseline_goldens(git: &Git, integration: &str, item: &str) -> Vec<ProofShowGo
             g
         })
         .collect()
+}
+
+/// The regular files under the directory `dir` of `rev`'s tree, sorted, at most [`BASELINE_FILES_MAX`] and
+/// [`BASELINE_DEPTH_MAX`] directories down, and whether anything else is there (a link, a submodule, a directory too
+/// deep, more files than that): what [`baseline_goldens`] lists and a re-measure captures ([`remeasure_captures`]).
+fn golden_tree(git: &Git, rev: &str, dir: &str) -> (Vec<String>, bool) {
+    let mut files: Vec<String> = Vec::new();
+    let mut odd = false;
+    let mut dirs: Vec<(String, usize)> = vec![(dir.to_string(), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(entries) = git.children(rev, &dir) else {
+            odd = true;
+            continue;
+        };
+        for e in entries {
+            match e.mode.as_str() {
+                "100644" | "100755" => files.push(e.path),
+                "040000" if depth < BASELINE_DEPTH_MAX => dirs.push((e.path, depth + 1)),
+                _ => odd = true,
+            }
+        }
+        // Well past any golden a run's evidence (`[proof] evidence_cap_mb`) makes: stop reading git there.
+        if files.len() > BASELINE_FILES_MAX * 4 {
+            odd = true;
+            break;
+        }
+    }
+    files.sort();
+    if files.len() > BASELINE_FILES_MAX {
+        files.truncate(BASELINE_FILES_MAX);
+        odd = true;
+    }
+    (files, odd)
+}
+
+/// The specialists the environment's re-measure of receipt `r` re-measured (specialists §6.5, SP19.e) and the
+/// fingerprint each one's goldens' record held, read at the integration head it ran on as the engine chose them when
+/// it planned the job: each specialist `cfg` configures with a usable exam among `exams` (the exams there) holding a
+/// baseline item, whose `env.toml` there is a file that parses and records another fingerprint than `r`'s. By
+/// specialist.
+pub(crate) fn remeasured_specialists(
+    git: &Git,
+    cfg: &ProjectConfig,
+    exams: &BTreeMap<String, Exam>,
+    r: &Receipt,
+) -> BTreeMap<String, caster_contracts::proof::Fingerprint> {
+    let digest = fingerprint_digest(&r.fingerprint);
+    let mut out = BTreeMap::new();
+    for (id, exam) in exams {
+        let baseline = exam
+            .items
+            .values()
+            .any(|i| i.tier == Some(caster_contracts::proof::ExamTier::Baseline));
+        if !baseline || !cfg.specialists.contains_key(id) {
+            continue;
+        }
+        let read = git
+            .show_file(&r.integration, &caster_formats::exam::env_path(id))
+            .ok()
+            .flatten()
+            .and_then(|t| caster_formats::exam::parse_env(&t).ok());
+        if let Some(env) = read
+            && fingerprint_digest(&env.fingerprint) != digest
+        {
+            out.insert(id.clone(), env.fingerprint);
+        }
+    }
+    out
+}
+
+/// The golden directories the environment's re-measure of receipt `r` captures again for `specialists`, with `exams`
+/// the exams at its integration head (specialists §6.5): the runs the engine planned from each one's exam and the
+/// golden directories there (`caster_core::proof::remeasure_runs`; a directory holding anything but regular files is
+/// not captured), each with the run whose artifacts replace its files. One whose run is not in `r` or did not pass,
+/// whose manifest under the ops dir `ops` does not read ([`manifest_of`]) or names no file, or that lacks a file the
+/// golden holds is kept as it is, and says why, as the engine's accept keeps it (the engine also checks each file's
+/// bytes against the manifest, which this read does not).
+pub(crate) fn remeasure_captures(
+    git: &Git,
+    ops: &std::path::Path,
+    exams: &BTreeMap<String, Exam>,
+    r: &Receipt,
+    specialists: &[String],
+) -> Vec<RemeasureCapture> {
+    let mut out = Vec::new();
+    for sp in specialists {
+        let Some(exam) = exams.get(sp) else {
+            continue;
+        };
+        let root = format!("{SPECIALISTS}/{sp}/proof/golden");
+        let Ok(entries) = git.children(&r.integration, &root) else {
+            continue;
+        };
+        let names: Vec<String> = entries
+            .iter()
+            .filter(|e| e.mode == "040000")
+            .filter_map(|e| e.path.rsplit('/').next().map(str::to_string))
+            .filter(|name| !golden_tree(git, &r.integration, &format!("{root}/{name}")).1)
+            .collect();
+        let planned = remeasure_runs(exam, sp, &names);
+        for (dir, i) in &planned.goldens {
+            let Some(run) = planned.selection.runs.get(*i) else {
+                continue;
+            };
+            let mut c = RemeasureCapture::default();
+            c.dir = format!("{SPECIALISTS}/{sp}/proof/{dir}");
+            c.item = run.item.clone();
+            c.args = run.args.clone();
+            c.kept = match r
+                .items
+                .iter()
+                .find(|it| !it.report && it.item.trim() == run.item && it.args == run.args)
+            {
+                None => "its run is not in the receipt: the directory is kept as it is".into(),
+                Some(it) if it.result != ItemResult::Pass => {
+                    format!("its run ended {}: the directory is kept as it is", it.result.as_str())
+                }
+                Some(it) => capture_gap(git, ops, r, it, &c.dir),
+            };
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Why the passed run `it` of the re-measure `r` captures nothing of the golden directory `dir`, or nothing when it
+/// captures it: its manifest does not read or names no file, or it lacks a file the golden holds at the integration
+/// head ([`remeasure_captures`]).
+fn capture_gap(
+    git: &Git,
+    ops: &std::path::Path,
+    r: &Receipt,
+    it: &caster_contracts::proof::ReceiptItem,
+    dir: &str,
+) -> String {
+    let kept = "the directory is kept as it is";
+    let Some(run) = run_dir(REMEASURE, &r.subject, &it.evidence) else {
+        return format!("its run kept no evidence: {kept}");
+    };
+    let Ok((_, m)) = manifest_of(ops, REMEASURE, r, it, &run) else {
+        return format!("its evidence manifest does not read: {kept}");
+    };
+    if m.over_cap || m.files.is_empty() {
+        return format!("its run kept no evidence: {kept}");
+    }
+    let prefix = format!("{dir}/");
+    for path in golden_tree(git, &r.integration, dir).0 {
+        let rel = path.strip_prefix(&prefix).unwrap_or(&path);
+        if !m.files.iter().any(|f| f.path == rel) {
+            return format!("the capture gives no {rel}, which the golden holds: {kept}");
+        }
+    }
+    String::new()
+}
+
+/// The files of each directory `captures` names at `integration`, each marked `baseline` with the item whose run
+/// captured it: what the accept of a re-measure replaces ([`goldens_at`] for receipts of [`REMEASURE`]).
+fn captured_goldens(git: &Git, integration: &str, captures: &[RemeasureCapture]) -> Vec<ProofShowGolden> {
+    let mut out = Vec::new();
+    for c in captures {
+        for path in golden_tree(git, integration, &c.dir).0 {
+            let mut g = ProofShowGolden::default();
+            g.item = c.item.clone();
+            g.path = path;
+            g.baseline = true;
+            out.push(g);
+        }
+    }
+    out
+}
+
+/// How fingerprint `new` differs from `old`, in a few words: the OS, or the first command whose output changed.
+pub(crate) fn fingerprint_change(
+    old: &caster_contracts::proof::Fingerprint,
+    new: &caster_contracts::proof::Fingerprint,
+) -> String {
+    let cut = |s: &str| caster_io::text::one_line(s, 60);
+    if old.os != new.os {
+        return format!("OS {} -> {}", cut(&old.os), cut(&new.os));
+    }
+    for (i, n) in new.commands.iter().enumerate() {
+        match old.commands.get(i) {
+            Some(o) if o.command == n.command && o.output == n.output => {}
+            Some(o) if o.command == n.command => {
+                return format!("`{}`: {} -> {}", cut(&n.command), cut(&o.output), cut(&n.output));
+            }
+            _ => return format!("the fingerprint commands changed (`{}`)", cut(&n.command)),
+        }
+    }
+    if old.commands.len() != new.commands.len() {
+        return "the fingerprint commands changed".into();
+    }
+    "the fingerprint changed".into()
 }
 
 /// The goldens of specialist `s`'s rubric at `integration` ([`goldens_at`]).
@@ -1391,21 +1565,51 @@ fn taste_class(cfg: &ProjectConfig, s: &SliceState) -> bool {
             .is_some_and(|c| c.taste)
 }
 
-/// `caster proof show`: the receipts of slice `s` that count ([`Receipts::index`] over the ledger of `e` and the
-/// step records), newest first, each run with the threshold of the exam at its receipt's integration head, the name
-/// of its evidence directory and the files its manifest lists ([`manifest_of`]), and each receipt with the goldens
-/// its rubrics name there ([`goldens_at`]). Git failing leaves the thresholds and goldens empty, and a manifest
-/// that does not read the files, never the receipts out.
-pub(crate) fn show(ctx: &Ctx, e: &Evidence, s: &SliceState) -> Result<ProofShow, CasterError> {
+/// `caster proof show <ID>` of a slice ([`show`]), with its taste class.
+pub(crate) fn show_slice(ctx: &Ctx, e: &Evidence, s: &SliceState) -> Result<ProofShow, CasterError> {
     let p = ctx.project()?;
-    let id = s.id.raw.as_str();
+    show(ctx, e, &s.id.raw, taste_class(&p.config, s))
+}
+
+/// The goldens the environment's re-measure of receipt `r` captures again ([`remeasure_captures`], those not kept),
+/// listed as [`captured_goldens`]; `ops` is the ops dir and `exams` caches the exams by integration head.
+fn remeasure_goldens(
+    git: &Git,
+    ops: &std::path::Path,
+    cfg: &ProjectConfig,
+    exams: &mut BTreeMap<String, BTreeMap<String, Exam>>,
+    r: &Receipt,
+) -> Vec<ProofShowGolden> {
+    if !full_sha(&r.integration) {
+        return Vec::new();
+    }
+    let at = exams
+        .entry(r.integration.clone())
+        .or_insert_with(|| exams_at(git, &r.integration).unwrap_or_default());
+    let specialists: Vec<String> = remeasured_specialists(git, cfg, at, r).into_keys().collect();
+    let captures: Vec<RemeasureCapture> = remeasure_captures(git, ops, at, r, &specialists)
+        .into_iter()
+        .filter(|c| c.kept.is_empty())
+        .collect();
+    captured_goldens(git, &r.integration, &captures)
+}
+
+/// `caster proof show`: the receipts of `id` that count ([`Receipts::index`] over the ledger of `e` and the step
+/// records): a slice's, or the environment's re-measure's ([`REMEASURE`], specialists §6.5); newest first, each run
+/// with the threshold of the exam at its receipt's integration head, the name of its evidence directory and the files
+/// its manifest lists ([`manifest_of`]), and each receipt with the goldens its rubrics name there ([`goldens_at`]),
+/// and for a re-measure the files of each golden directory it captures again ([`remeasure_goldens`]). `taste` is the
+/// slice's taste class. Git failing leaves the thresholds and goldens empty, and a manifest that does not read the
+/// files, never the receipts out.
+pub(crate) fn show(ctx: &Ctx, e: &Evidence, id: &str, taste: bool) -> Result<ProofShow, CasterError> {
+    let p = ctx.project()?;
     let receipts = Receipts::index(&e.ledger, &crate::engine::read_steps(&p.ops_dir));
     let git = Git::open_with(&integration_dir(p), git_env(&ctx.env)).ok();
     let mut exams = BTreeMap::new();
     let mut rubrics = GoldenCache::default();
     let mut out = ProofShow::default();
     out.id = id.to_string();
-    out.taste = taste_class(&p.config, s);
+    out.taste = taste;
     for (ts, r) in receipts.of_slice(id) {
         let mut v = ProofShowReceipt::default();
         v.ts = ts;
@@ -1436,6 +1640,12 @@ pub(crate) fn show(ctx: &Ctx, e: &Evidence, s: &SliceState) -> Result<ProofShow,
             v.items.push(i);
         }
         v.goldens = goldens_at(git.as_ref(), &mut rubrics, &r.integration, &r.items);
+        if id == REMEASURE
+            && let Some(git) = git.as_ref()
+        {
+            v.goldens
+                .extend(remeasure_goldens(git, &p.ops_dir, &p.config, &mut exams, r));
+        }
         out.receipts.push(v);
     }
     Ok(out)
@@ -1581,11 +1791,13 @@ fn golden_file(
     let p = ctx.project()?;
     let git = Git::open_with(&integration_dir(p), git_env(&ctx.env))?;
     let mut cache = GoldenCache::default();
+    let mut exams = BTreeMap::new();
     let found = receipts.iter().find_map(|r| {
-        goldens_at(Some(&git), &mut cache, &r.integration, &r.items)
-            .into_iter()
-            .find(|g| g.path == file)
-            .map(|g| (*r, g))
+        let mut listed = goldens_at(Some(&git), &mut cache, &r.integration, &r.items);
+        if id == REMEASURE {
+            listed.extend(remeasure_goldens(&git, &p.ops_dir, &p.config, &mut exams, r));
+        }
+        listed.into_iter().find(|g| g.path == file).map(|g| (*r, g))
     });
     let Some((r, g)) = found else {
         return Err(evidence_refused(

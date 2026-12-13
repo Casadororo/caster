@@ -93,7 +93,7 @@ call = 800
 args = { title = "Budget check", question = "Is this a representative question?" }
 
 [tool.owner_state]
-listing = 80
+listing = 84
 call = 2400
 args = {}
 

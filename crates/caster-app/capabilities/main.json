@@ -32,6 +32,7 @@
     "allow-act-answer",
     "allow-act-allow-protected",
     "allow-act-baseline-accept",
+    "allow-act-remeasure-accept",
     "allow-queue-note",
     "allow-adopt-view",
     "allow-adopt-plan",

@@ -1210,3 +1210,173 @@ fn proof_show_lists_the_golden_a_candidate_replaces() {
     let err = evidence_refusal(&w, &b, "golden", golden);
     assert_eq!(err.code, ErrorCode::NotFound, "{err}");
 }
+
+/// Specialists §6.5 (batch-10, SP19.e with SP19.f): what the re-measure card reads. `owner state` lists the
+/// environment's re-measure that waits for the owner's accept: the head it ran on in full, its step and subject, the
+/// specialists whose record holds another fingerprint and how it changed, and each golden directory it captures again
+/// with its run (one whose run failed or whose capture lacks a golden file is kept, and says why; a directory naming no
+/// item is no capture). `proof show remeasure` lists its receipt with the current files of each directory it captures
+/// (`baseline`), and `evidence file remeasure` reads them and the runs' evidence. An accept of its head, or a newer
+/// receipt under another fingerprint, leaves no row.
+#[test]
+fn owner_state_lists_the_remeasure_that_waits() {
+    use caster_contracts::ledger::{Provenance, TtyProvenance};
+    use caster_contracts::proof::Fingerprint;
+    let team = "[specialists.head]\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\n\n\
+                [specialists.alpha]\nname = \"Ana\"\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nowns = [\"docs/**\"]\n";
+    let repo = caster_testkit::FixtureRepo::new("main").config(&config(team).replacen("schema = 1", "schema = 2", 1));
+    repo.write(
+        "specialists/alpha/proof/exam.toml",
+        "[items.\"alpha.shot\"]\nkind = \"producer\"\ntier = \"baseline\"\ninstrument = \"tools/proof/shot.sh\"\n\
+         args = \"{out}\"\n\n[items.\"alpha.look\"]\nkind = \"judge\"\ntier = \"baseline\"\n\
+         instrument = \"tools/proof/look.sh\"\nargs = \"{from} {out}\"\nfrom = \"alpha.shot\"\n\n\
+         [items.\"alpha.look\".threshold.flip]\nvalue = 0.1\ndirection = \"lower_is_tighter\"\n",
+    );
+    repo.write("specialists/alpha/proof/golden/alpha.shot/frame.txt", "old frame\n");
+    repo.write("specialists/alpha/proof/golden/alpha.look/map.txt", "old map\n");
+    repo.write("specialists/alpha/proof/golden/nobody/x.txt", "no item's\n");
+    repo.write(
+        "specialists/alpha/proof/env.toml",
+        &format!(
+            "measured = \"{}\"\nstep = \"20260101-0009-proof-remeasure\"\ngolden = [\"golden/alpha.shot\"]\n\n\
+             [fingerprint]\nos = \"testos 0\"\n",
+            "a".repeat(40)
+        ),
+    );
+    repo.git(&["add", "--", "specialists"]);
+    repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's exam, goldens and record\n\nCaster-Stage: owner",
+    ]);
+    let w = World::new(repo);
+    let head = w.repo.head();
+    let (data, _) = run(&w, "owner.state", json!({}));
+    assert!(data.get("remeasure").is_none(), "{data:#}");
+
+    // The engine's re-measure on the head under a new fingerprint: alpha.shot passed, alpha.look did not.
+    let mut fingerprint = Fingerprint::default();
+    fingerprint.os = "testos 1".into();
+    let evidence = |item: &str| format!("evidence/remeasure/{head}/{item}");
+    let mut shot = proof_run("alpha.shot", 0.0, ItemResult::Pass, &evidence("alpha.shot"));
+    shot.value = None;
+    let look = proof_run("alpha.look", 0.3, ItemResult::Fail, &evidence("alpha.look"));
+    let mut r = Receipt::default();
+    r.id = "remeasure".into();
+    r.step = "20260101-0002-proof-remeasure".into();
+    r.lane_head = head.clone();
+    r.integration = head.clone();
+    r.subject = head.clone();
+    r.label = ReceiptLabel::Failed;
+    r.items = vec![shot, look];
+    r.fingerprint = fingerprint.clone();
+    recorded(&w, 1, &r);
+    kept(
+        &w.ops.join(evidence("alpha.shot")),
+        &r,
+        &[("frame.txt", b"new frame\n")],
+    );
+
+    let (data, _) = run(&w, "owner.state", json!({}));
+    assert_eq!(
+        data["remeasure"],
+        json!([{
+            "sha": head, "step": "20260101-0002-proof-remeasure", "subject": head, "specialists": ["alpha"],
+            "changes": ["alpha: OS testos 0 -> testos 1"],
+            "goldens": [
+                {"dir": "specialists/alpha/proof/golden/alpha.look", "item": "alpha.look",
+                 "kept": "its run ended fail: the directory is kept as it is"},
+                {"dir": "specialists/alpha/proof/golden/alpha.shot", "item": "alpha.shot"},
+            ],
+            "at": data["remeasure"][0]["at"],
+        }]),
+        "{data:#}"
+    );
+
+    // Its receipt, with the current files of the directory it captures, and both sides read by `evidence file`.
+    let (data, _) = run(&w, "proof.show", json!({"id": "remeasure"}));
+    let receipt = &data["receipts"][0];
+    assert_eq!(receipt["step"], "20260101-0002-proof-remeasure", "{data:#}");
+    assert_eq!(receipt["items"][0]["run"], "alpha.shot", "{receipt:#}");
+    let golden = "specialists/alpha/proof/golden/alpha.shot/frame.txt";
+    assert_eq!(
+        receipt["goldens"],
+        json!([{"item": "alpha.shot", "question": "", "path": golden, "baseline": true}]),
+        "{receipt:#}"
+    );
+    let (_, text) = run(
+        &w,
+        "evidence.file",
+        json!({"id": "remeasure", "sha": &head[..8], "run": "golden", "file": golden}),
+    );
+    assert_eq!(text, "old frame\n");
+    let (_, text) = run(
+        &w,
+        "evidence.file",
+        json!({"id": "remeasure", "sha": &head[..8], "run": "alpha.shot", "file": "frame.txt"}),
+    );
+    assert_eq!(text, "new frame\n");
+    let e = registry()
+        .run_json(
+            &w.ctx(),
+            "evidence.file",
+            json!({"id": "remeasure", "sha": &head[..8], "run": "golden",
+                   "file": "specialists/alpha/proof/golden/alpha.look/map.txt"}),
+        )
+        .expect_err("a kept directory is no capture");
+    assert_eq!(e.code, ErrorCode::NotFound, "{e}");
+
+    // A capture that lacks a file the golden holds keeps the directory, as the engine's accept does.
+    let shot_dir = w.ops.join(evidence("alpha.shot"));
+    kept(
+        &shot_dir,
+        &r,
+        &[(
+            "other.txt",
+            b"other
+",
+        )],
+    );
+    let (data, _) = run(&w, "owner.state", json!({}));
+    assert_eq!(
+        data["remeasure"][0]["goldens"][1]["kept"],
+        "the capture gives no frame.txt, which the golden holds: the directory is kept as it is",
+        "{data:#}"
+    );
+    kept(
+        &shot_dir,
+        &r,
+        &[(
+            "frame.txt",
+            b"new frame
+",
+        )],
+    );
+
+    // A newer receipt under another fingerprint: the engine waits on no older re-measure.
+    let mut other = Receipt::default();
+    other.id = "G1-S1".into();
+    other.step = "20260101-0003-proof-G1-S1".into();
+    other.lane_head = subject(4);
+    other.integration = head.clone();
+    other.subject = subject(3);
+    other.label = ReceiptLabel::Passed;
+    other.fingerprint.os = "testos 2".into();
+    recorded(&w, 2, &other);
+    let (data, _) = run(&w, "owner.state", json!({}));
+    assert!(data.get("remeasure").is_none(), "{data:#}");
+    // Under the same fingerprint it waits again, until the owner's accept of its head.
+    other.step = "20260101-0004-proof-G1-S1".into();
+    other.fingerprint = fingerprint;
+    recorded(&w, 3, &other);
+    let (data, _) = run(&w, "owner.state", json!({}));
+    assert_eq!(data["remeasure"][0]["sha"], head, "{data:#}");
+    let mut act = OwnerAct::default();
+    act.act = ActKind::Accept;
+    act.sha = Some(head.clone());
+    act.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+    w.event(4, Event::OwnerAct(act));
+    let (data, _) = run(&w, "owner.state", json!({}));
+    assert!(data.get("remeasure").is_none(), "{data:#}");
+}

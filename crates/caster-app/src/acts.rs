@@ -19,7 +19,8 @@
 //! The accept of a rebaseline on Needs you (docs/design/specialists.md §6.5, SP19.f) is bound like the Allow to the
 //! commit its card showed, and to the proof whose candidates it showed: before the dialog and again after the
 //! confirm, `owner state` is read afresh and the act refused, writing nothing, when the slice's rebaseline is no longer
-//! that commit and that proof.
+//! that commit and that proof. The accept of the environment's re-measure (§6.5, SP19.e) is bound the same way to the
+//! re-measured head and the proof step its card showed (`owner state`'s `remeasure` row).
 //!
 //! An approval act (`caster_core::owner::APPROVAL_ACTS`: allow protected paths, accept a rebaseline) is refused while
 //! a proof job runs (docs/design/specialists.md §7.9: lane-built code runs then and can synthesize input into the
@@ -645,12 +646,102 @@ pub fn act_baseline_accept(
                 title: format!("Accept the new baseline of {id}"),
                 what: format!(
                     "{id} rebaselines {}: the candidate goldens its {measured} kept become the goldens of these \
-                     items when it merges.\nCommit refused: {sha8}",
+                     items when it merges. A specialist with no record of its proof environment yet gets one from \
+                     that proof's fingerprint (its proof/env.toml).\nCommit refused: {sha8}",
                     shown(&items)
                 ),
                 writes: format!(
                     "Records your accept of commit {sha8} in the ledger (provenance: app). It binds that commit and \
                      that proof only: a new lane commit, or a proof that runs again, needs a new accept."
+                ),
+                verb: "Accept",
+                note: false,
+                texts: Vec::new(),
+            })
+        },
+        |_, ctx| current(ctx).map(drop),
+    )
+}
+
+/// `act_remeasure_accept`: Accept… on the re-measure card of Needs you (docs/design/specialists.md §6.5): the owner
+/// accepts the goldens and noise floors the engine's re-measure captured again under a new proof environment
+/// (`caster baseline accept --env`).
+///
+/// `sha` is the re-measured integration head in full and `step` the proof step whose receipt the card showed, both as
+/// `owner state`'s `remeasure` row gave them. Neither is forwarded: before the dialog the act reads that row again and
+/// refuses when none waits (accepted, or no longer due) or it names another head or another proof (a newer re-measure
+/// ran), since the accept would bind captures the card did not show; after the confirm it reads it again, so a change
+/// while the dialog was open writes nothing. What the op records is the head of that read, which it resolves once more
+/// against the done re-measure steps. An approval act: refused while a proof job runs, before the dialog and by the
+/// op.
+pub fn act_remeasure_accept(
+    core: &AppCore,
+    project: &str,
+    sha: &str,
+    step: &str,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    core.require_slot(project)?;
+    let shown_sha = capped(sha, SHA_MAX, "commit")?.to_ascii_lowercase();
+    let shown_step = capped(step, crate::feed::STEP_ID_MAX, "proof step")?;
+    if shown_sha.is_empty() || shown_step.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "the card's commit and proof step are required",
+        ));
+    }
+    // The re-measure as `owner state` reads it now, when it is still the one the card showed.
+    let current = |ctx: &Ctx| -> Result<caster_contracts::state::RemeasureRequest, CasterError> {
+        let state = owner_state(core, ctx)?;
+        let Some(w) = state.remeasure.into_iter().next() else {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "no re-measure waits for your accept now; nothing was written",
+            )
+            .with_run("caster owner state"));
+        };
+        if w.sha != shown_sha || w.step != shown_step {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "the re-measure changed since the card was drawn (another head, or a re-measure that ran again); \
+                 nothing was written: look at what it captured again",
+            )
+            .with_run("caster owner state"));
+        }
+        Ok(w)
+    };
+    run_checked(
+        core,
+        project,
+        |_, ctx| {
+            proof_gate(ctx, ActKind::Accept)?;
+            let w = current(ctx)?;
+            let sha8: String = w.sha.chars().take(8).collect();
+            let captured: Vec<&str> = w
+                .goldens
+                .iter()
+                .filter(|g| g.kept.is_empty())
+                .map(|g| g.dir.as_str())
+                .collect();
+            let goldens = if captured.is_empty() {
+                "no golden directory".to_string()
+            } else {
+                one_line(&captured.join(", "))
+            };
+            Ok(Plan {
+                op: "baseline.accept",
+                input: json!({ "env": w.sha }),
+                title: format!("Accept the re-measure at {sha8}"),
+                what: format!(
+                    "The proof environment changed ({}). The engine's re-measure {} on integration head {sha8} \
+                     captured {} again; on your accept the engine commits them, with each re-measured specialist's \
+                     record of the environment, and the noise floors that varied cite it. Thresholds never move.",
+                    shown(&one_line(&w.changes.join("; "))),
+                    w.step,
+                    shown(&goldens)
+                ),
+                writes: format!(
+                    "Records your accept of the re-measure at {sha8} in the ledger (provenance: app). It binds that \
+                     head only: a re-measure that runs again needs a new accept."
                 ),
                 verb: "Accept",
                 note: false,

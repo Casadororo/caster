@@ -925,6 +925,11 @@ export interface OwnerState {
    * when empty.
    */
   rebaseline?: RebaselineRequest[];
+  /**
+   * The environment's re-measure waiting for the owner's accept (docs/design/specialists.md §6.5): at most one, the
+   * newest. Omitted when none waits.
+   */
+  remeasure?: RemeasureRequest[];
 }
 
 /** What the owner is needed for (StatusCard `owner`). */
@@ -1298,6 +1303,48 @@ export type Recovery = {
   kind: 'resume';
   agent_id: string;
 };
+
+/**
+ * A golden directory a re-measure captures again ([`RemeasureRequest::goldens`]): the accept writes, from the run's
+ * evidence, each file the directory holds at the re-measured head, and adds or removes none.
+ */
+export interface RemeasureCapture {
+  /** The directory, `specialists/<id>/proof/golden/<name>`. */
+  dir: string;
+  /** The item whose run captured it, `<specialist>.<name>`. */
+  item: string;
+  /** That run's arguments (its scene). */
+  args?: Record<string, string>;
+  /**
+   * Why the accept keeps the directory as it is (its run did not pass, or is not in the receipt); empty when it is
+   * captured again.
+   */
+  kept?: string;
+}
+
+/**
+ * The environment's re-measure waiting for the owner's accept (docs/design/specialists.md §6.5): the engine's proof
+ * step that ran the golden and noise-floor items of the specialists whose goldens' record (`env.toml`) holds another
+ * fingerprint again on the integration head, under the newest receipt's fingerprint, whose receipt counts and that no
+ * accept answered yet. `caster baseline accept --env <sha8>` accepts it; the captures and the goldens they replace are
+ * `proof show remeasure`'s receipt `step`.
+ */
+export interface RemeasureRequest {
+  /** The integration head it ran on, in full: the commit the accept binds (`--env`). */
+  sha: string;
+  /** Its proof step, whose receipt holds the runs that captured the goldens. */
+  step: string;
+  /** The commit those runs measured (the receipt's `subject`): `evidence file remeasure` takes it as `<SHA>`. */
+  subject: string;
+  /** The specialists re-measured: each records another fingerprint than the step's, sorted. */
+  specialists: string[];
+  /** How each one's fingerprint changed, in a few words: `<specialist>: <what changed>`. */
+  changes?: string[];
+  /** Each golden directory the accept captures again, with the run whose artifacts replace its files. */
+  goldens?: RemeasureCapture[];
+  /** When its receipt was recorded. */
+  at: string;
+}
 
 /** What a human or agent should do about an error, for example `{action: "run", command: "caster gate run"}`. */
 export interface Remediation {

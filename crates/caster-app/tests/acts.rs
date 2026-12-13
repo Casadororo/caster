@@ -966,6 +966,232 @@ fn app_accept_act_binds_the_rendered_sha() {
     assert!(t2.acts().is_empty(), "nothing recorded");
 }
 
+/// The proof step of the engine's re-measure in [`remeasuring`].
+const REMEASURE_STEP: &str = "20261101-8-proof-remeasure";
+
+/// alpha (shown as `Ana`) has a baseline item whose golden was captured under the OS `testos 0` (its `env.toml` at the
+/// integration head), and the engine's re-measure ran on that head under `testos 1` with its proof step `step` (the
+/// receipt and its done step, as the engine records them). The world and the re-measured head.
+fn remeasuring(step: &str) -> (StatusDemo, String) {
+    let config = "schema = 2\n\n[project]\nid = \"demo\"\nname = \"Demo\"\n\n[gate]\nverify = \"echo verify\"\n\n\
+                  [specialists.head]\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\n\n\
+                  [specialists.alpha]\nname = \"Ana\"\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nowns = [\"src/**\"]\n";
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(config)
+        .plan("G1", &["G1-S1"]);
+    repo.write(
+        "specialists/alpha/proof/exam.toml",
+        "[items.\"alpha.shot\"]\nkind = \"producer\"\ntier = \"baseline\"\ninstrument = \"tools/proof/shot.sh\"\n\
+         args = \"{out}\"\n",
+    );
+    repo.write("specialists/alpha/proof/golden/alpha.shot/frame.txt", "old frame\n");
+    repo.write(
+        "specialists/alpha/proof/env.toml",
+        &format!(
+            "measured = \"{}\"\nstep = \"20260101-0009-proof-remeasure\"\ngolden = [\"golden/alpha.shot\"]\n\n\
+             [fingerprint]\nos = \"testos 0\"\n",
+            "a".repeat(40)
+        ),
+    );
+    repo.git(&["add", "--", "specialists"]);
+    repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's exam, golden and record\n\nCaster-Stage: owner",
+    ]);
+    let head = repo.head();
+    let world = world_of(repo);
+    remeasured(&ops_dir(&world), &head, step);
+    (world, head)
+}
+
+/// What the engine records for a re-measure on `head` under `testos 1` by proof step `step`: alpha.shot's evidence,
+/// its done step record and the `proof.ran` line, alpha.shot passed.
+fn remeasured(ops: &std::path::Path, head: &str, step: &str) {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::proof::{ItemResult, Receipt, ReceiptItem, ReceiptLabel};
+    let mut r = Receipt::default();
+    r.id = "remeasure".into();
+    r.step = step.into();
+    r.lane_head = head.into();
+    r.integration = head.into();
+    r.subject = head.into();
+    r.label = ReceiptLabel::Passed;
+    r.fingerprint.os = "testos 1".into();
+    let mut run = ReceiptItem::default();
+    run.item = "alpha.shot".into();
+    run.result = ItemResult::Pass;
+    run.evidence = format!("evidence/remeasure/{head}/alpha.shot");
+    r.items.push(run);
+    // The run's evidence: the file the golden holds, under the manifest the engine writes.
+    let dir = ops.join(&r.items[0].evidence);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frame.txt"), b"new frame\n").unwrap();
+    let mut m = caster_contracts::proof::EvidenceManifest::default();
+    m.id = r.id.clone();
+    m.step = r.step.clone();
+    m.subject = r.subject.clone();
+    m.item = "alpha.shot".into();
+    let mut f = caster_contracts::proof::EvidenceFile::default();
+    f.path = "frame.txt".into();
+    f.sha256 = caster_io::fsx::sha256_hex(b"new frame\n");
+    f.bytes = 10;
+    m.bytes = f.bytes;
+    m.files.push(f);
+    std::fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    let mut pair = StepProof::default();
+    pair.lane_head = head.into();
+    pair.integration = head.into();
+    pair.receipt = caster_state::proof::receipt_digest(&r);
+    let mut rec = StepRecord::default();
+    rec.step = step.into();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some("remeasure".into());
+    rec.state = StepState::Done;
+    rec.proof = Some(pair);
+    caster_io::opsfs::write_json(&caster_state::engine::step_path(ops, step), &rec).unwrap();
+    let ledger = caster_io::ledger::Ledger::open(ops).unwrap();
+    ledger.append(Event::ProofRan(r), Source::default()).unwrap();
+}
+
+/// The owner's confirm while the engine's re-measure runs again under the same fingerprint: its receipt lands as the
+/// dialog shows, then the owner presses the act's button.
+struct RemeasuredAtTheDialog {
+    ops: std::path::PathBuf,
+    head: String,
+    inner: Arc<FakeConfirm>,
+}
+
+impl caster_app::confirm::Confirm for RemeasuredAtTheDialog {
+    fn ask(&self, req: &caster_app::confirm::ConfirmRequest) -> Choice {
+        remeasured(&self.ops, &self.head, "20261101-9-proof-remeasure");
+        self.inner.ask(req)
+    }
+
+    fn choose_folder(&self, start: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+        self.inner.choose_folder(start)
+    }
+}
+
+/// Specialists §6.5 (batch-10): the re-measure card is drawn from `owner state`'s `remeasure` row, and the app's accept
+/// binds the re-measured head and the proof step that card rendered: another proof, a prefix or nothing is refused
+/// before the dialog, Cancel writes nothing, a running proof job refuses it (an approval act), and a re-measure that
+/// runs again while the dialog is open is refused after the confirm, nothing written. The act records `baseline accept
+/// --env` (an accept with no slice and the head in full) with provenance app; the dialog names the sha8, the change
+/// and the directories it captures.
+#[test]
+fn app_remeasure_accept_binds_the_rendered_sha() {
+    let (world, head) = remeasuring(REMEASURE_STEP);
+    let core = Arc::new(act_core(&world, &owner_facts()));
+    let confirm = Arc::new(FakeConfirm::new(Choice::Act));
+    core.set_confirm(confirm.clone());
+    let deliver = Arc::new(RecordingDeliver::default());
+    core.set_deliver(deliver.clone());
+    let t = Acts {
+        world,
+        core,
+        confirm,
+        deliver,
+    };
+    // The card's row: the re-measured head in full, its proof, and what it captures again.
+    let state = caster_app::reads::owner_state(&t.core, "demo").unwrap();
+    let row = &state["remeasure"][0];
+    assert_eq!(row["sha"], json!(head), "{state}");
+    assert_eq!(row["step"], REMEASURE_STEP, "{state}");
+    assert_eq!(row["specialists"], json!(["alpha"]), "{state}");
+    assert_eq!(row["changes"], json!(["alpha: OS testos 0 -> testos 1"]), "{state}");
+    assert_eq!(
+        row["goldens"],
+        json!([{"dir": "specialists/alpha/proof/golden/alpha.shot", "item": "alpha.shot"}]),
+        "{state}"
+    );
+    // The card reads its receipt as `remeasure`'s, which is no slice.
+    let shown = caster_app::reads::proof_show(&t.core, "demo", "remeasure").unwrap();
+    assert_eq!(shown["receipts"][0]["step"], REMEASURE_STEP, "{shown}");
+    assert_eq!(
+        shown["receipts"][0]["goldens"][0]["path"], "specialists/alpha/proof/golden/alpha.shot/frame.txt",
+        "{shown}"
+    );
+
+    // Another proof than the card's, a prefix, or nothing: refused before the dialog, nothing written.
+    for (sha, step) in [
+        (head.as_str(), "20261101-1-proof-remeasure"),
+        (&head[..8], REMEASURE_STEP),
+        (head.as_str(), ""),
+        ("", REMEASURE_STEP),
+    ] {
+        assert_eq!(
+            code(acts::act_remeasure_accept(&t.core, "demo", sha, step)),
+            ErrorCode::Usage,
+            "{sha} {step}"
+        );
+    }
+    let e = acts::act_remeasure_accept(&t.core, "demo", &head, "20261101-1-proof-remeasure").unwrap_err();
+    assert!(e.message.contains("changed since the card was drawn"), "{}", e.message);
+    t.untouched();
+
+    // Cancel writes nothing.
+    t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Cancel)));
+    let out = acts::act_remeasure_accept(&t.core, "demo", &head, REMEASURE_STEP).unwrap();
+    assert!(out.recorded.is_none());
+    assert!(t.acts().is_empty());
+
+    // A running proof job refuses it before the dialog (an approval act).
+    let ops = ops_dir(&t.world);
+    run_proof_job(&ops, 0);
+    t.core.set_confirm(t.confirm.clone());
+    assert_eq!(
+        code(acts::act_remeasure_accept(&t.core, "demo", &head, REMEASURE_STEP)),
+        ErrorCode::RunActive
+    );
+    assert!(t.acts().is_empty());
+    run_proof_job(&ops, 3600);
+
+    // The card's head and proof: `baseline accept --env` recorded with the head in full, provenance app.
+    let out = acts::act_remeasure_accept(&t.core, "demo", &head.to_ascii_uppercase(), REMEASURE_STEP).unwrap();
+    let act = out.recorded.expect("recorded").act;
+    assert_eq!(
+        (act.act, act.id.as_deref(), act.sha.as_deref()),
+        (ActKind::Accept, None, Some(head.as_str()))
+    );
+    let lines = t.acts();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(app_act(&lines[0]).act, ActKind::Accept, "provenance app");
+    let shown = t.confirm.shown();
+    let message = &shown.last().unwrap().message;
+    for want in [
+        &format!("integration head {}", &head[..8]),
+        "alpha: OS testos 0 -> testos 1",
+        "specialists/alpha/proof/golden/alpha.shot",
+        REMEASURE_STEP,
+    ] {
+        assert!(message.contains(want), "{want}: {message}");
+    }
+    assert!(!message.contains(&head), "sha8 only: {message}");
+    // Accepted: the row is gone, and the card's act is refused.
+    let state = caster_app::reads::owner_state(&t.core, "demo").unwrap();
+    assert!(state.get("remeasure").is_none(), "{state}");
+    let e = acts::act_remeasure_accept(&t.core, "demo", &head, REMEASURE_STEP).unwrap_err();
+    assert!(e.message.contains("no re-measure waits"), "{}", e.message);
+    assert_eq!(t.acts().len(), 1);
+
+    // A re-measure that runs again while the dialog is open: refused after the confirm, nothing written.
+    let (world, head) = remeasuring(REMEASURE_STEP);
+    let core = Arc::new(act_core(&world, &owner_facts()));
+    let inner = Arc::new(FakeConfirm::new(Choice::Act));
+    core.set_confirm(Arc::new(RemeasuredAtTheDialog {
+        ops: ops_dir(&world),
+        head: head.clone(),
+        inner: inner.clone(),
+    }));
+    let e = acts::act_remeasure_accept(&core, "demo", &head, REMEASURE_STEP).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
+    assert!(e.message.contains("changed since the card was drawn"), "{}", e.message);
+    assert_eq!(inner.shown().len(), 1, "refused after the dialog, not before");
+    assert!(owner_acts(&world).is_empty(), "nothing recorded");
+}
+
 #[test]
 fn act_request_dialog_shows_text_and_records_app_provenance() {
     let t = Acts::new(Choice::Cancel);
@@ -1245,6 +1471,7 @@ fn all_refused(t: &Acts) {
         acts::act_answer(&t.core, "demo", 1, "a").map(drop),
         acts::act_allow_protected(&t.core, "demo", "G1-S2", "").map(drop),
         acts::act_baseline_accept(&t.core, "demo", "G1-S2", SHA_A, REBASELINE_STEP).map(drop),
+        acts::act_remeasure_accept(&t.core, "demo", SHA_A, REMEASURE_STEP).map(drop),
         acts::queue_note(&t.core, "demo", "x").map(drop),
         acts::act_engine_start(&t.core, "demo").map(drop),
         acts::act_engine_stop(&t.core, "demo").map(drop),

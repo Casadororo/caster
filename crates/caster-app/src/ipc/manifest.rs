@@ -489,6 +489,21 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         about: "Accepts the candidate goldens of a slice's rebaseline after the native confirm, bound to the refused commit and the proof step the card showed (registry op `baseline.accept`); refused when either has moved, or while a proof job runs.",
     },
     CommandSpec {
+        name: "act_remeasure_accept",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "sha",
+                ty: ArgType::Str(Input::Sha),
+                optional: false,
+            },
+            ENGINE_STEP,
+        ],
+        returns: Shape::App("ActOutcomeOwnerAct"),
+        confirm: true,
+        about: "Accepts the environment's re-measure after the native confirm, bound to the re-measured head and the proof step the card showed (registry op `baseline.accept --env`); refused when either has moved, or while a proof job runs.",
+    },
+    CommandSpec {
         name: "queue_note",
         args: &[
             PROJECT,
@@ -802,7 +817,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         args: &[PROJECT, SLICE],
         returns: Shape::Contract("caster.proof.show/1"),
         confirm: false,
-        about: "A slice's proof receipts, newest first, with each run's evidence files and each receipt's goldens (registry op `proof.show`).",
+        about: "A slice's proof receipts, or with `remeasure` the engine's re-measures of the proof environment, newest first, with each run's evidence files and each receipt's goldens (registry op `proof.show`).",
     },
     CommandSpec {
         name: "evidence_file",

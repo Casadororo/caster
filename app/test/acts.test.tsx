@@ -333,3 +333,83 @@ describe('the accept card', () => {
     expect(dom.getByTestId('needs-rebaseline')).toBeTruthy();
   });
 });
+
+describe('the re-measure card', () => {
+  const head = '0123456789abcdef0123456789abcdef01234567';
+  const step = '20261101-0008-proof-remeasure';
+  const sha = (c: string) => c.repeat(64);
+  const files = {
+    'alpha.shot': [{ path: 'frame.png', sha256: sha('a'), bytes: 10 }, { path: 'extra.txt', sha256: sha('b'), bytes: 4 }],
+  } as Record<string, { path: string; sha256: string; bytes: number }[]>;
+  const receipt = {
+    ts: '2026-11-10T14:00:00Z', step, lane_head: head, integration: head, subject: head, label: 'failed',
+    items: [
+      { item: 'alpha.shot', args: {}, result: 'pass', run: 'alpha.shot', files: files['alpha.shot'] },
+      { item: 'alpha.look', args: {}, result: 'fail', run: 'alpha.look', from: 'alpha.shot', files: [] },
+    ],
+    goldens: [
+      { item: 'alpha.shot', question: '', path: 'specialists/alpha/proof/golden/alpha.shot/frame.png', baseline: true },
+      { item: 'alpha.shot', question: '', path: 'specialists/alpha/proof/golden/alpha.shot/kept.txt', baseline: true },
+    ],
+    variation: {}, fingerprint: { os: 'testos 1', commands: [] },
+  };
+  const shown = { id: 'remeasure', receipts: [receipt] };
+  function owner() {
+    const o = snapshot<Record<string, unknown>>('owner_state', 'acts');
+    o.remeasure = [{
+      sha: head, step, subject: head, specialists: ['alpha'], changes: ['alpha: OS testos 0 -> testos 1'],
+      goldens: [
+        { dir: 'specialists/alpha/proof/golden/alpha.look', item: 'alpha.look', kept: 'its run ended fail: the directory is kept as it is' },
+        { dir: 'specialists/alpha/proof/golden/alpha.shot', item: 'alpha.shot' },
+      ],
+      at: '2026-11-10T14:05:00Z',
+    }];
+    return o;
+  }
+  function evidence(a: Record<string, unknown>) {
+    const n = Number(a.entry);
+    const f = a.run === 'golden' ? { path: receipt.goldens[n]!.path, sha256: sha('9'), bytes: 3 } : files[String(a.run)]![n]!;
+    return { id: a.id, subject: a.subject, run: a.run, item: 'alpha.shot', path: f.path, sha256: f.sha256, bytes: f.bytes, content_base64: 'b2xkCg==' };
+  }
+
+  it('shows each directory it captures beside its golden, names what it keeps, and accepts the head it shows', async () => {
+    await open('needs', { owner_state: owner(), proof_show: () => shown, evidence_file: evidence, act_remeasure_accept: recorded });
+    const card = dom.getByTestId('needs-remeasure');
+    expect(card.textContent).toContain('alpha: OS testos 0 -> testos 1');
+    expect(within(card).getByTestId('accept-sha').textContent).toBe('commit 01234567');
+    expect(card.textContent).not.toContain(head);
+    // Only the files the golden holds are written: a file of the run the golden lacks is not shown as new.
+    expect(within(card).getAllByTestId('accept-pair').map((b) => b.textContent)).toEqual(['frame.png', 'kept.txt']);
+    expect(card.textContent).toContain('replaces the golden');
+    expect(card.textContent).toContain('the capture gives none: the directory is kept as it is');
+    expect(card.textContent).not.toContain('new: no golden file');
+    expect(within(card).getByTestId('remeasure-kept').textContent).toContain('alpha.look: its run ended fail');
+    // Read as `remeasure`'s receipt, by position.
+    expect(ipc.calls.filter((c) => c.cmd === 'proof_show').map((c) => c.args)).toContainEqual({ project: 'demo', id: 'remeasure' });
+    const reads = ipc.calls.filter((c) => c.cmd === 'evidence_file').map((c) => c.args);
+    expect(reads).toEqual([
+      { project: 'demo', id: 'remeasure', receipt: 0, subject: head, run: 'alpha.shot', entry: 0 },
+      { project: 'demo', id: 'remeasure', receipt: 0, subject: head, run: 'golden', entry: 0 },
+    ]);
+    await fireEvent.click(within(card).getByTestId('act-accept-env'));
+    await settle();
+    expect(sent('act_remeasure_accept')).toEqual([{ project: 'demo', sha: head, step }]);
+    expect(dom.getByTestId('act-result').textContent).toContain('Accept of the re-measure at 01234567: recorded.');
+  });
+
+  it('accepts nothing it does not show', async () => {
+    await open('needs', { owner_state: owner(), proof_show: () => ({ id: 'remeasure', receipts: [] }), act_remeasure_accept: recorded });
+    const card = dom.getByTestId('needs-remeasure');
+    expect(within(card).getByRole('alert').textContent).toContain(`The receipt of proof ${step} is no longer listed`);
+    expect((within(card).getByTestId('act-accept-env') as HTMLButtonElement).disabled).toBe(true);
+    cleanup(); reset(); resetReads(); resetActs();
+    // A receipt without the run that captures a directory shows nothing beside it: no accept either.
+    const without = { id: 'remeasure', receipts: [{ ...receipt, items: receipt.items.slice(1) }] };
+    await open('needs', { owner_state: owner(), proof_show: () => without, evidence_file: evidence, act_remeasure_accept: recorded });
+    expect(dom.getByTestId('needs-remeasure').textContent).toContain('holds no run of alpha.shot that captures it');
+    expect((dom.getByTestId('act-accept-env') as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.click(dom.getByTestId('act-accept-env'));
+    await settle();
+    expect(sent('act_remeasure_accept')).toEqual([]);
+  });
+});

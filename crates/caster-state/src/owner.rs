@@ -28,7 +28,8 @@ use caster_contracts::owner::{
     OwnerActOutput, Question, QuestionOption, QueueNote, QueueShow,
 };
 use caster_contracts::state::{
-    Flag, GateState, OwnerRequest, OwnerState, ProtectedRequest, RebaselineRequest, RequestQuote, Stage,
+    Flag, GateState, OwnerRequest, OwnerState, ProtectedRequest, RebaselineRequest, RemeasureRequest, RequestQuote,
+    Stage,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::owner::AllowFault;
@@ -1141,7 +1142,87 @@ pub(crate) fn owner_state(ctx: &Ctx) -> Result<OwnerState, CasterError> {
     out.protected = protected_requests(&p.config, &ledger);
     out.requests = owner_requests(p, &ledger);
     out.rebaseline = rebaseline_requests(ctx, &ledger);
+    out.remeasure = remeasure_requests(ctx, &ledger);
     Ok(out)
+}
+
+/// The environment's re-measure that waits for the owner's accept in `owner state` (specialists §6.5, SP19.e), at
+/// most one, read as the engine carries an accept out: the newest re-measure receipt that counts
+/// ([`crate::proof::REMEASURE`]), its fingerprint measured whole and the newest whole receipt's (the engine waits on
+/// no older one), with no `accept` naming its integration head recorded after it (the engine commits on one, or spends
+/// the re-measure and runs a new one), whose specialists' records still hold another fingerprint at the integration
+/// head (`crate::proof::remeasured_specialists`, read where it ran and again at the head now). The row names the
+/// golden directories the accept captures again (`crate::proof::remeasure_captures`) and how each fingerprint changed.
+/// Nothing is read beyond the ledger without a re-measure receipt in it; anything that does not read lists none.
+fn remeasure_requests(ctx: &Ctx, ledger: &[LedgerLine]) -> Vec<RemeasureRequest> {
+    use crate::proof::{REMEASURE, fingerprint_digest};
+    if !ledger
+        .iter()
+        .any(|l| matches!(&l.event, Event::ProofRan(r) if r.id.trim() == REMEASURE))
+    {
+        return Vec::new();
+    }
+    let Ok(p) = ctx.project() else {
+        return Vec::new();
+    };
+    let receipts = crate::proof::Receipts::index(ledger, &crate::engine::read_steps(&p.ops_dir));
+    let Some((at, r)) = receipts.of_slice(REMEASURE).into_iter().next() else {
+        return Vec::new();
+    };
+    let digest = fingerprint_digest(&r.fingerprint);
+    let newest = receipts.newest().map(|n| fingerprint_digest(&n.fingerprint));
+    if caster_io::receipts::fingerprint_failed(&r.fingerprint) || newest.as_deref() != Some(digest.as_str()) {
+        return Vec::new();
+    }
+    let Some(line) = ledger
+        .iter()
+        .rposition(|l| matches!(&l.event, Event::ProofRan(x) if x == r))
+    else {
+        return Vec::new();
+    };
+    let accepted = ledger[line..].iter().any(|l| {
+        matches!(&l.event, Event::OwnerAct(a)
+            if a.act == ActKind::Accept
+                && a.provenance.is_some()
+                && a.id.as_deref().is_none_or(|i| i.trim().is_empty())
+                && a.sha.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case(r.integration.trim())))
+    });
+    if accepted {
+        return Vec::new();
+    }
+    let Ok(git) = caster_io::gitx::Git::open_with(&integration_dir(p), git_env(&ctx.env)) else {
+        return Vec::new();
+    };
+    let exams = crate::proof::exams_at(&git, &r.integration).unwrap_or_default();
+    let old = crate::proof::remeasured_specialists(&git, &p.config, &exams, r);
+    // Still due at the integration head now: a record committed since (the accepted re-measure, the owner's own) that
+    // holds this fingerprint for every one of them leaves nothing to accept.
+    let head = git.rev_parse(&format!("refs/heads/{}", p.config.git.integration_branch));
+    let due = head.is_ok_and(|head| {
+        old.keys().any(|sp| {
+            git.show_file(&head, &caster_formats::exam::env_path(sp))
+                .ok()
+                .flatten()
+                .and_then(|t| caster_formats::exam::parse_env(&t).ok())
+                .is_none_or(|env| fingerprint_digest(&env.fingerprint) != digest)
+        })
+    });
+    if old.is_empty() || !due {
+        return Vec::new();
+    }
+    let specialists: Vec<String> = old.keys().cloned().collect();
+    let mut w = RemeasureRequest::default();
+    w.sha = r.integration.clone();
+    w.step = r.step.clone();
+    w.subject = r.subject.clone();
+    w.changes = old
+        .iter()
+        .map(|(sp, was)| format!("{sp}: {}", crate::proof::fingerprint_change(was, &r.fingerprint)))
+        .collect();
+    w.goldens = crate::proof::remeasure_captures(&git, &p.ops_dir, &exams, r, &specialists);
+    w.specialists = specialists;
+    w.at = at;
+    vec![w]
 }
 
 /// The rebaselines of `owner state` (specialists §6.5, SP19.f): each slice whose open `REBASELINE_PENDING` refusal

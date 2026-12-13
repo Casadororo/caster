@@ -82,6 +82,10 @@ export const allowProtected = (project: string, id: string, sha: string) => act(
 /** The accept of a rebaseline (specialists §6.5): `sha` is the full refused commit and `step` the proof step its card
  * showed, both from `owner state`; Rust refuses when either moved, and while a proof job runs. */
 export const baselineAccept = (project: string, id: string, sha: string, step: string) => act(`Accept of ${id}'s rebaseline`, () => api.actBaselineAccept(project, id, sha, step));
+/** The accept of the environment's re-measure (specialists §6.5): `sha` is the re-measured integration head in full and
+ * `step` the proof step its card showed, both from `owner state`; Rust refuses when either moved, and while a proof job
+ * runs. */
+export const remeasureAccept = (project: string, sha: string, step: string) => act(`Accept of the re-measure at ${sha.slice(0, 8)}`, () => api.actRemeasureAccept(project, sha, step));
 /** Asks `to` (a specialist's ID, or `head`); the request's ID (`R12`) when the owner confirmed it, else null. */
 export async function request(project: string, to: string, text: string): Promise<string | null> {
   const made = { id: null as string | null };
