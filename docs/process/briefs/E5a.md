@@ -79,7 +79,7 @@ that a new project goes from an empty folder to an engine that can start, throug
 
 ## Edit
 ```text
-Lines: foundation 6eb1150. In crates/caster-app and app/ find each item by name: E4's merge moves them.
+Lines: foundation 15104a9. In crates/caster-app and app/ find each item by name: E4's merge moves them.
 # CLI
 caster-contracts/src/input.rs:148-150   InitInput gains `verify: Option<String>` (`--verify <CMD>`) after `hooks`
 caster-contracts/src/input.rs:189       new AdoptCommitInput {} after RollbackInput (UpInput stays: E5b)

@@ -4,6 +4,10 @@ All notable changes to caster are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **The repository is public and source-available**: the PolyForm Internal Use License 1.0.0 with a permission for personal use (LICENSE.md). Use and change are allowed, distribution is not. The history was rewritten once to drop a personal email and a machine path; commit identifiers changed.
+
 ### Added
 
 #### Specialists, requests, charters and hiring

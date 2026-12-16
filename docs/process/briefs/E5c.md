@@ -72,7 +72,7 @@ docs/src/guides/orchestrator-as-background-job.md        (its successor: docs/sr
 
 ## Edit
 ```text
-Lines: foundation 6eb1150; E7e, E5a and E5b moved many: find each by the text named.
+Lines: foundation 15104a9; E7e, E5a and E5b moved many: find each by the text named.
 # code and templates
 caster-state/src/next.rs:68,103,671   merge do = cmd "caster merge stage <ID>"; delete merge_prompt
 caster-templates/src/plugin_tests.rs:232,237,277,278,394 and the skill and agent counts

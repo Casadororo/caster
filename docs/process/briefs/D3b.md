@@ -4,7 +4,7 @@
 `caster.session.feed/1` is a served, schema-checked contract, the R-OWN-01 script-file form runs in production hooks, and the hook card and the doctor name app acts and protected requests.
 
 ## Inputs
-- The D3 lane's Open items (a), (b) and (d), carried here: see `git show 706ae78` and the items below.
+- The D3 lane's Open items (a), (b) and (d), carried here: see `git show 1c33787` and the items below.
 - `docs/design/app.md` §3.10, §4.1, §4.8; `docs/design/architecture.md` §6, §7, §15; `docs/design/build-plan.md` §1.
 
 ## Behaviours

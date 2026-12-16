@@ -5,7 +5,7 @@ The fourth of the five steps of docs/design/engine.md §11. With caster-exec (E7
 contract type, field, variant, option and code path that configures, routes, runs, observes, lints or recovers a
 secondary executor goes, together with every user and every generated file, so the workspace builds before and
 after. The fenced lists below are the whole job: do exactly them, plus the fallout the compiler and clippy name (an
-import, helper, field or parameter left unused). Line numbers are foundation 5d40842; where an earlier step moved a
+import, helper, field or parameter left unused). Line numbers are foundation b02286b; where an earlier step moved a
 line, find it by the item named.
 
 ## Decisions

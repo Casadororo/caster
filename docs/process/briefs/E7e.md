@@ -4,7 +4,7 @@
 The last of the five steps of docs/design/engine.md §11. With the code gone (E7a to E7d), every template, plugin
 file, eval, methodology chapter, guide and root document that sets up, routes, runs or describes a secondary
 executor goes or is reworded, and the generated files follow. The fenced lists below are the whole job: do exactly
-them. Line numbers are foundation 5d40842; where an earlier step moved a line, find it by the text named.
+them. Line numbers are foundation b02286b; where an earlier step moved a line, find it by the text named.
 
 ## Decisions
 ```text

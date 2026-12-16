@@ -36,7 +36,7 @@ The credential tests exist only with the `canary-endpoint` features, so the full
 
 ## Local CI
 
-The repository is private and has no hosted CI: GitHub Actions is not available to it, so nothing runs on a push or a pull request unless someone ran it. Every check runs locally, in three places:
+The repository has no hosted CI yet, so nothing runs on a push or a pull request unless someone ran it. Every check runs locally, in three places:
 
 - **The commit gate**, on every commit (`scripts/gate.sh --commit`): fmt, the genericity of the index, then clippy, the workspace binaries and the tests of the packages the staged paths touch; the genericity check alone for a docs-only change, and the full gate for a change to `Cargo.toml`, `Cargo.lock`, the toolchain, `.cargo/`, `clippy.toml`, the gate or its hooks. A path its table does not map (`fixtures/`, `schemas/`, `app/`, `crates/caster-app/`, ...) adds no package: the full gate checks it before the push.
 - **The full gate**, once per batch and before every push (`sh scripts/gate.sh`): fmt, clippy, the workspace tests with the canary features, `xtask check`. The pre-push hook refuses a tip whose tree has no full pass.

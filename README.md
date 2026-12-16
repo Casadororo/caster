@@ -89,7 +89,7 @@ The engine plans with a read-only agent, has briefs written, and launches lanes 
 
 ## Quickstart
 
-You need git, a POSIX `sh` (Git Bash on Windows), Rust 1.95 or newer, and access to the private repository. Claude Code runs the agent steps; the project-side commands work without it.
+You need git, a POSIX `sh` (Git Bash on Windows), Rust 1.95 or newer, and a clone of the repository. Claude Code runs the agent steps; the project-side commands work without it.
 
 ```sh
 git clone https://github.com/Casadororo/caster.git && cd caster
@@ -131,4 +131,4 @@ caster app
 
 <sub>Version 0.2 · written in Rust · developed and tested on Windows</sub>
 
-private, all rights reserved
+source-available under the [PolyForm Internal Use License 1.0.0](LICENSE.md), with a permission for personal use

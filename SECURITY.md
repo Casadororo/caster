@@ -12,7 +12,7 @@ Only the latest release receives fixes.
 
 ## Reporting a vulnerability
 
-The repository is private. Report a vulnerability through GitHub's private vulnerability reporting on the repository (**Security → Report a vulnerability**), or, if that is not available to you, by a direct message to the repository owner. Do not open a public issue, and do not include a working credential in the report.
+Report a vulnerability privately, through GitHub's private vulnerability reporting on the repository (**Security → Report a vulnerability**), or, if that is not available to you, by a direct message to the repository owner. Do not open a public issue, and do not include a working credential in the report.
 
 Please include:
 

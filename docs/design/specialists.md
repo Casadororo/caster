@@ -4,7 +4,7 @@ Status: proposed, 2026-11-26; made generic the same day.
 
 This document designs specialists for caster 0.3: a mechanism any project can use. It came from a seven-way research
 sweep, four competing designs scored by three judges, and five critiques of the merged result (invariants,
-feasibility, owner, scenarios, simplicity). Anchors are `path:line` in caster at `4139e08`, checked against the code.
+feasibility, owner, scenarios, simplicity). Anchors are `path:line` in caster at `52bea29`, checked against the code.
 
 **Everything named here is an example.** The fronts (graphics, skills, design), the display names ("Blable",
 "Zezinho", "Tati") and the paths come from an imagined game project, because a game has the hardest fronts to prove

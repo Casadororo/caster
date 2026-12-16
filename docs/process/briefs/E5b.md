@@ -61,7 +61,7 @@ crates/caster/tests/fixtures/hooks/user-prompt.orchestrate.json
 
 ## Edit
 ```text
-Lines: foundation 6eb1150; where E5a or E7d moved a line, find it by the item named.
+Lines: foundation 15104a9; where E5a or E7d moved a line, find it by the item named.
 # caster-adopt
 src/up.rs               -> src/nonce.rs: keep try_nonce and new_nonce (doc: "the engine's start and step tokens");
                         delete run, UP_TOKEN_FILE, UP_TOKEN_TTL_MIN, ORCHESTRATE_PROMPT

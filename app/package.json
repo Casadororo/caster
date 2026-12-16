@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "description": "The caster desktop app's frontend: React 19, Vite and TypeScript (docs/design/ui.md §2)",
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN ../LICENSE.md",
   "type": "module",
   "engines": {
     "node": ">=22.12"
