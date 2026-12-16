@@ -47,10 +47,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    # The runner's TEMP is an 8.3 short path (RUNNER~1) that canonicalizes to a different string; use a long one.
-    env:
-      TMP: ${{ runner.temp }}
-      TEMP: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -61,6 +57,10 @@ jobs:
             target
           key: ${{ runner.os }}-test-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-test-
+      # The runner's TEMP is an 8.3 short path (RUNNER~1) that canonicalizes to a different string; use a long one.
+      - run: |
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       # Tests that spawn a workspace binary find it in the target dir: build them first.
       - run: cargo build --workspace --bins --locked
       - run: cargo test --workspace --locked --no-fail-fast --features caster-claude/canary-endpoint
