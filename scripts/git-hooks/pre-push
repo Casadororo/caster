@@ -1,6 +1,6 @@
 #!/bin/sh
 # The repository's pre-push hook (core.hooksPath = scripts/git-hooks; AGENTS.md). Plain git, no caster.
-# A push goes only to origin, only for foundation or main, never deletes a branch and is always a fast-forward.
+# A push goes only to origin, only for main, never deletes a branch and is always a fast-forward.
 # The full gate must have passed for each pushed tip: `pass <tree> full` in <git common dir>/gate.log, which
 # `sh scripts/gate.sh` records on a clean worktree (and the pre-commit hook for a commit that took the full gate).
 # When that pass is missing and the tip is HEAD of a clean worktree, the full gate runs here first.
@@ -28,8 +28,8 @@ while read -r lref lsha rref rsha; do
     *) refuse "$rref is not a branch" ;;
   esac
   case $branch in
-    main | foundation) ;;
-    *) refuse "$branch is neither foundation nor main" ;;
+    main) ;;
+    *) refuse "$branch is not main" ;;
   esac
   case $lsha in
     *[!0]*) ;;

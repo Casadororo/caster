@@ -14,8 +14,8 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
 
 ## The loop
 
-1. **One change, one session, one worktree, made with git.** From the main checkout, which stays on `foundation`
-   and clean: `git fetch origin`, then `git worktree add .claude/worktrees/<name> -b <name> origin/foundation`, then
+1. **One change, one session, one worktree, made with git.** From the main checkout, which stays on `main`
+   and clean: `git fetch origin`, then `git worktree add .claude/worktrees/<name> -b <name> origin/main`, then
    `cd .claude/worktrees/<name>` and do every edit, build and commit there. Nothing goes outside the repository: no
    folders next to it (lanes, prototypes, reports) and no scratch in the main checkout; the one exception is a real
    run's throw-away project ("Real runs" below). Scratch goes to the worktree's `build/` (gitignored); an artifact
@@ -50,10 +50,10 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
    workspace test, `xtask check`; about 10 minutes). Run it on a clean worktree at the tip of the unpushed chain
    every few changes and always before a push; it checks the tip, not each commit of the chain. A pass is recorded
    for the tip's tree in `<git common dir>/gate.log` (never write it by hand). To integrate: `git fetch origin`,
-   then `git rebase origin/foundation`; a rebase makes new trees and runs no hook, so the full gate runs again on
+   then `git rebase origin/main`; a rebase makes new trees and runs no hook, so the full gate runs again on
    the rebased tip. No merge commits, no back-merges.
-8. **Push when the owner says so**, with `git push origin HEAD:foundation`: the pre-push hook allows only
-   `foundation` and `main`, only as a fast-forward, never a delete, and only a tip whose tree has a full pass; when
+8. **Push when the owner says so**, with `git push origin HEAD:main`: the pre-push hook allows only
+   `main`, only as a fast-forward, never a delete, and only a tip whose tree has a full pass; when
    the pushed tip is HEAD of a clean worktree without one, the hook runs the full gate first. Then, from the main
    checkout: `git pull --ff-only`, `git worktree remove .claude/worktrees/<name>` and `git branch -d <name>`.
 
