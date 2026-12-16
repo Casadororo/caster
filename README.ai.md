@@ -14,7 +14,7 @@ runs the loop; lanes build in isolated worktrees; a gate checks every commit; bl
 a read-only decider handles every finding; the engine integrates mechanically; only `caster push` reaches the
 remote. One human, the owner, answers questions and owns every decision.
 
-- Source-available: the PolyForm Internal Use License 1.0.0 with a permission for personal use ([LICENSE.md](LICENSE.md)); you may use and change caster, not distribute it. Distributed from source only: no packages, release downloads or hosted docs, and no hosted CI yet.
+- Source-available (fair source): the Functional Source License 1.1, MIT Future License (FSL-1.1-MIT, [LICENSE.md](LICENSE.md)); you may use, change and redistribute caster, at work too, but not sell it or offer a competing product with it, and each version becomes MIT two years after its release. Distributed from source only: no packages, release downloads or hosted docs, and no hosted CI yet.
 - Written in Rust (MSRV 1.95). Developed and tested on Windows; other OS checks run where someone invokes `xtask ci`.
 - Project-side commands work without Claude Code; engine agent steps, interactive agents, hooks and MCP need it.
 

@@ -131,4 +131,4 @@ caster app
 
 <sub>Version 0.2 · written in Rust · developed and tested on Windows</sub>
 
-source-available under the [PolyForm Internal Use License 1.0.0](LICENSE.md), with a permission for personal use
+fair source, under the [Functional Source License 1.1, MIT Future License](LICENSE.md) (FSL-1.1-MIT): free to use, change and run at work, not to sell or to offer as a competing product; each version becomes MIT two years after its release
