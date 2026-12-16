@@ -1,4 +1,4 @@
-# Cargo dependency updates only: the repository has no workflows (no hosted CI), so no actions to update.
+# Cargo dependency updates only (the CI workflow pins its actions by SHA; update those by hand).
 version: 2
 updates:
   - package-ecosystem: cargo
