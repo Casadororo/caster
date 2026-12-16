@@ -93,7 +93,7 @@ zeroize = "1.9.1"
 # Dev-only. jsonschema without its default features: no HTTP schema resolution, no TLS stack.
 assert_cmd = "2.2.2"
 insta = { version = "1.49.0", features = ["json", "redactions", "filters"] }
-jsonschema = { version = "0.60.2", default-features = false }
+jsonschema = { version = "0.61.2", default-features = false }
 predicates = "3.1.4"
 proptest = "1.12.0"
 tempfile = "3.27.0"
