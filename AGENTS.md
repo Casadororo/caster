@@ -46,7 +46,7 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
 7. **The session that opened the PR merges it, once CI is green:** `gh pr merge --squash --delete-branch`. The
    orchestrating session may tell it to wait when another PR would conflict, and does the very small changes itself.
    History stays linear (the ruleset on `main` allows no force push and no deletion). Then, from the main checkout:
-   `git pull --ff-only`, `git worktree remove .claude/worktrees/<name>` and `git branch -d <name>`.
+   `git pull --ff-only`, `git worktree remove .claude/worktrees/<name>` and `git branch -D <name>` (a squash merge leaves the branch unmerged).
    `sh scripts/gate.sh` runs everything CI runs, locally, when a change needs more than the checks above.
 
 ## Working well and cheaply
@@ -55,10 +55,10 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
   instead of keeping one long session; compact or hand off when the context passes about 150k tokens.
 - **The model fits the work.** Opus for design and for engine, hooks or policy changes; Sonnet for docs, tests,
   mechanical edits and reviews.
-- **Few agents.** A subagent for a change run in a lane, for an independent review, or for a broad search whose
-  files you will not need afterwards. No multi-agent workflow for a routine change.
+- **Sessions for changes, few subagents.** A change run in a lane is a background session (Safety, below); a subagent
+  is for an independent review or a broad search whose files you will not need afterwards.
 - **Lanes, not a queue.** Most of a change's time is cargo, so changes that do not depend on each other run at
-  once: up to three lanes, each a worktree and a session (or a subagent of the session that plans the batch). Each
+  once: up to three lanes, each a worktree and a background session. Each
   lane builds into its own target dir under the main checkout's `target/`: put `CARGO_TARGET_DIR=<main
   checkout>/target/lane-<x>` on every cargo command and every `git commit` of the lane, because the SessionStart
   hook (`.claude/settings.json`, `scripts/session-env.sh`) points every shell at `target/` itself. A lane's first
@@ -88,8 +88,12 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
   `rust-toolchain.toml`; the workspace forbids `unsafe` and denies `dbg!`.
 - **Frozen files.** `xtask/src/genericity.rs`, `fixtures/genericity.sha256` and every field of
   `methodology/rules.toml` except `text` and `why` change only on the owner's word.
-- **Safety.** Never open, print or grep credential files or token stores. Never run `claude` with background,
-  attach or resume flags.
+- **Safety.** Never open, print or grep credential files or token stores. **Sessions, not subagents** (owner,
+  2026-12-15). The main session talks with the owner; each phase or adjustment goes to a background Claude Code
+  session started from its own worktree with `claude --bg "<brief>"` (`claude agents` lists them; `claude
+  logs|attach|stop <id>`). A session delivers its PRs and merges each when CI is green, unless the main session tells
+  it to wait for a conflict; the main session talks to the sessions and does very small PRs itself. A subagent is
+  for a quick independent review or a narrow search only.
 - **Real runs are the agent's, not the owner's.** A run against a real Claude Code (`cargo xtask real
   --owner-go`, `claude -p`, the acceptance harness of `docs/design/acceptance.md`) is part of the work and does not
   wait for the owner. Its throw-away project goes to the system temp dir, never under the repository: Claude Code
